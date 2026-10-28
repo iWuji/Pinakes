@@ -3,6 +3,7 @@
 从数百篇论文的研究库中找到一篇论文，再沿着它的联系继续阅读。下面是一次本地 Obsidian 实际操作的连续演示，配有中英文步骤提示。
 
 
+[English walkthrough](#english-walkthrough) · [完整使用指南](guide.md)
 
 ## 看什么
 
@@ -19,6 +20,7 @@
 
 ## English walkthrough
 
+The animation above is a continuous demo edited from a real local Obsidian research session, with bilingual captions.
 
 1. **Research overview.** Open the graph to see the library and its research topics.
 2. **Graph exploration.** Zoom and follow connections across topics.
