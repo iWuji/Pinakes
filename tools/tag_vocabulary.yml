@@ -1,0 +1,21 @@
+# Optional examples. Extend in your own project.
+axes:
+  研究方法:
+    - observation
+    - experiment
+    - simulation
+    - analysis
+  资料:
+    - dataset
+    - survey
+    - benchmark
+    - theory
+aliases:
+  观测: observation
+  实验: experiment
+  仿真: simulation
+  分析: analysis
+  数据集: dataset
+  综述: survey
+  基准: benchmark
+  理论: theory
