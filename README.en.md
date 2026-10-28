@@ -28,7 +28,7 @@ Read papers, refine notes, and connect ideas in a personal knowledge base you ca
 ## Demo
 
 
-Start with the whole library, focus on a paper, follow its connections, and return to the topic tree. This animation is edited from a real local research session; example papers and research content are not bundled with the installer. The current interface is in Chinese, with bilingual captions in the demo.
+Explore the research graph, open a structured note alongside its PDF, and return to the graph to explore and add papers. This animation is edited from a real local research session; example papers and research content are not bundled with the installer. The current interface is in Chinese, with bilingual captions in the demo.
 
 
 ## Make AI-organized knowledge a place for your own thinking
