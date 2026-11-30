@@ -1,8 +1,8 @@
 "use strict";
 
 const normalize = value => String(value || "").normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
-const words = value => normalize(value).match(/[a-z0-9\u3400-\u9fff]+/g) || [];
-const compact = value => normalize(value).replace(/[^a-z0-9\u3400-\u9fff]/g, "");
+const words = value => normalize(value).match(/[\p{L}\p{M}\p{N}]+/gu) || [];
+const compact = value => normalize(value).replace(/[^\p{L}\p{M}\p{N}]/gu, "");
 
 function nearWord(query, word) {
   if (query.length < 4 || Math.abs(query.length - word.length) > 1) return false;
@@ -31,45 +31,100 @@ function subsequence(query, value) {
   return matched === query.length && last - first < query.length * 3 ? 24 - (last - first - query.length) : 0;
 }
 
+const LINK = /\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\[([^\]\n]+)\]\((<[^>]+>|[^)\n]+)\)/g;
+const FIELDS = [["title", "标题", 100], ["basename", "文件名", 95], ["tags", "标签", 85],
+  ["summary", "简介", 60], ["body", "正文", 25], ["link", "链接目标", 25]];
+const stripFrontmatter = text => String(text || "").replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)?/, "");
+
 function prepareSearchEntry(entry) {
-  const title = normalize(entry.title || entry.fm?.title || entry.basename);
-  const tags = normalize((entry.tags || entry.fm?.tags || []).join(" "));
-  const summary = normalize(entry.summary || entry.fm?.summary);
-  const body = normalize(entry.body || entry.content || "");
-  const basename = normalize(entry.basename);
-  return { ...entry, search: { title, tags, summary, body, basename,
-    titleCompact: compact(title), titleWords: words(title + " " + basename + " " + tags),
-    initials: words(title).filter(word => /^[a-z]/.test(word) && !["with", "and", "the", "of", "for", "a", "an", "in", "to"].includes(word)).map(word => word[0]).join("") } };
+  const title = entry.title || entry.fm?.title || entry.basename || "";
+  const tags = entry.tags || entry.fm?.tags || [];
+  const basename = entry.basename || "";
+  const summary = entry.summary || entry.fm?.summary || "";
+  const body = stripFrontmatter(entry.body || entry.content);
+  const links = [];
+  const visible = body.replace(/<!--[\s\S]*?-->/g, " ").replace(LINK, (_, wiki, alias, label, url) => {
+    const target = wiki || url.replace(/^<|>$/g, "");
+    links.push(target);
+    return wiki ? alias || target : label;
+  });
+  const values = { title: [title], basename: [basename], tags, summary: [summary], body: [visible], link: links };
+  const fields = Object.fromEntries(Object.entries(values).map(([key, items]) => [key,
+    items.map(raw => ({ raw, text: normalize(raw) }))]));
+  const fuzzy = ["title", "basename", "tags"].flatMap(field => fields[field].flatMap(({ raw }) =>
+    [...String(raw).matchAll(/[\p{L}\p{M}\p{N}]+/gu)].map(match => ({ field, word: normalize(match[0]), raw: match[0] }))));
+  const initials = words(title).filter(word => /^[a-z]/.test(word) &&
+    !["with", "and", "the", "of", "for", "a", "an", "in", "to"].includes(word)).map(word => word[0]).join("");
+  return { ...entry, search: { fields, fuzzy, titleCompact: compact(title), initials } };
 }
 
-function scoreEntry(entry, query) {
+function scoreEntry(entry, terms, query) {
   const data = entry.search;
-  const terms = words(query);
-  if (!terms.length) return 0;
   let score = 0;
+  const matches = [];
   for (const term of terms) {
-    let match = 0;
-    if (data.title.includes(term)) match = data.titleWords.includes(term) ? 120 : 100;
-    if (data.basename.includes(term)) match = Math.max(match, 95);
-    if (data.tags.includes(term)) match = Math.max(match, 85);
-    if (data.summary.includes(term)) match = Math.max(match, 60);
-    if (data.body.includes(term)) match = Math.max(match, 25);
-    if (!match && /^[a-z0-9]+$/.test(term)) {
-      if (data.titleWords.some(word => nearWord(term, word))) match = 65;
-      else match = Math.max(0, subsequence(term, data.titleCompact), subsequence(term, data.initials));
+    let hit;
+    for (const [field, , weight] of FIELDS) {
+      const source = data.fields[field].find(item => item.text.includes(term));
+      if (!source) continue;
+      const points = field === "title" && data.fuzzy.some(item => item.field === field && item.word === term) ? 120 : weight;
+      hit = { field, mode: "exact", source, offset: source.text.indexOf(term), term, points };
+      break;
     }
-    if (!match) return 0;
-    score += match;
+    if (!hit && /^[a-z0-9]+$/.test(term)) {
+      const near = data.fuzzy.find(item => nearWord(term, item.word));
+      if (near) hit = { field: near.field, mode: "near", source: { raw: near.raw }, points: 65 };
+      else {
+        const points = Math.max(subsequence(term, data.titleCompact), subsequence(term, data.initials));
+        if (points) hit = { field: "title", mode: "abbreviation", source: data.fields.title[0], points };
+      }
+    }
+    if (!hit) return { score: 0, matches: [] };
+    score += hit.points;
+    matches.push(hit);
   }
-  if (data.title.includes(normalize(query))) score += 70;
-  return score;
+  if (terms.length && data.fields.title[0].text.includes(query)) score += 70;
+  return { score, matches };
 }
 
 function searchEntries(entries, query, limit = Infinity) {
-  if (!normalize(query)) return entries.map(entry => ({ entry, score: 0 }));
-  return entries.map(entry => ({ entry, score: scoreEntry(entry.search ? entry : prepareSearchEntry(entry), query) }))
+  const normalized = normalize(query), terms = words(normalized);
+  if (!normalized) return entries.slice(0, limit).map(entry => ({ entry, score: 0, matches: [] }));
+  return entries.map(entry => ({ entry, ...scoreEntry(entry.search ? entry : prepareSearchEntry(entry), terms, normalized) }))
     .filter(result => result.score > 0).sort((a, b) => b.score - a.score ||
       String(a.entry.title || a.entry.basename).localeCompare(String(b.entry.title || b.entry.basename)) || a.entry.path.localeCompare(b.entry.path)).slice(0, limit);
+}
+
+function formatSearchEvidence(matches) {
+  const labels = matches.map(hit => {
+    const label = FIELDS.find(([field]) => field === hit.field)[1];
+    if (hit.mode === "near") return `${label}：${hit.source.raw}（近似匹配）`;
+    if (hit.mode === "abbreviation") return `${label}（缩写匹配）`;
+    if (hit.field === "link" || hit.field === "tags") return `${label}：${hit.source.raw}`;
+    return label;
+  });
+  const hit = matches.find(item => item.field === "body" || item.field === "link") || matches.find(item => item.field === "summary");
+  let excerpt = "";
+  if (hit?.field === "link") excerpt = `链接目标：${hit.source.raw}`;
+  else if (hit) {
+    // Use the same normalized text and offset as scoring so alias cleanup, Unicode
+    // folding and whitespace differences cannot remove the matching term.
+    const source = String(hit.source.raw).replace(/\s+/g, " ").trim();
+    const start = Math.max(0, hit.offset - 50);
+    let left = 0, right = source.length;
+    while (left < right) {
+      const mid = (left + right) >>> 1;
+      if (normalize(source.slice(0, mid)).length < start) left = mid + 1;
+      else right = mid;
+    }
+    const end = Math.max(left + 150, left + (hit.offset - start) + hit.term.length + 25);
+    excerpt = (left ? "…" : "") + source.slice(left, end) + (end < source.length ? "…" : "");
+  }
+  return { label: [...new Set(labels)].join("、"), excerpt };
+}
+
+function searchEvidence(entry, query) {
+  return formatSearchEvidence(scoreEntry(entry.search ? entry : prepareSearchEntry(entry), words(query), normalize(query)).matches);
 }
 
 function searchExcerpt(entry, query) {
@@ -86,11 +141,19 @@ function searchExcerpt(entry, query) {
   return (start ? "…" : "") + source.slice(start, start + 150) + (source.length > start + 150 ? "…" : "");
 }
 
-function createPaperSearch({ vault, schema, parseFrontmatter, kindOfPath, fallbackSchema, getOmnisearch, extractOverview }) {
-  let version = 0, cache = null, building = null;
-  const invalidate = () => { version++; cache = null; };
+function createPaperSearch({ vault, schema, parseFrontmatter, kindOfPath, fallbackSchema, getOmnisearch, extractOverview, cacheTtlMs = 5 * 60 * 1000 }) {
+  let version = 0, cache = null, building = null, evictTimer = null;
+  const clearEvict = () => { if (evictTimer) { clearTimeout(evictTimer); evictTimer = null; } };
+  const touchCache = () => {
+    clearEvict();
+    if (!cache || !cacheTtlMs || cacheTtlMs <= 0) return;
+    evictTimer = setTimeout(() => { evictTimer = null; cache = null; }, cacheTtlMs);
+    if (typeof evictTimer.unref === "function") evictTimer.unref();
+  };
+  const clear = () => { clearEvict(); cache = null; };
+  const invalidate = () => { version++; clear(); };
   async function entries() {
-    if (cache?.version === version) return cache.entries;
+    if (cache?.version === version) { touchCache(); return cache.entries; }
     if (building?.version === version) return building.promise;
     const stamp = version;
     const promise = (async () => {
@@ -99,20 +162,26 @@ function createPaperSearch({ vault, schema, parseFrontmatter, kindOfPath, fallba
       const files = vault.getMarkdownFiles().filter(file =>
         !file.path.split("/").some(segment => (scan.skip_dirs || []).includes(segment)) &&
         !(scan.skip_files || []).includes(file.basename));
-      const records = await Promise.all(files.map(async file => {
-        // Files may disappear during a vault event; skip only missing files.
-        let content;
-        try { content = await vault.cachedRead(file); }
-        catch (error) { if (!vault.getAbstractFileByPath(file.path)) return null; throw error; }
-        const fm = parseFrontmatter(content);
-        if ((fm.kind || kindOfPath(sc, file.path)) !== "paper") return null;
-        return prepareSearchEntry({ file, path: file.path, basename: file.basename, title: fm.title || file.basename,
-          tags: fm.tags || [], summary: fm.summary || "", reading: fm.reading || "未读", year: fm.year || "",
-          overview: extractOverview ? extractOverview(content) : "",
-          body: content.replace(/^---\r?\n[\s\S]*?\r?\n---/, "") });
-      }));
-      const result = records.filter(Boolean);
-      if (stamp === version) cache = { version: stamp, entries: result };
+      const result = [];
+      const BATCH = 32;
+      for (let i = 0; i < files.length; i += BATCH) {
+        const chunk = await Promise.all(files.slice(i, i + BATCH).map(async file => {
+          // Files may disappear during a vault event; skip only missing files.
+          let content;
+          try { content = await vault.cachedRead(file); }
+          catch (error) { if (!vault.getAbstractFileByPath(file.path)) return null; throw error; }
+          const fm = parseFrontmatter(content);
+          if ((fm.kind || kindOfPath(sc, file.path)) !== "paper") return null;
+          const prepared = prepareSearchEntry({ file, path: file.path, basename: file.basename, title: fm.title || file.basename,
+            tags: fm.tags || [], summary: fm.summary || "", reading: fm.reading || "未读", year: fm.year || "",
+            overview: extractOverview ? extractOverview(content) : "",
+            body: content.replace(/^---\r?\n[\s\S]*?\r?\n---/, "") });
+          delete prepared.body;
+          return prepared;
+        }));
+        for (const rec of chunk) if (rec) result.push(rec);
+      }
+      if (stamp === version) { cache = { version: stamp, entries: result }; touchCache(); }
       return result;
     })();
     building = { version: stamp, promise };
@@ -123,7 +192,7 @@ function createPaperSearch({ vault, schema, parseFrontmatter, kindOfPath, fallba
     if (!words(query).length) return { results: [], source: "local" };
     const records = await entries();
     const local = searchEntries(records, query);
-    const results = local.map(({ entry, score }) => ({ ...entry, score, excerpt: searchExcerpt(entry, query) }));
+    const results = local.map(({ entry, score, matches }) => ({ ...entry, score, evidence: formatSearchEvidence(matches), excerpt: searchExcerpt(entry, query) }));
     const api = useOmnisearch && getOmnisearch && getOmnisearch();
     if (!api || typeof api.search !== "function") return { results: results.slice(0, limit), source: "local" };
     let timer;
@@ -136,20 +205,22 @@ function createPaperSearch({ vault, schema, parseFrontmatter, kindOfPath, fallba
       const byPath = new Map(records.map(entry => [entry.path, entry]));
       const merged = new Map(results.map(entry => [entry.path, entry]));
       let rank = 0;
+      const seen = new Set();
       for (const item of remote) {
         if (!item || typeof item.path !== "string") continue;
         if (typeof vault.getName === "function" && item.vault && item.vault !== vault.getName()) continue;
         const entry = byPath.get(item.path);
-        if (!entry || !vault.getAbstractFileByPath(item.path)) continue;
+        if (!entry || seen.has(item.path) || !vault.getAbstractFileByPath(item.path)) continue;
+        seen.add(item.path);
         const existing = merged.get(item.path);
         const score = (existing?.score || 0) + Math.max(10, 55 - rank++ * 2);
-        merged.set(item.path, { ...entry, score, excerpt: searchExcerpt(entry, query) });
+        merged.set(item.path, { ...entry, score, evidence: existing?.evidence, excerpt: searchExcerpt(entry, query) });
       }
       return { results: [...merged.values()].sort((a, b) => b.score - a.score || a.path.localeCompare(b.path)).slice(0, limit), source: "omnisearch" };
     } catch (error) { return { results: results.slice(0, limit), source: "local" }; }
     finally { if (timer) clearTimeout(timer); }
   }
-  return { invalidate, entries, suggest };
+  return { invalidate, clear, entries, suggest };
 }
 
-module.exports = { createPaperSearch, prepareSearchEntry, searchEntries, searchExcerpt };
+module.exports = { createPaperSearch, prepareSearchEntry, searchEntries, searchExcerpt, searchEvidence, formatSearchEvidence };

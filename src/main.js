@@ -19,9 +19,10 @@ try { obsidian = require("obsidian"); } catch (e) { /* node 测试环境,没有 
 let adapters = null;
 try { adapters = require("./adapters.js"); } catch (e) { adapters = null; }
 const { createLibraryService } = require("./library-service.js");
+const { formatBytes } = require("./library-bundle.js");
 const { createReadingSession } = require("./reading-session.js");
-const { createPaperSearch, prepareSearchEntry, searchEntries } = require("./paper-search.js");
-const { createActivityLog, activityCalendar, shiftDay } = require("./activity-log.js");
+const { createPaperSearch, prepareSearchEntry, searchEntries, formatSearchEvidence } = require("./paper-search.js");
+const { createActivityLog, activityCalendar, shiftDay, localDay } = require("./activity-log.js");
 
 // 主图仍以 docs/pinakes-cover.svg 为真源；构建时内嵌，安装不增加附件。
 let homeArtwork = null;
@@ -1602,9 +1603,21 @@ function computeSubGraph(index, rootPath, opts = {}) {
 const VIEW_TYPE = "pinakes-explorer-view";
 const HOME_VIEW_TYPE = "pinakes-home-view";
 const LIBRARY_VIEW_TYPE = "pinakes-library-view";
+const PINAKES_ICON_ID = "pinakes-logo";
+// Monochrome 100x100 vector icon registered with Obsidian addIcon for the left ribbon & views.
+const PINAKES_ICON_SVG = [
+  '<path d="M50 26C41 19 24 18 12 22V77C24 73 41 74 50 81" fill="none" stroke="currentColor" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>',
+  '<path d="M50 26C59 19 76 18 88 22V77C76 73 59 74 50 81" fill="none" stroke="currentColor" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>',
+  '<path d="M50 26V34M50 73V81" fill="none" stroke="currentColor" stroke-width="6.5" stroke-linecap="round"/>',
+  '<path d="M35 52C46 47 54 46 64 42.5" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round"/>',
+  '<path d="M36 55.5C47 58.5 55 60.5 63.5 62" fill="none" stroke="currentColor" stroke-width="5.5" stroke-linecap="round"/>',
+  '<circle cx="30" cy="54" r="6.5" fill="currentColor"/>',
+  '<circle cx="69" cy="41" r="6.5" fill="currentColor"/>',
+  '<circle cx="68" cy="63" r="4.8" fill="currentColor"/>',
+].join("");
 
 function createPlugin(obsidian) {
-  const { ItemView, Plugin, PluginSettingTab, Setting, Notice, TFile, TFolder, SuggestModal, Modal, Component, MarkdownRenderer, setIcon, debounce, requestUrl } = obsidian;
+  const { ItemView, Plugin, PluginSettingTab, Setting, Notice, TFile, TFolder, SuggestModal, Modal, Component, MarkdownRenderer, setIcon, addIcon, debounce, requestUrl } = obsidian;
 
   const DEFAULT_SETTINGS = {
     rootNote: "【索引】研究总览.md",
@@ -1621,6 +1634,7 @@ function createPlugin(obsidian) {
     cardSize: null,
     cardPos: null,
     readingHistory: [],
+    homeToolOrder: [],
   };
 
   function libraryService(plugin) {
@@ -1732,8 +1746,10 @@ function createPlugin(obsidian) {
 
       // ---- 顶栏 ----
       const top = root.createDiv({ cls: "pnx-top" });
-      top.createDiv({ cls: "pnx-brand" }).setText("Pinakes");
-      mkBtn(top, "house", "返回首页", () => this.plugin.activateHome());
+      const brandEl = top.createDiv({ cls: "pnx-brand" });
+      setIcon(brandEl.createSpan({ cls: "pnx-logo-mark", attr: { "aria-hidden": "true" } }), PINAKES_ICON_ID);
+      brandEl.createSpan().setText("Pinakes");
+      mkBtn(top, PINAKES_ICON_ID, "返回首页", () => this.plugin.activateHome());
       this.crumbsEl = top.createDiv({ cls: "pnx-crumbs" });
       const actions = top.createDiv({ cls: "pnx-actions" });
       this.btnEdit = mkBtn(actions, "pencil", "编辑模式:点两个节点连线,点边改/删", () => {
@@ -1843,7 +1859,14 @@ function createPlugin(obsidian) {
 
     async onClose() {
       cancelAnimationFrame(this.rafId);
-      if (this.ro) this.ro.disconnect();
+      if (this.ro) { this.ro.disconnect(); this.ro = null; }
+      if (this.canvas) { this.canvas.width = 0; this.canvas.height = 0; }
+      this.bgGrad = null;
+      this.simNodes = [];
+      this.simEdges = [];
+      this.simById.clear();
+      this.posCache.clear();
+      this.index = null;
       this.contentEl.empty();
     }
 
@@ -3771,7 +3794,7 @@ function createPlugin(obsidian) {
       }
       if (!opts.extra) {
         const hint = menu.createDiv({ cls: "pnx-menu-hint" });
-        hint.setText("新增类型:改 tools/relation_vocabulary.yml 后跑 sync-relations");
+        hint.setText("关系类型定义在 tools/relation_vocabulary.yml 与 _schema/fields.yml");
       }
 
       // 定位(转 stage 本地坐标,防溢出)
@@ -4075,7 +4098,7 @@ function createPlugin(obsidian) {
                 row2.addEventListener("click", () => { this.closeMenu(); this.writeEdge(node, dst, t); });
               }
               const hint = m2.createDiv({ cls: "pnx-menu-hint" });
-              hint.setText("新增类型:改 tools/relation_vocabulary.yml 后跑 sync-relations");
+              hint.setText("关系类型定义在 tools/relation_vocabulary.yml 与 _schema/fields.yml");
               const sr = this.stageEl.getBoundingClientRect();
               const mw2 = m2.offsetWidth, mh2 = m2.offsetHeight;
               const x2 = point && Number.isFinite(point.x) ? point.x - sr.left + 12 : (sr.width - mw2) / 2;
@@ -4718,7 +4741,7 @@ function createPlugin(obsidian) {
     }
     getViewType() { return HOME_VIEW_TYPE; }
     getDisplayText() { return "Pinakes 首页"; }
-    getIcon() { return "house"; }
+    getIcon() { return PINAKES_ICON_ID; }
 
     async onOpen() {
       this.closed = false;
@@ -4728,22 +4751,30 @@ function createPlugin(obsidian) {
       this.page = this.contentEl.createDiv({ cls: "pnx-home-page" });
       const header = this.page.createEl("header", { cls: "pnx-home-header" });
       const intro = header.createDiv({ cls: "pnx-home-intro" });
-      intro.createDiv({ cls: "pnx-home-brand" }).setText("Pinakes");
+      const brandLine = intro.createDiv({ cls: "pnx-home-brandline" });
+      const brand = brandLine.createDiv({ cls: "pnx-home-brand" });
+      setIcon(brand.createSpan({ cls: "pnx-logo-mark pnx-logo-mark-lg", attr: { "aria-hidden": "true" } }), PINAKES_ICON_ID);
+      brand.createSpan().setText("Pinakes");
+      brandLine.createDiv({ cls: "pnx-home-motto" }).setText("人读得懂，AI 接得上。");
       const title = intro.createEl("h1");
-      title.createSpan().setText("让思想，");
-      title.createSpan().setText("在你与 AI 之间生长。");
+      title.createSpan().setText("让思想，在你与 AI 之间生长。");
       intro.createEl("p").setText("一起读论文、写笔记，让每次思考都有迹可循。");
-      intro.createDiv({ cls: "pnx-home-motto" }).setText("人读得懂，AI 接得上。");
       if (homeArtwork) header.createEl("img", { cls: "pnx-home-art", attr: {
         src: homeArtwork, alt: "人与 AI 在同一页上共同思考，笔记连接彼此的发现", width: "560", height: "340", draggable: "false",
       } });
       const library = this.page.createDiv({ cls: "pnx-home-library" });
       this.stats = library.createDiv({ cls: "pnx-home-stats" });
-      const refresh = library.createEl("button", { cls: "pnx-home-refresh", attr: { "aria-label": "刷新首页推荐" } });
+      const libActions = library.createDiv({ cls: "pnx-home-library-actions" });
+      const quickSync = libActions.createEl("button", { cls: "pnx-home-sync-btn", attr: { type: "button", "aria-label": "打开同步与打包", title: "同步与打包（导出 .pinakes.zip 或 Git 同步）" } });
+      setIcon(quickSync.createSpan({ cls: "pnx-home-sync-icon", attr: { "aria-hidden": "true" } }), "package");
+      quickSync.createSpan().setText("同步与打包");
+      quickSync.addEventListener("click", () => this.perform(() => this.plugin.openLibraryAttachment()));
+      const refresh = libActions.createEl("button", { cls: "pnx-home-refresh", attr: { type: "button", "aria-label": "刷新首页", title: "刷新首页" } });
       setIcon(refresh, "refresh-cw");
-      refresh.addEventListener("click", () => this.refresh());
+      refresh.addEventListener("click", () => this.perform(() => this.refreshHome()));
       const search = this.page.createEl("form", { cls: "pnx-home-search" });
       this.searchWrap = search.createDiv({ cls: "pnx-home-search-field" });
+      setIcon(this.searchWrap.createSpan({ cls: "pnx-search-icon", attr: { "aria-hidden": "true" } }), "search");
       const searchId = "pnx-search-" + Math.random().toString(36).slice(2);
       this.search = this.searchWrap.createEl("input", { type: "search", placeholder: "搜索论文、标签或笔记内容", attr: {
         "aria-label": "搜索论文库", role: "combobox", "aria-autocomplete": "list", "aria-expanded": "false", "aria-controls": searchId, autocomplete: "off",
@@ -4784,28 +4815,89 @@ function createPlugin(obsidian) {
         return this.perform(() => this.plugin.activateLibrary("papers", { q: this.search.value.trim() }));
       });
       this.continueEl = this.page.createDiv({ cls: "pnx-home-continue" });
-      this.featured = this.page.createDiv({ cls: "pnx-home-featured", attr: { "aria-live": "polite" } });
+      const bento = this.page.createDiv({ cls: "pnx-home-bento" });
+      const primaryCol = bento.createDiv({ cls: "pnx-home-primary" });
+      const secondaryCol = bento.createDiv({ cls: "pnx-home-secondary" });
+      this.featured = primaryCol.createDiv({ cls: "pnx-home-featured", attr: { "aria-live": "polite" } });
       this.featured.createEl("p").setText("正在挑一篇论文…");
-      const grid = this.page.createDiv({ cls: "pnx-home-grid" });
-      const feature = (icon, title, desc, action) => {
-        const button = grid.createEl("button", { cls: "pnx-home-tool" });
-        setIcon(button.createSpan({ cls: "pnx-home-tool-icon" }), icon);
-        const body = button.createDiv({ cls: "pnx-home-tool-body" });
-        body.createEl("b").setText(title);
-        body.createSpan().setText(desc);
-        setIcon(button.createSpan({ cls: "pnx-home-tool-arrow" }), "arrow-up-right");
-        button.addEventListener("click", () => this.perform(action));
+      const grid = this.toolGrid = secondaryCol.createDiv({ cls: "pnx-home-grid" });
+      const toolDefs = [
+        { id: "graph", icon: "network", title: "关系图谱", desc: "沿着论文联系，探索研究脉络", action: () => this.plugin.activateView() },
+        { id: "add", icon: "file-plus", title: "添加论文", desc: "收录 PDF 或笔记，开始记录", action: () => this.libraryAction((library) => library.openAddPaper({ allowNoPdf: true })) },
+        { id: "queue", icon: "list-todo", title: "阅读队列", desc: "安排待读论文，跟踪阅读进度", action: () => this.plugin.activateLibrary("queue") },
+        { id: "topic", icon: "book-open", title: "专题研究", desc: "围绕一个问题，整理多篇发现", action: () => this.plugin.activateLibrary("topic") },
+        { id: "idea", icon: "lightbulb", title: "研究想法", desc: "记录灵感草稿，沉淀研究方案", action: () => this.plugin.activateLibrary("idea") },
+        { id: "papers", icon: "layout-list", title: "论文库", desc: "浏览全部论文，回看已有笔记", action: () => this.plugin.activateLibrary("papers") },
+      ];
+      const byId = new Map(toolDefs.map((item) => [item.id, item]));
+      const orderedIds = () => {
+        const saved = Array.isArray(this.plugin.settings.homeToolOrder) ? this.plugin.settings.homeToolOrder : [];
+        const list = saved.filter((id, idx) => byId.has(id) && saved.indexOf(id) === idx);
+        for (const item of toolDefs) if (!list.includes(item.id)) list.push(item.id);
+        return list;
       };
-      feature("network", "关系图谱", "沿着论文之间的联系，探索研究方向", () => this.plugin.activateView());
-      feature("file-plus", "添加论文", "收录一篇论文，开始阅读和记录", () => this.libraryAction((library) => library.openAddPaper({ allowNoPdf: true })));
-      feature("list-todo", "阅读队列", "找到接下来想读的论文，查看阅读进度", () => this.plugin.activateLibrary("queue"));
-      feature("book-open", "专题研究", "围绕一个问题，整理多篇论文的发现", () => this.plugin.activateLibrary("topic"));
-      feature("lightbulb", "研究想法", "留下新的想法，逐步形成研究方案", () => this.plugin.activateLibrary("idea"));
-      feature("layout-list", "论文库", "浏览已收录的论文，回看已有笔记", () => this.plugin.activateLibrary("papers"));
+      let draggingId = null;
+      const clearDragMarks = () => {
+        for (const node of grid.querySelectorAll("button")) {
+          node.removeClass("is-dragging");
+          node.removeClass("is-drop-target");
+        }
+      };
+      const renderToolGrid = () => {
+        grid.empty();
+        for (const id of orderedIds()) {
+          const item = byId.get(id);
+          const button = grid.createEl("button", { cls: "pnx-home-tool", attr: { type: "button", draggable: "true", "data-tool-id": item.id, title: `${item.title}（可拖拽调整顺序）` } });
+          const head = button.createDiv({ cls: "pnx-home-tool-head" });
+          setIcon(head.createSpan({ cls: "pnx-home-tool-icon", attr: { "aria-hidden": "true" } }), item.icon);
+          head.createEl("b").setText(item.title);
+          setIcon(head.createSpan({ cls: "pnx-home-tool-arrow", attr: { "aria-hidden": "true" } }), "arrow-up-right");
+          button.createSpan({ cls: "pnx-home-tool-desc" }).setText(item.desc);
+          button.addEventListener("click", () => this.perform(item.action));
+          button.addEventListener("dragstart", (event) => {
+            draggingId = item.id;
+            button.addClass("is-dragging");
+            if (event.dataTransfer) {
+              event.dataTransfer.effectAllowed = "move";
+              event.dataTransfer.setData("text/plain", item.id);
+            }
+          });
+          button.addEventListener("dragover", (event) => {
+            if (!draggingId || draggingId === item.id) return;
+            event.preventDefault();
+            if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+            button.addClass("is-drop-target");
+          });
+          button.addEventListener("dragleave", () => button.removeClass("is-drop-target"));
+          button.addEventListener("drop", async (event) => {
+            event.preventDefault();
+            const sourceId = draggingId || event.dataTransfer?.getData?.("text/plain");
+            draggingId = null;
+            clearDragMarks();
+            if (!sourceId || sourceId === item.id || !byId.has(sourceId)) return;
+            const order = orderedIds();
+            const from = order.indexOf(sourceId);
+            const to = order.indexOf(item.id);
+            if (from < 0 || to < 0) return;
+            order.splice(from, 1);
+            order.splice(to, 0, sourceId);
+            this.plugin.settings.homeToolOrder = order;
+            renderToolGrid();
+            try { await this.plugin.saveData(this.plugin.settings); }
+            catch (error) { new Notice("卡片顺序暂未保存：" + error.message); }
+          });
+          button.addEventListener("dragend", () => {
+            draggingId = null;
+            clearDragMarks();
+          });
+        }
+      };
+      renderToolGrid();
       this.activityEl = this.page.createEl("section", { cls: "pnx-activity", attr: { "aria-label": "研究活跃度" } });
       this.activityVersion = 0;
       const tools = this.page.createDiv({ cls: "pnx-home-utilities" });
       for (const [label, action] of [
+        ["同步与打包", () => this.plugin.openLibraryAttachment()],
         ["检查资源", () => this.libraryAction((library) => library.showUnreachable())],
         ["使用说明", () => this.plugin.showWelcome()],
       ]) {
@@ -4816,8 +4908,19 @@ function createPlugin(obsidian) {
       this.message = this.page.createDiv({ cls: "pnx-home-message", attr: { role: "status" } });
       this.recovery = this.page.createDiv({ cls: "pnx-home-recovery" });
       this.registerEvent(this.app.workspace.on("active-leaf-change", (leaf) => {
-        if (leaf && leaf.view === this && !this.suppressFocusRefresh) this.refresh();
+        if (leaf && leaf.view === this) {
+          this.checkActivityDate();
+          if (!this.suppressFocusRefresh) this.refresh();
+        }
       }));
+      this.registerInterval(globalThis.setInterval(() => this.checkActivityDate(), 30000));
+      const doc = this.contentEl.ownerDocument;
+      if (typeof this.registerDomEvent === "function") {
+        this.registerDomEvent(doc, "visibilitychange", () => {
+          if (!doc.hidden) this.checkActivityDate();
+        });
+        this.registerDomEvent(doc.defaultView, "focus", () => this.checkActivityDate());
+      }
       await this.refresh();
       await this.refreshActivity();
     }
@@ -4827,37 +4930,53 @@ function createPlugin(obsidian) {
       catch (error) { if (!this.closed) this.message.setText(error.message); new Notice("Pinakes:" + error.message); }
     }
 
-    async refreshActivity() {
+    async refreshHome() {
+      try { await activityLog(this.plugin).flush(); }
+      catch (error) { this.plugin.reportActivityError(error); }
+      paperSearch(this.plugin).invalidate();
+      await Promise.all([this.refresh(), this.refreshActivity()]);
+      if (!this.closed && this.search?.getAttribute("aria-expanded") === "true") await this.refreshSuggestions();
+    }
+
+    checkActivityDate(now = new Date()) {
+      if (!this.closed && this.activityDay !== localDay(now)) return this.refreshActivity(now);
+    }
+
+    async refreshActivity(now = new Date()) {
       const version = ++this.activityVersion;
       if (this.closed || !this.activityEl) return;
       try {
         const data = await activityLog(this.plugin).snapshot();
         if (this.closed || version !== this.activityVersion) return;
-        const calendar = activityCalendar(data);
+        const calendar = activityCalendar(data, now);
+        this.activityDay = calendar.today;
         this.activityEl.empty();
         const header = this.activityEl.createDiv({ cls: "pnx-activity-header" });
         header.createEl("h2").setText("研究足迹");
         const summary = header.createSpan({ cls: "pnx-activity-summary" });
         summary.setText(`近一年 ${calendar.total} 次记录 · ${calendar.activeDays} 天活跃`);
         const subline = this.activityEl.createDiv({ cls: "pnx-activity-subline" });
-        subline.createSpan().setText("添加论文、修改状态、编辑笔记，留下每天的积累。");
         subline.createSpan().setText(`今天 ${calendar.todayCount} 次 · 连续 ${calendar.streak} 天`);
         const scroll = this.activityEl.createDiv({ cls: "pnx-activity-scroll" });
-        const chart = scroll.createDiv({ cls: "pnx-activity-chart" });
-        const monthLabels = chart.createDiv({ cls: "pnx-activity-months", attr: { "aria-hidden": "true" } });
-        monthLabels.style.gridTemplateColumns = `repeat(${calendar.weeks.length}, 12px)`;
-        for (const month of calendar.months) {
-          const label = monthLabels.createSpan(); label.setText(month.month + "月"); label.style.gridColumn = String(month.week + 1);
-        }
-        const rows = chart.createDiv({ cls: "pnx-activity-rows" });
-        const weekdays = rows.createDiv({ cls: "pnx-activity-weekdays", attr: { "aria-hidden": "true" } });
+        const chart = scroll.createDiv({ cls: "pnx-activity-chart", attr: { role: "group", "aria-label": "最近一年每天的活跃记录" } });
+        chart.style.setProperty("--pnx-activity-columns", String(calendar.weeks.length));
+        const weekdays = chart.createDiv({ cls: "pnx-activity-weekdays", attr: { "aria-hidden": "true" } });
         for (const text of ["一", "", "三", "", "五", "", "日"]) weekdays.createSpan().setText(text);
-        const grid = rows.createDiv({ cls: "pnx-activity-grid", attr: { role: "group", "aria-label": "最近一年每天的活跃记录" } });
         const buttons = new Map();
         const textFor = cell => !cell.tracked ? `${cell.day}：尚无统计，从 ${calendar.startedOn} 开始记录。` :
           `${cell.day}：${cell.count} 次记录（添加论文 ${cell.added}，修改状态 ${cell.status}，编辑笔记 ${cell.edited}）`;
-        for (const week of calendar.weeks) {
-          const column = grid.createDiv({ cls: "pnx-activity-week" });
+        for (const [index, month] of calendar.months.entries()) {
+          const next = calendar.months[index + 1];
+          if (index === 0 && next && next.column - month.column < 3) continue;
+          const label = chart.createSpan({ cls: "pnx-activity-month", attr: { "aria-hidden": "true", title: `${month.year}年${month.month}月` } });
+          label.setText(month.month + "月");
+          const nearEnd = calendar.weeks.length - month.column < 3;
+          label.style.gridColumn = nearEnd ? `${month.column + 2} / -1` : String(month.column + 2);
+          if (nearEnd) label.style.justifySelf = "end";
+        }
+        for (const [index, week] of calendar.weeks.entries()) {
+          const column = chart.createDiv({ cls: "pnx-activity-week" });
+          column.style.gridColumn = String(index + 2);
           for (const cell of week) {
             if (!cell.inRange) { column.createSpan({ cls: "pnx-activity-day is-outside", attr: { "aria-hidden": "true" } }); continue; }
             const button = column.createEl("button", { cls: "pnx-activity-day", attr: {
@@ -4927,7 +5046,7 @@ function createPlugin(obsidian) {
           type: "button", role: "option", id: this.suggestions.id + "-" + index, "aria-selected": "false", tabindex: "-1",
         } });
         row.createEl("b").setText(entry.title);
-        const infoLine = [entry.year, entry.reading, ...entry.tags.slice(0, 3)].filter(Boolean).join(" · ");
+        const infoLine = [entry.year, entry.reading, ...entry.tags.slice(0, 3), entry.evidence?.label ? "命中" + entry.evidence.label : ""].filter(Boolean).join(" · ");
         row.createSpan({ cls: "pnx-search-option-meta" }).setText(infoLine);
         if (entry.excerpt) row.createSpan({ cls: "pnx-search-option-excerpt" }).setText(entry.excerpt);
         row.addEventListener("pointerdown", (event) => event.preventDefault());
@@ -5011,6 +5130,7 @@ function createPlugin(obsidian) {
           if (this.closed || version !== this.refreshVersion) return;
           const title = parseFrontmatter(text).title || nextRead.file.basename;
           const button = this.continueEl.createEl("button", { cls: "pnx-home-continue-button" });
+          setIcon(button.createSpan({ cls: "pnx-home-continue-icon", attr: { "aria-hidden": "true" } }), "book-open");
           button.createSpan({ cls: "pnx-home-continue-label" }).setText("继续阅读");
           button.createEl("b").setText(title);
           button.createSpan({ cls: "pnx-home-continue-hint" }).setText(recent ? "回到上次读到的位置 →" : "继续读一篇在读论文 →");
@@ -5073,7 +5193,7 @@ function createPlugin(obsidian) {
       if (this.previewComponent) this.plugin.removeChild(this.previewComponent);
       this.previewComponent = null;
     }
-    onClose() { this.closed = true; this.closeSuggestions(); ++this.refreshVersion; this.clearPreview(); this.contentEl.empty(); }
+    onClose() { this.closed = true; this.closeSuggestions(); this.searchResults = []; ++this.refreshVersion; this.clearPreview(); this.contentEl.empty(); }
   }
 
   /** Native collection view. Works without templates, Dataview, or pre-created index notes. */
@@ -5094,7 +5214,7 @@ function createPlugin(obsidian) {
       this.closed = false;
       const root = this.contentEl; root.empty(); root.addClass("pnx"); root.addClass("pnx-library");
       const top = root.createDiv({ cls: "pnx-top" });
-      mkBtn(top, "house", "返回首页", () => this.plugin.activateHome());
+      mkBtn(top, PINAKES_ICON_ID, "返回首页", () => this.plugin.activateHome());
       this.heading = top.createEl("h2");
       this.add = top.createEl("button", { cls: "mod-cta" });
       this.add.addEventListener("click", () => this.run(async () => {
@@ -5112,9 +5232,15 @@ function createPlugin(obsidian) {
       this.result = root.createDiv({ cls: "pnx-library-result", attr: { role: "status", "aria-live": "polite" } });
       this.batchBar = root.createDiv({ cls: "pnx-library-batch" });
       this.selectionLabel = this.batchBar.createSpan();
-      const selectVisible = this.batchBar.createEl("button"); selectVisible.setText("选择本页结果");
+      const selectVisible = this.selectResults = this.batchBar.createEl("button");
       selectVisible.addEventListener("click", () => { for (const entry of this.visibleEntries || []) if (entry.kind === "paper") this.selectedPapers.add(entry.path); this.renderResults(); });
       const clear = this.batchBar.createEl("button"); clear.setText("取消选择"); clear.addEventListener("click", () => { this.selectedPapers.clear(); this.renderResults(); });
+      this.keepVisible = this.batchBar.createEl("button"); this.keepVisible.setText("只保留当前结果");
+      this.keepVisible.addEventListener("click", () => {
+        const visible = new Set((this.visibleEntries || []).map(entry => entry.path));
+        for (const path of this.selectedPapers) if (!visible.has(path)) this.selectedPapers.delete(path);
+        this.renderResults();
+      });
       this.archive = this.batchBar.createEl("button"); this.archive.setText("归档所选论文");
       this.archive.addEventListener("click", () => this.openArchive());
       this.list = root.createDiv({ cls: "pnx-library-list" });
@@ -5177,25 +5303,35 @@ function createPlugin(obsidian) {
         this.renderResults();
       });
     }
+    updateSelection() {
+      const visible = new Set((this.visibleEntries || []).filter(entry => entry.kind === "paper").map(entry => entry.path));
+      const hidden = [...this.selectedPapers].filter(path => !visible.has(path)).length;
+      this.selectionLabel.setText(`已选 ${this.selectedPapers.size} 篇` + (hidden ? `，其中 ${hidden} 篇不在当前结果中` : ""));
+      this.batchBar.toggleClass("is-active", this.selectedPapers.size > 0);
+      this.selectResults.setText(`选择全部 ${visible.size} 条结果`);
+      this.selectResults.disabled = !visible.size;
+      this.keepVisible.toggle(hidden > 0);
+      this.archive.disabled = !this.selectedPapers.size;
+    }
+
     renderResults() {
       if (!this.entries) return;
       const f = this.filters;
       const q = f.q.trim().toLowerCase();
       const ranked = searchEntries(this.entries, q);
-      const scores = new Map(ranked.map(({ entry, score }) => [entry.path, score]));
+      const matches = new Map(ranked.map(result => [result.entry.path, result]));
       const entries = this.entries.filter((r) => {
         const reading = r.fm.reading || READING_UNREAD;
-        return (!q || scores.has(r.path)) &&
+        return (!q || matches.has(r.path)) &&
           (!f.reading || (f.reading === "active" ? [READING_UNREAD, "在读"].includes(reading) : reading === f.reading)) &&
           (!f.year || String(r.fm.year) === f.year) && (!f.direction || r.direction === f.direction) &&
           (!f.importance || (f.importance === "none" ? r.fm.importance == null : String(r.fm.importance) === f.importance)) &&
           (!f.tag || (r.fm.tags || []).includes(f.tag));
-      }).sort((a, b) => (q ? (scores.get(b.path) || 0) - (scores.get(a.path) || 0) : 0) || (f.sort === "title" ? a.title.localeCompare(b.title) :
+      }).sort((a, b) => (q ? (matches.get(b.path)?.score || 0) - (matches.get(a.path)?.score || 0) : 0) || (f.sort === "title" ? a.title.localeCompare(b.title) :
         (f.sort === "importance" ? (b.fm.importance || 0) - (a.fm.importance || 0) : Number(b.fm.year || 0) - Number(a.fm.year || 0)) || a.title.localeCompare(b.title)));
       this.visibleEntries = entries;
       this.batchBar.toggle(["papers", "queue"].includes(this.mode));
-      this.selectionLabel.setText(`已选 ${this.selectedPapers.size} 篇`);
-      this.archive.disabled = !this.selectedPapers.size;
+      this.updateSelection();
       this.list.empty(); this.result.setText(`${entries.length} 篇${this.mode === "topic" ? "专题" : this.mode === "idea" ? "想法" : "论文"}`);
       if (!entries.length) {
         const empty = this.list.createDiv({ cls: "pnx-library-empty" });
@@ -5210,28 +5346,45 @@ function createPlugin(obsidian) {
           choose.checked = this.selectedPapers.has(entry.path);
           choose.addEventListener("change", () => {
             if (choose.checked) this.selectedPapers.add(entry.path); else this.selectedPapers.delete(entry.path);
-            this.selectionLabel.setText(`已选 ${this.selectedPapers.size} 篇`); this.archive.disabled = !this.selectedPapers.size;
+            this.updateSelection();
           });
         }
         const title = row.createEl("button", { cls: "pnx-library-title" }); title.setText(entry.title);
         title.addEventListener("click", () => this.openFile(entry.path));
-        const info = [entry.fm.year, entry.direction, entry.kind === "idea" ? entry.fm.stage || "待做" : entry.kind === "paper" ? entry.fm.reading || READING_UNREAD : "", ...entry.fm.tags || []].filter(Boolean).join(" · ");
-        row.createDiv({ cls: "pnx-library-info" }).setText(info);
-        if (entry.fm.summary) row.createEl("p").setText(entry.fm.summary);
+        const infoEl = row.createDiv({ cls: "pnx-library-info" });
+        const metaParts = [entry.fm.year, entry.direction].filter(Boolean);
+        if (metaParts.length) infoEl.createSpan({ cls: "pnx-library-meta-text" }).setText(metaParts.join(" · "));
+        const badgeText = entry.kind === "idea" ? entry.fm.stage || "待做" : entry.kind === "paper" ? entry.fm.reading || READING_UNREAD : "";
+        if (badgeText) {
+          const tone = badgeText === "精读" || badgeText === "已发表" ? "is-strong"
+            : badgeText === "已读" || badgeText === "已成稿" || badgeText === "已投稿" ? "is-done"
+            : badgeText === "在读" || badgeText === "在做" ? "is-active" : "is-muted";
+          infoEl.createSpan({ cls: `pnx-pill-status ${tone}` }).setText(badgeText);
+        }
+        for (const tag of (entry.fm.tags || []).slice(0, 6)) {
+          infoEl.createSpan({ cls: "pnx-pill-tag" }).setText(tag);
+        }
+        if (q) {
+          const evidence = formatSearchEvidence(matches.get(entry.path).matches);
+          if (evidence.label) row.createDiv({ cls: "pnx-library-info pnx-library-evidence" }).setText("命中" + evidence.label);
+          if (evidence.excerpt || entry.fm.summary) row.createEl("p").setText(evidence.excerpt || entry.fm.summary);
+        } else if (entry.fm.summary) row.createEl("p").setText(entry.fm.summary);
         const actions = row.createDiv({ cls: "pnx-library-row-actions" });
         if (entry.kind === "paper") {
-          const read = actions.createEl("button"); read.setText("打开论文卡片"); read.addEventListener("click", () => this.plugin.openBrowse(entry.path));
-          const state = actions.createEl("select", { attr: { "aria-label": `修改 ${entry.title} 的阅读状态` } });
+          const mainActs = actions.createDiv({ cls: "pnx-library-act-main" });
+          const read = mainActs.createEl("button", { cls: "pnx-library-open" }); read.setText("打开论文卡片"); read.addEventListener("click", () => this.plugin.openBrowse(entry.path));
+          const state = mainActs.createEl("select", { attr: { "aria-label": `修改 ${entry.title} 的阅读状态` } });
           for (const item of this.plugin.readingOptions()) state.createEl("option", { text: item.label, attr: { value: item.value } });
           state.value = entry.fm.reading || READING_UNREAD;
           state.addEventListener("change", () => this.run(async () => { await this.plugin.setNoteField(this.app.vault.getAbstractFileByPath(entry.path), "reading", state.value); await this.refresh(); }));
           const rawPdf = entry.fm.pdf;
           if (rawPdf) {
-            const pdf = actions.createEl("button"); pdf.setText("打开 PDF"); pdf.addEventListener("click", () => this.openFile(posixDirname(entry.path) + "/" + rawPdf.trim()));
+            const pdf = mainActs.createEl("button"); pdf.setText("打开 PDF"); pdf.addEventListener("click", () => this.openFile(posixDirname(entry.path) + "/" + rawPdf.trim()));
           }
-          const attach = actions.createEl("button"); attach.setText(rawPdf ? "替换 PDF" : "补充 PDF");
+          const moreActs = actions.createDiv({ cls: "pnx-library-act-more" });
+          const attach = moreActs.createEl("button"); attach.setText(rawPdf ? "替换 PDF" : "补充 PDF");
           attach.addEventListener("click", () => this.plugin.openPdfDialog(entry.path));
-          const remove = actions.createEl("button", { cls: "pnx-delete-paper" }); remove.setText("删除论文");
+          const remove = moreActs.createEl("button", { cls: "pnx-delete-paper" }); remove.setText("删除论文");
           remove.addEventListener("click", () => this.plugin.openDeletePaper(entry.path));
         }
       }
@@ -5254,12 +5407,15 @@ function createPlugin(obsidian) {
         modal.contentEl.createEl("p").setText(`将 ${paths.length} 篇论文及附件移动到同一个研究方向。`);
         const list = modal.contentEl.createDiv({ cls: "pnx-resource-list" });
         for (const path of paths) list.createEl("p").setText(state.index.nodes.get(path)?.title || path);
-        const select = modal.contentEl.createEl("select", { attr: { "aria-label": "目标研究方向" } });
+        const dirRow = modal.contentEl.createDiv({ cls: "pnx-form-row" });
+        dirRow.createSpan({ cls: "pnx-form-key" }).setText("方向");
+        const select = dirRow.createEl("select", { cls: "pnx-form-input", attr: { "aria-label": "目标研究方向" } });
         for (const dir of dirs) select.createEl("option", { text: dir.label, attr: { value: dir.path } });
         select.value = dirs[0]?.path || "";
-        const status = modal.contentEl.createDiv({ attr: { role: "status", "aria-live": "polite" } });
-        const apply = modal.contentEl.createEl("button", { cls: "mod-cta" }); apply.setText("确认归档"); apply.disabled = !dirs.length;
-        const close = modal.contentEl.createEl("button"); close.setText("取消"); close.addEventListener("click", () => modal.close());
+        const status = modal.contentEl.createDiv({ cls: "pnx-form-error", attr: { role: "status", "aria-live": "polite" } });
+        const formActions = modal.contentEl.createDiv({ cls: "pnx-form-actions" });
+        const close = formActions.createEl("button"); close.setText("取消"); close.addEventListener("click", () => modal.close());
+        const apply = formActions.createEl("button", { cls: "mod-cta" }); apply.setText("确认归档"); apply.disabled = !dirs.length;
         let busy = false;
         const nativeClose = modal.close.bind(modal); modal.close = () => { if (!busy) nativeClose(); };
         apply.addEventListener("click", async () => {
@@ -5286,9 +5442,11 @@ function createPlugin(obsidian) {
       const kind = this.mode === "topic" ? "topic" : "idea";
       const modal = new Modal(this.app); styleModal(modal);
       modal.setTitle(kind === "topic" ? "新建专题" : "记录想法");
-      const input = modal.contentEl.createEl("input", { type: "text", attr: { "aria-label": "名称", placeholder: kind === "topic" ? "想研究的问题" : "想法名称" } });
+      const input = modal.contentEl.createEl("input", { type: "text", cls: "pnx-prompt-input", attr: { "aria-label": "名称", placeholder: kind === "topic" ? "想研究的问题" : "想法名称" } });
       const error = modal.contentEl.createDiv({ cls: "pnx-form-error", attr: { role: "status" } });
-      const create = modal.contentEl.createEl("button", { cls: "mod-cta" }); create.setText("创建并打开");
+      const actions = modal.contentEl.createDiv({ cls: "pnx-form-actions" });
+      const cancel = actions.createEl("button"); cancel.setText("取消"); cancel.addEventListener("click", () => modal.close());
+      const create = actions.createEl("button", { cls: "mod-cta" }); create.setText("创建并打开");
       let saving = false;
       const submit = async () => {
         if (saving) return; saving = true; create.disabled = true;
@@ -5368,21 +5526,34 @@ function createPlugin(obsidian) {
     onOpen() {
       const { contentEl } = this;
       contentEl.addClass("pnx-add-paper");
-      contentEl.createEl("h3").setText("添加论文");
-      if (this.allowNoPdf) {
-        contentEl.createDiv({ cls: "pnx-form-hint" })
-          .setText("有 PDF 就选一份，没有也可以先建笔记，之后再补。");
-      }
 
-      // ---- 1. 选 PDF ----
-      const pickRow = contentEl.createDiv({ cls: "pnx-form-row" });
-      pickRow.createSpan({ cls: "pnx-form-key" }).setText("PDF");
-      const fileInput = pickRow.createEl("input", { type: "file", attr: { accept: ".pdf,application/pdf" } });
-      fileInput.addClass("pnx-form-file");
-      const fileInfo = pickRow.createDiv({ cls: "pnx-form-hint" });
-      fileInfo.setText("选择一份 PDF，保存时会复制到笔记库，原文件会保留。");
+      // ---- 顶部标题栏 ----
+      const head = contentEl.createDiv({ cls: "pnx-add-head" });
+      const emblem = head.createDiv({ cls: "pnx-add-emblem" });
+      setIcon(emblem, "file-plus");
+      const headText = head.createDiv({ cls: "pnx-add-head-text" });
+      headText.createEl("h3").setText("添加论文");
+      headText.createDiv({ cls: "pnx-add-sub" }).setText(
+        this.allowNoPdf ? "选择 PDF 自动提取信息，也可以先建笔记之后再补。" : "选择本地 PDF，自动提取标题、作者与摘要。"
+      );
+
+      // ---- 1. PDF 拖拽/选择卡片 ----
+      const drop = contentEl.createDiv({ cls: "pnx-pdf-drop" });
+      const dropMain = drop.createDiv({ cls: "pnx-pdf-drop-main" });
+      const dropIcon = dropMain.createSpan({ cls: "pnx-pdf-drop-icon" });
+      setIcon(dropIcon, "file-text");
+      const dropText = dropMain.createDiv({ cls: "pnx-pdf-drop-text" });
+      const fileTitle = dropText.createDiv({ cls: "pnx-pdf-drop-title" });
+      fileTitle.setText("选择或拖入论文 PDF");
+      const fileInfo = dropText.createDiv({ cls: "pnx-form-hint" });
+      fileInfo.setText("保存时会复制到论文库，原文件保留。");
+      const dropActs = drop.createDiv({ cls: "pnx-pdf-drop-acts" });
+      const fileInput = drop.createEl("input", { type: "file", cls: "pnx-pdf-native-input", attr: { accept: ".pdf,application/pdf", "aria-label": "选择论文 PDF" } });
+      const pickBtn = dropActs.createEl("button", { cls: "pnx-pdf-pick-btn", attr: { type: "button" } });
+      pickBtn.setText("选择 PDF");
+      pickBtn.addEventListener("click", () => { if (!this.submitting) fileInput.click?.(); });
       if (this.allowNoPdf) {
-        const skip = pickRow.createEl("a", { cls: "pnx-form-skip" });
+        const skip = dropActs.createEl("a", { cls: "pnx-form-skip" });
         skip.setText("先不选 PDF,只建笔记");
         skip.addEventListener("click", (e) => {
           e.preventDefault();
@@ -5391,51 +5562,22 @@ function createPlugin(obsidian) {
           this.file = null;
           this.info = null;
           fileInput.value = "";
-          fileInfo.setText("先建笔记。之后把 PDF 放进论文文件夹，再填写笔记的 pdf 属性。");
+          drop.removeClass("has-file");
+          fileTitle.setText("仅创建论文笔记");
+          fileInfo.setText("之后可随时通过「补充 PDF」把原文关联进来。");
         });
       }
-
-      // ---- 2. 元数据 ----
-      const fields = {};
-      const addField = (key, label, placeholder) => {
-        const row = contentEl.createDiv({ cls: "pnx-form-row" });
-        row.createSpan({ cls: "pnx-form-key" }).setText(label);
-        const input = row.createEl("input", { type: "text", cls: "pnx-form-input" });
-        input.placeholder = placeholder;
-        fields[key] = input;
-        input.addEventListener("input", () => { this.edits[key] = (this.edits[key] || 0) + 1; });
-        return input;
-      };
-
-      const dirRow = contentEl.createDiv({ cls: "pnx-form-row" });
-      dirRow.createSpan({ cls: "pnx-form-key" }).setText("方向");
-      const dirSelect = dirRow.createEl("select", { cls: "pnx-form-input" });
-      for (const d of this.directions) {
-        const opt = dirSelect.createEl("option", { attr: { value: d.name } });
-        opt.setText(d.label);
-      }
-      dirSelect.value = this.directions[0] ? this.directions[0].name : "_unfiled";
-
-      addField("year", "年份", String(new Date().getFullYear()));
-      addField("slug", "文件名", "如 my-paper，用小写英文和短横线");
-      addField("title", "标题", "英文原题");
-      addField("tags", "标签", "逗号分隔,如 observation, dataset");
-      addField("authors", "作者", "逗号分隔(可选)");
-      const summaryEl = contentEl.createEl("textarea", { cls: "pnx-form-input pnx-form-textarea" });
-      summaryEl.placeholder = "用一句话介绍这篇论文的问题和方法，也可以稍后再写";
-      const summaryRow = contentEl.createDiv({ cls: "pnx-form-row" });
-      summaryRow.createSpan({ cls: "pnx-form-key" }).setText("简介");
-      summaryRow.appendChild(summaryEl);
-      fields.summary = summaryEl;
-      summaryEl.addEventListener("input", () => { this.edits.summary = (this.edits.summary || 0) + 1; });
-
-      // ---- 3. 选文件后自动填 ----
-      fileInput.addEventListener("change", async () => {
-        this.file = fileInput.files && fileInput.files[0] ? fileInput.files[0] : null;
+      const handleFile = async (selectedFile) => {
+        this.file = selectedFile || null;
         const request = ++this.requestVersion;
-        const selectedFile = this.file;
         this.info = null;
-        if (!this.file) return;
+        if (!this.file) {
+          drop.removeClass("has-file");
+          fileTitle.setText("选择或拖入论文 PDF");
+          fileInfo.setText("保存时会复制到论文库，原文件保留。");
+          return;
+        }
+        drop.addClass("has-file");
         const revisions = { ...this.edits };
         const isCurrent = () => request === this.requestVersion && !this.closed && !this.submitting;
         const autoFill = (key, value) => {
@@ -5444,12 +5586,12 @@ function createPlugin(obsidian) {
         };
         this.guess = guessFromPdf(this.file.name);
         const size = `${(this.file.size / 1024 / 1024).toFixed(1)} MB`;
-        fileInfo.setText(`${this.file.name} · ${size} · 读取中…`);
+        fileTitle.setText(this.file.name);
+        fileInfo.setText(`${size} · 正在读取元数据…`);
         autoFill("year", this.guess.year);
         autoFill("slug", this.guess.slug);
         autoFill("title", this.guess.title);
 
-        // 解析 PDF:先读自带元数据 / 正文,有 arXiv 编号再查权威元数据
         try {
           const buf = await selectedFile.arrayBuffer();
           if (!isCurrent()) return;
@@ -5460,9 +5602,9 @@ function createPlugin(obsidian) {
           autoFill("authors", info.authors);
           if (info.abstract) autoFill("summary", info.abstract.slice(0, 300));
           const got = [info.title && "标题", info.authors && "作者", info.abstract && "摘要"].filter(Boolean);
-          fileInfo.setText(`${this.file.name} · ${size} · 已读到:${got.join(" / ") || "无(可能是扫描版)"}`);
+          fileInfo.setText(`${size} · 已识别：${got.join(" / ") || "无（可能是扫描版）"}`);
           if (info.arxivId) {
-            fileInfo.setText(fileInfo.textContent + ` · arXiv:${info.arxivId} 查询中…`);
+            fileInfo.setText(`${size} · 正在查询 arXiv:${info.arxivId}…`);
             const ax = await fetchArxivMeta(info.arxivId);
             if (!isCurrent()) return;
             if (ax) {
@@ -5470,21 +5612,77 @@ function createPlugin(obsidian) {
               autoFill("authors", ax.authors);
               if (ax.abstract) autoFill("summary", ax.abstract.slice(0, 400));
               this.info = Object.assign({}, info, ax);
-              fileInfo.setText(`${this.file.name} · ${size} · arXiv:${info.arxivId} 已补充标题、作者和摘要`);
+              fileInfo.setText(`${size} · arXiv:${info.arxivId} 已补全标题、作者与摘要`);
             } else {
-              fileInfo.setText(`${this.file.name} · ${size} · 暂时没连上 arXiv，已保留本地读取的信息`);
+              fileInfo.setText(`${size} · 暂未连上 arXiv，已保留本地读取信息`);
             }
           }
         } catch (err) {
           if (!isCurrent()) return;
-          fileInfo.setText(`${this.file.name} · ${size} · 解析失败:${err.message}(可手动填)`);
+          fileInfo.setText(`${size} · 解析失败：${err.message}（可手动填写）`);
         }
+      };
+      fileInput.addEventListener("change", () => handleFile(fileInput.files && fileInput.files[0] ? fileInput.files[0] : null));
+      drop.addEventListener("dragover", (e) => { e.preventDefault(); if (!this.submitting) drop.addClass("is-drag"); });
+      drop.addEventListener("dragleave", () => drop.removeClass("is-drag"));
+      drop.addEventListener("drop", (e) => {
+        e.preventDefault();
+        drop.removeClass("is-drag");
+        if (this.submitting) return;
+        const dropped = e.dataTransfer?.files?.[0];
+        if (dropped && /\.pdf$/i.test(dropped.name || "")) handleFile(dropped);
       });
 
-      // ---- 4. 提交 ----
-      const err = contentEl.createDiv({ cls: "pnx-form-error" });
-      const row = contentEl.createDiv({ cls: "pnx-form-actions" });
-      const ok = row.createEl("button", { cls: "mod-cta" });
+      // ---- 2. 分组元数据表单 ----
+      const form = contentEl.createDiv({ cls: "pnx-add-form" });
+      const fields = {};
+      const mkField = (parent, key, label, placeholder, cls = "") => {
+        const box = parent.createDiv({ cls: "pnx-field" + (cls ? " " + cls : "") });
+        box.createEl("label", { cls: "pnx-field-label" }).setText(label);
+        const input = box.createEl("input", { type: "text", cls: "pnx-form-input" });
+        input.placeholder = placeholder;
+        fields[key] = input;
+        input.addEventListener("input", () => { this.edits[key] = (this.edits[key] || 0) + 1; });
+        return input;
+      };
+
+      // Row 1: 标题
+      mkField(form, "title", "论文标题", "英文原题");
+
+      // Row 2: 年份 + 文件名 + 方向
+      const idRow = form.createDiv({ cls: "pnx-add-row pnx-add-row-3" });
+      mkField(idRow, "year", "年份", String(new Date().getFullYear()), "pnx-field-year");
+      mkField(idRow, "slug", "文件名", "如 my-paper，小写英文和短横线");
+      const dirBox = idRow.createDiv({ cls: "pnx-field" });
+      dirBox.createEl("label", { cls: "pnx-field-label" }).setText("研究方向");
+      const dirSelect = dirBox.createEl("select", { cls: "pnx-form-input" });
+      for (const d of this.directions) {
+        const opt = dirSelect.createEl("option", { attr: { value: d.name } });
+        opt.setText(d.label);
+      }
+      dirSelect.value = this.directions[0] ? this.directions[0].name : "_unfiled";
+
+      // Row 3: 标签 + 作者
+      const metaRow = form.createDiv({ cls: "pnx-add-row pnx-add-row-2" });
+      mkField(metaRow, "tags", "标签", "逗号分隔，如 observation, dataset");
+      mkField(metaRow, "authors", "作者", "逗号分隔（可选）");
+
+      // Row 4: 简介
+      const sumBox = form.createDiv({ cls: "pnx-field" });
+      sumBox.createEl("label", { cls: "pnx-field-label" }).setText("一句话简介");
+      const summaryEl = sumBox.createEl("textarea", { cls: "pnx-form-input pnx-form-textarea" });
+      summaryEl.placeholder = "用一句话介绍这篇论文的问题和方法，也可以稍后再写";
+      fields.summary = summaryEl;
+      summaryEl.addEventListener("input", () => { this.edits.summary = (this.edits.summary || 0) + 1; });
+
+      // ---- 3. 底部操作栏 ----
+      const footer = contentEl.createDiv({ cls: "pnx-add-footer" });
+      const err = footer.createDiv({ cls: "pnx-form-error" });
+      const row = footer.createDiv({ cls: "pnx-form-actions" });
+      const cancel = row.createEl("button", { attr: { type: "button" } });
+      cancel.setText("取消");
+      cancel.addEventListener("click", () => this.close());
+      const ok = row.createEl("button", { cls: "mod-cta", attr: { type: "button" } });
       ok.setText("创建");
       ok.addEventListener("click", async () => {
         if (this.submitting) return;
@@ -5515,12 +5713,18 @@ function createPlugin(obsidian) {
           if (!result || !result.notePath) throw new Error("尚未确认保存成功，内容已保留，请重试。" );
           this.submitting = false;
           contentEl.empty();
-          contentEl.createEl("h3").setText("论文已收录");
-          contentEl.createEl("p").setText(payload.title || payload.slug);
-          const acts = contentEl.createDiv({ cls: "pnx-form-actions" });
-          for (const [label, path] of [["打开论文卡片", result.notePath], ["打开原文 PDF", result.pdfPath]]) {
+          const doneWrap = contentEl.createDiv({ cls: "pnx-add-done" });
+          const doneIcon = doneWrap.createDiv({ cls: "pnx-add-done-icon" });
+          setIcon(doneIcon, "circle-check");
+          doneWrap.createEl("h3").setText("论文已收录");
+          doneWrap.createEl("p", { cls: "pnx-add-done-title" }).setText(payload.title || payload.slug);
+          const acts = contentEl.createDiv({ cls: "pnx-form-actions pnx-add-done-acts" });
+          const done = acts.createEl("button", { attr: { type: "button" } });
+          done.setText("完成");
+          done.addEventListener("click", () => this.close());
+          for (const [label, path, isPrimary] of [["打开原文 PDF", result.pdfPath, false], ["打开论文卡片", result.notePath, true]]) {
             if (!path) continue;
-            const button = acts.createEl("button", { cls: "mod-cta" });
+            const button = acts.createEl("button", { cls: isPrimary ? "mod-cta" : "", attr: { type: "button" } });
             button.setText(label);
             button.addEventListener("click", async () => {
               const file = this.app.vault.getAbstractFileByPath(path);
@@ -5530,9 +5734,6 @@ function createPlugin(obsidian) {
               else await this.app.workspace.getLeaf("tab").openFile(file);
             });
           }
-          const done = acts.createEl("button");
-          done.setText("完成");
-          done.addEventListener("click", () => this.close());
         } catch (error) {
           this.submitting = false;
           for (const input of contentEl.querySelectorAll("input, textarea, select, button")) input.disabled = false;
@@ -5540,11 +5741,8 @@ function createPlugin(obsidian) {
           err.setText(error.message);
         }
       });
-      const cancel = row.createEl("button");
-      cancel.setText("取消");
-      cancel.addEventListener("click", () => this.close());
 
-      window.setTimeout(() => fileInput.focus(), 50);
+      window.setTimeout(() => fields.title.focus(), 50);
     }
 
     close() { if (!this.submitting) super.close(); }
@@ -5606,8 +5804,10 @@ function createPlugin(obsidian) {
       const el = this.contentEl;
       el.addClass("pnx-browse");
       const top = el.createDiv({ cls: "pnx-browse-top" });
-      top.createEl("h2").setText("论文卡片");
-      this.poolEl = top.createDiv({ cls: "pnx-browse-pool" });
+      const topLeft = top.createDiv({ cls: "pnx-browse-top-left" });
+      topLeft.createEl("h2").setText("论文卡片");
+      this.poolEl = topLeft.createDiv({ cls: "pnx-browse-pool" });
+      const topTools = top.createDiv({ cls: "pnx-browse-top-tools", attr: { role: "group", "aria-label": "论文工具" } });
       this.article = el.createEl("article", { cls: "pnx-browse-article" });
       this.article.addEventListener("scroll", () => {
         if (this.editing || this.restoringPosition || !this.file) return;
@@ -5620,6 +5820,7 @@ function createPlugin(obsidian) {
       const heading = this.article.createEl("header", { cls: "pnx-browse-heading" });
       this.title = heading.createEl("h3", { cls: "pnx-browse-title" });
       this.info = heading.createDiv({ cls: "pnx-card-authors" });
+      this.meta = heading.createDiv({ cls: "pnx-card-meta pnx-browse-meta" });
       this.reader = this.article.createDiv({ cls: "pnx-browse-reader" });
       this.sections = {};
       for (const [key, title] of [["overview", "整体综述"], ["notes", "阅读随记"]]) {
@@ -5634,9 +5835,8 @@ function createPlugin(obsidian) {
         this.sections[key] = { titleEl, content, input };
       }
       const footer = el.createDiv({ cls: "pnx-browse-footer" });
-      this.meta = footer.createDiv({ cls: "pnx-card-meta" });
       const actions = footer.createDiv({ cls: "pnx-browse-actions" });
-      const auxiliary = actions.createDiv({ cls: "pnx-paper-tools", attr: { role: "group", "aria-label": "论文操作" } });
+      const auxiliary = actions.createDiv({ cls: "pnx-paper-tools", attr: { role: "group", "aria-label": "编辑操作" } });
       const primary = actions.createDiv({ cls: "pnx-paper-primary", attr: { role: "group", "aria-label": "阅读操作" } });
       this.editButton = this.button(auxiliary, "编辑内容", () => this.run(async () => {
         if (this.editing) {
@@ -5666,7 +5866,7 @@ function createPlugin(obsidian) {
         this.closed = true;
         super.close();
       }));
-      this.graphButton = this.button(auxiliary, "在图谱中查看", () => this.run(async () => {
+      this.graphButton = this.button(topTools, "在图谱中查看", () => this.run(async () => {
         await this.savePending();
         await this.plugin.activateView();
         const leaf = this.app.workspace.getLeavesOfType(VIEW_TYPE)[0];
@@ -5679,11 +5879,11 @@ function createPlugin(obsidian) {
       }));
       this.nextButton = this.button(primary, "再刷一篇", () => this.run(() => this.nextPaper()));
       this.openButton.addClass("pnx-paper-open");
-      this.pdfButton = this.button(auxiliary, "补充／替换 PDF", () => this.run(async () => {
+      this.pdfButton = this.button(topTools, "补充／替换 PDF", () => this.run(async () => {
         await this.savePending();
         await this.plugin.openPdfDialog(this.file.path);
       }));
-      this.deleteButton = this.button(auxiliary, "删除论文", () => this.run(async () => {
+      this.deleteButton = this.button(topTools, "删除论文", () => this.run(async () => {
         await this.savePending();
         await this.plugin.openDeletePaper(this.file.path, async () => {
           this.closed = true;
@@ -5980,7 +6180,10 @@ function createPlugin(obsidian) {
       this.registerEvent(this.app.vault.on("modify", file => activityLog(this).schedule(file)));
       this.registerEvent(this.app.vault.on("rename", (file, oldPath) => activityLog(this).rename(file, oldPath)));
       this.registerEvent(this.app.vault.on("delete", file => activityLog(this).remove(file)));
-      this.register(() => { activityLog(this).dispose().catch(error => this.reportActivityError(error)); });
+      this.register(() => {
+        if (this.paperSearch && typeof this.paperSearch.clear === "function") this.paperSearch.clear();
+        activityLog(this).dispose().catch(error => this.reportActivityError(error));
+      });
       for (const event of ["create", "modify", "delete", "rename"]) {
         this.registerEvent(this.app.vault.on(event, () => {
           paperSearch(this).invalidate();
@@ -5990,11 +6193,12 @@ function createPlugin(obsidian) {
           }
         }));
       }
+      if (typeof addIcon === "function") addIcon(PINAKES_ICON_ID, PINAKES_ICON_SVG);
       this.addSettingTab(new ExplorerSettingTab(this.app, this));
       this.registerView(VIEW_TYPE, (leaf) => new ExplorerView(leaf, this));
       this.registerView(HOME_VIEW_TYPE, (leaf) => new HomeView(leaf, this));
       this.registerView(LIBRARY_VIEW_TYPE, (leaf) => new LibraryView(leaf, this));
-      this.addRibbonIcon("house", "Pinakes 首页", () => this.activateHome());
+      this.addRibbonIcon(PINAKES_ICON_ID, "Pinakes 首页", () => this.activateHome());
       this.addCommand({ id: "open-home", name: "打开首页", callback: () => this.activateHome() });
       this.addCommand({ id: "browse-papers", name: "刷一刷论文", callback: () => this.openBrowse() });
       this.noteCardActions = new Map();
@@ -6015,6 +6219,7 @@ function createPlugin(obsidian) {
         return true;
       } });
       this.addCommand({ id: "open-library", name: "打开论文库", callback: () => this.activateLibrary("papers") });
+      this.addCommand({ id: "attach-current-library", name: "论文库同步", callback: () => this.openLibraryAttachment() });
       this.addCommand({ id: "open-queue", name: "打开阅读队列", callback: () => this.activateLibrary("queue") });
       this.addCommand({ id: "recover-operations", name: "恢复未完成操作", callback: () => this.openRecovery() });
       // Read only public Markdown View state. Store no document body in plugin settings.
@@ -6295,6 +6500,614 @@ function createPlugin(obsidian) {
       else await leaf.view.refresh();
       await this.app.workspace.revealLeaf(leaf);
       return leaf.view;
+    }
+
+    openLibraryAttachment() {
+      const modal = new Modal(this.app);
+      styleModal(modal);
+      modal.setTitle("同步与打包");
+      const service = libraryService(this);
+      let open = true;
+      let busy = false;
+      const nativeClose = modal.close.bind(modal);
+      modal.close = () => { if (!busy) nativeClose(); };
+      modal.onClose = () => { open = false; modal.contentEl.empty(); };
+      modal.onOpen = async () => {
+        const body = modal.contentEl;
+        body.addClass("pnx-attach");
+        const el = (parent, tag, cls, text) => {
+          const node = parent.createEl(tag, cls ? { cls } : {});
+          if (text != null) node.setText(text);
+          return node;
+        };
+        const icon = (parent, name, cls) => { const holder = el(parent, "span", cls); setIcon(holder, name); return holder; };
+        const header = el(body, "div", "pnx-attach-header");
+        const content = el(body, "div", "pnx-attach-body");
+        const footer = el(body, "div", "pnx-attach-footer");
+        const status = el(footer, "div", "pnx-attach-status", "");
+        status.setAttribute("role", "status"); status.setAttribute("aria-live", "polite");
+        const footerActions = el(footer, "div", "pnx-attach-actions");
+        const setStatus = (text, tone = "") => {
+          if (!open) return;
+          status.removeClass("is-error");
+          status.removeClass("is-ok");
+          if (tone) status.addClass(tone);
+          status.setText(text || "");
+        };
+        const button = (parent, text, action, { primary = false, title = "", cls = "" } = {}) => {
+          const classes = [primary ? "mod-cta" : "", cls].filter(Boolean).join(" ");
+          const node = parent.createEl("button", { cls: classes, attr: { type: "button", ...(title ? { title } : {}) } });
+          node.setText(text);
+          node.addEventListener("click", async () => {
+            if (node.disabled || busy) return;
+            busy = true;
+            node.disabled = true;
+            try { await action(); }
+            catch (error) { setStatus(error.message, "is-error"); }
+            finally { busy = false; if (open) node.disabled = false; }
+          });
+          return node;
+        };
+        const closeButton = (parent, primary = false) => {
+          const node = parent.createEl("button", { cls: primary ? "mod-cta" : "", attr: { type: "button" } });
+          node.setText("关闭");
+          node.addEventListener("click", () => { if (!busy) nativeClose(); });
+          return node;
+        };
+        const revealPath = (targetPath) => {
+          try {
+            const electron = require("electron");
+            if (electron?.shell?.showItemInFolder) { electron.shell.showItemInFolder(targetPath); return true; }
+          } catch (_) { /* non-electron env */ }
+          return false;
+        };
+
+        const renderAll = async (preserveStatus = false) => {
+          header.empty();
+          header.addClass("pnx-attach-loading");
+          header.setText("正在检查这座论文库…");
+          content.empty();
+          footerActions.empty();
+          if (!preserveStatus) setStatus("");
+          try {
+            const report = await service.preflightAttachment();
+            if (!open) return;
+            header.empty(); header.removeClass("pnx-attach-loading");
+            icon(el(header, "div", "pnx-attach-emblem"), "package");
+            const identity = el(header, "div", "pnx-attach-id");
+            const nameRow = el(identity, "div", "pnx-attach-name");
+            el(nameRow, "span", "pnx-attach-vault-name", report.vaultName);
+            el(nameRow, "span", "pnx-attach-state" + (report.compatible ? " is-ok" : ""),
+              report.compatible ? `${report.paperCount} 篇论文 · ${report.pdfCount} 份 PDF` : "未识别");
+            const pathRow = el(identity, "div", "pnx-attach-path-row");
+            el(pathRow, "span", "pnx-attach-path", report.vaultPath || "无法读取本地路径");
+            if (report.vaultPath && navigator?.clipboard?.writeText) {
+              const copyPath = el(pathRow, "button", "pnx-attach-copy", "复制路径");
+              copyPath.setAttribute("type", "button");
+              copyPath.addEventListener("click", async () => {
+                try {
+                  await navigator.clipboard.writeText(report.vaultPath);
+                  setStatus("已复制论文库路径。", "is-ok");
+                } catch (_) { setStatus("未能复制到剪贴板。", "is-error"); }
+              });
+            }
+            if (!report.compatible) {
+              el(content, "p", "pnx-attach-empty", "这个文件夹里还没有 Pinakes 的论文结构，现有文件不会被改动。可以从首页「添加论文」开始收录。");
+              closeButton(footerActions, true);
+              return;
+            }
+
+            // ========== 1. 主方案：单包打包导出 & 导入合并（无需 Git / 无需 AI） ==========
+            if (typeof service.exportBundle === "function") {
+              const bundleCard = el(content, "section", "pnx-attach-section pnx-bundle-card");
+              const bundleHead = el(bundleCard, "div", "pnx-sync-head");
+              const titleGroup = el(bundleHead, "div", "pnx-bundle-head-title");
+              el(titleGroup, "h3", "pnx-attach-section-title", "知识库打包迁移（.pinakes.zip）");
+              el(titleGroup, "span", "pnx-bundle-sub", "无需配置 Git 或 AI，单文件导出备份与跨设备增量合并");
+
+              const tabBar = el(bundleCard, "div", "pnx-bundle-tabs");
+              const exportTabBtn = el(tabBar, "button", "is-on", "导出大包");
+              exportTabBtn.setAttribute("type", "button");
+              const importTabBtn = el(tabBar, "button", "", "导入 / 合并");
+              importTabBtn.setAttribute("type", "button");
+
+              const exportPane = el(bundleCard, "div", "pnx-bundle-pane");
+              const importPane = el(bundleCard, "div", "pnx-bundle-pane");
+              importPane.hide();
+
+              const switchTab = (mode) => {
+                const isExport = mode === "export";
+                exportTabBtn.toggleClass("is-on", isExport);
+                importTabBtn.toggleClass("is-on", !isExport);
+                exportPane.toggle(isExport);
+                importPane.toggle(!isExport);
+              };
+              exportTabBtn.addEventListener("click", () => switchTab("export"));
+              importTabBtn.addEventListener("click", () => switchTab("import"));
+
+              // --- Export pane ---
+              let exportMode = "notes";
+              let includeAiGuide = true;
+              const modeGrid = el(exportPane, "div", "pnx-bundle-modes");
+              const makeModeCard = (key, title, desc, badgeText) => {
+                const card = el(modeGrid, "button", "pnx-bundle-mode" + (key === exportMode ? " is-selected" : ""));
+                card.setAttribute("type", "button");
+                const top = el(card, "div", "pnx-bundle-mode-top");
+                el(top, "b", null, title);
+                el(top, "span", "pnx-bundle-mode-badge", badgeText);
+                el(card, "span", "pnx-bundle-mode-desc", desc);
+                return card;
+              };
+              const notesCard = makeModeCard("notes", "轻量笔记包", "仅打包 Markdown 笔记、索引与 Schema，体积小巧，适合快速传递与留档。", "几 MB");
+              const fullCard = makeModeCard("full", "完整迁移大包", "包含全部笔记、索引、Schema 与论文 PDF 原文，换电脑一包带走。", `${report.pdfCount} 份 PDF`);
+              const selectMode = (next) => {
+                exportMode = next;
+                notesCard.toggleClass("is-selected", next === "notes");
+                fullCard.toggleClass("is-selected", next === "full");
+              };
+              notesCard.addEventListener("click", () => selectMode("notes"));
+              fullCard.addEventListener("click", () => selectMode("full"));
+
+              const optRow = el(exportPane, "label", "pnx-bundle-check");
+              const aiCheck = el(optRow, "input");
+              aiCheck.setAttribute("type", "checkbox");
+              aiCheck.checked = true;
+              aiCheck.addEventListener("change", () => { includeAiGuide = !!aiCheck.checked; });
+              const optBody = el(optRow, "span", "pnx-bundle-check-text");
+              el(optBody, "b", null, "附带 AI 协作指南（自包含）");
+              el(optBody, "span", null, "自动打入规范说明，解压后任意 AI 进目录即可协作，不依赖源码仓库");
+
+              const exportResult = el(exportPane, "div", "pnx-bundle-result");
+              exportResult.hide();
+
+              const exportBar = el(exportPane, "div", "pnx-bundle-actions");
+              button(exportBar, "导出 .pinakes.zip", async () => {
+                exportResult.hide();
+                setStatus(exportMode === "full" ? "正在打包笔记与 PDF 原文…" : "正在打包轻量笔记包…");
+                const res = await service.exportBundle({
+                  mode: exportMode,
+                  includeAiGuide,
+                  onProgress: ({ done, total }) => {
+                    if (open) setStatus(`正在打包（${done} / ${total}）…`);
+                  },
+                });
+                if (!open) return;
+                const summaryText = `导出完成：${res.fileCount} 个文件（${res.paperCount} 篇论文${res.pdfCount ? ` · ${res.pdfCount} 份 PDF` : ""}），共 ${formatBytes(res.size)}`;
+                new Notice(summaryText);
+                setStatus(summaryText, "is-ok");
+                exportResult.empty();
+                exportResult.show();
+                el(exportResult, "div", "pnx-bundle-result-title", summaryText);
+                if (res.outputPath) {
+                  el(exportResult, "div", "pnx-attach-path", res.outputPath);
+                  const resBtns = el(exportResult, "div", "pnx-bundle-result-btns");
+                  const revealBtn = el(resBtns, "button", "pnx-sync-mini-btn", "在文件夹中显示");
+                  revealBtn.setAttribute("type", "button");
+                  revealBtn.addEventListener("click", () => {
+                    if (!revealPath(res.outputPath)) setStatus("无法自动打开系统文件管理器，请复制路径前往查看。", "is-error");
+                  });
+                  if (navigator?.clipboard?.writeText) {
+                    const copyOut = el(resBtns, "button", "pnx-sync-mini-btn", "复制文件路径");
+                    copyOut.setAttribute("type", "button");
+                    copyOut.addEventListener("click", async () => {
+                      await navigator.clipboard.writeText(res.outputPath);
+                      setStatus("已复制导出包路径。", "is-ok");
+                    });
+                  }
+                }
+              }, { primary: true });
+
+              // --- Import / Merge pane ---
+              let selectedBundle = null;
+              let bundlePreview = null;
+              let conflictPolicy = "keep-local";
+              el(importPane, "p", "pnx-bundle-hint", "选择一个 .pinakes.zip 文件，导入前会自动扫描差异，默认保留你本地修改过的笔记。");
+              const pickRow = el(importPane, "div", "pnx-bundle-pick");
+              const fileInput = el(pickRow, "input", "pnx-bundle-file");
+              fileInput.setAttribute("type", "file");
+              fileInput.setAttribute("accept", ".zip,.pinakes.zip,application/zip");
+              fileInput.setAttribute("aria-label", "选择要导入的 Pinakes 知识库包");
+              const previewBox = el(importPane, "div", "pnx-bundle-preview");
+              previewBox.hide();
+
+              const renderImportPreview = () => {
+                previewBox.empty();
+                if (!bundlePreview) { previewBox.hide(); return; }
+                previewBox.show();
+                const meta = [
+                  bundlePreview.sourceVault ? `来源：${bundlePreview.sourceVault}` : "",
+                  bundlePreview.mode === "full" ? "完整大包" : "轻量笔记包",
+                  `${bundlePreview.paperCount} 篇论文`,
+                  bundlePreview.pdfCount ? `${bundlePreview.pdfCount} 份 PDF` : "",
+                  formatBytes(bundlePreview.totalBytes),
+                ].filter(Boolean).join(" · ");
+                el(previewBox, "div", "pnx-bundle-preview-meta", meta);
+                const counts = el(previewBox, "div", "pnx-bundle-counts");
+                el(counts, "span", "pnx-sync-badge is-add", `新增 ${bundlePreview.added.length}`);
+                el(counts, "span", "pnx-sync-badge is-mod", `本地不同 ${bundlePreview.conflicts.length}`);
+                el(counts, "span", "pnx-attach-state", `一致跳过 ${bundlePreview.identical.length}`);
+                if (bundlePreview.conflicts.length > 0) {
+                  const policyRow = el(previewBox, "div", "pnx-attach-row pnx-bundle-policy");
+                  el(policyRow, "span", "pnx-attach-row-label", "冲突策略");
+                  const policySelect = el(policyRow, "select", "pnx-attach-select");
+                  policySelect.setAttribute("aria-label", "导入冲突处理策略");
+                  policySelect.createEl("option", { text: "保留本地文件（仅补充新增，推荐）", attr: { value: "keep-local" } });
+                  policySelect.createEl("option", { text: "备份旧文件后覆盖更新", attr: { value: "backup-and-replace" } });
+                  policySelect.value = conflictPolicy;
+                  policySelect.addEventListener("change", () => { conflictPolicy = policySelect.value; });
+                }
+                if (bundlePreview.added.length || bundlePreview.conflicts.length) {
+                  const diffDetails = el(previewBox, "details", "pnx-attach-changes");
+                  const diffSummary = el(diffDetails, "summary", "pnx-attach-ai-summary");
+                  el(diffSummary, "span", null, `查看变更文件（${bundlePreview.added.length + bundlePreview.conflicts.length}）`);
+                  icon(diffSummary, "chevron-right", "pnx-attach-chevron");
+                  const ul = el(diffDetails, "ul", "pnx-attach-issues");
+                  for (const item of bundlePreview.added.slice(0, 60)) {
+                    const li = el(ul, "li", "pnx-attach-change");
+                    el(li, "span", "pnx-attach-change-type is-add", "新增");
+                    el(li, "span", "pnx-attach-change-path", item.path);
+                  }
+                  for (const item of bundlePreview.conflicts.slice(0, 60)) {
+                    const li = el(ul, "li", "pnx-attach-change");
+                    el(li, "span", "pnx-attach-change-type is-mod", "不同");
+                    el(li, "span", "pnx-attach-change-path", item.path);
+                  }
+                }
+                const importBar = el(previewBox, "div", "pnx-bundle-actions");
+                const nothingToDo = !bundlePreview.added.length && !bundlePreview.conflicts.length;
+                if (nothingToDo) {
+                  el(previewBox, "p", "pnx-sync-clean", "当前知识库与该包内容完全一致，无需导入。");
+                } else {
+                  button(importBar, "确认导入并合并", async () => {
+                    setStatus("正在导入并合并文件…");
+                    const res = await service.importBundle(selectedBundle, {
+                      conflictPolicy,
+                      onProgress: ({ done, total }) => { if (open) setStatus(`正在合并（${done} / ${total}）…`); },
+                    });
+                    paperSearch(this).invalidate();
+                    try { await this.refreshBrowseViews(); } catch (_) { /* keep import result */ }
+                    const msg = `合并完成：新增 ${res.added} 个${res.updated ? `，更新 ${res.updated} 个` : ""}${res.skipped ? `，保留本地 ${res.skipped} 个` : ""}`;
+                    new Notice(msg);
+                    setStatus(msg + (res.backupDir ? "（覆盖前已备份）" : "") + "。", "is-ok");
+                    bundlePreview = await service.previewBundleImport(selectedBundle);
+                    if (open) renderImportPreview();
+                  }, { primary: true });
+                }
+              };
+
+              fileInput.addEventListener("change", async () => {
+                selectedBundle = fileInput.files && fileInput.files[0] ? fileInput.files[0] : null;
+                bundlePreview = null;
+                if (!selectedBundle) { renderImportPreview(); return; }
+                setStatus("正在扫描导入包差异…");
+                try {
+                  bundlePreview = await service.previewBundleImport(selectedBundle);
+                  if (!open) return;
+                  setStatus("差异扫描完成，确认后即可合并。", "is-ok");
+                  renderImportPreview();
+                } catch (error) {
+                  bundlePreview = null;
+                  renderImportPreview();
+                  setStatus(error.message, "is-error");
+                }
+              });
+            }
+
+            // ========== 2. 折叠区：高级 Git 版本同步 ==========
+            const gitDetails = el(content, "details", "pnx-attach-ai pnx-git-collapsible");
+            const gitSummary = el(gitDetails, "summary", "pnx-attach-ai-summary");
+            const gitSumTitle = el(gitSummary, "span", "pnx-attach-adv-title");
+            el(gitSumTitle, "span", null, "高级：Git 版本同步");
+            const gitStatePill = el(gitSumTitle, "span", "pnx-attach-state",
+              report.git.status === "independent" ? "检查中…"
+                : report.git.status === "none" ? "未初始化"
+                : report.git.status === "nested" ? "嵌套仓库" : "不可用");
+            icon(gitSummary, "chevron-right", "pnx-attach-chevron");
+            const versionSection = el(gitDetails, "div", "pnx-git-inner");
+
+            const renderSyncCard = async (fetched = false) => {
+              versionSection.empty();
+              if (report.git.status === "independent") {
+                const loadingRow = el(versionSection, "div", "pnx-attach-git");
+                const loadingMain = el(loadingRow, "div", "pnx-attach-git-main");
+                el(loadingMain, "div", "pnx-attach-git-title", "正在查看仓库状态…");
+                try {
+                  const preview = await service.syncPreview();
+                  if (!open) return;
+                  const details = typeof service.syncDetails === "function"
+                    ? await service.syncDetails(preview)
+                    : { remoteUrl: "", commits: [] };
+                  if (!open) return;
+                  versionSection.empty();
+                  const head = el(versionSection, "div", "pnx-sync-head");
+                  el(head, "h3", "pnx-attach-section-title", "版本与同步");
+                  const tools = el(head, "div", "pnx-sync-head-tools");
+                  const remoteReady = preview.remote && !preview.upstreamGone;
+                  if (remoteReady && typeof service.fetchRemote === "function") {
+                    button(tools, "检查远程", async () => {
+                      setStatus("正在检查远程更新…");
+                      await service.fetchRemote();
+                      setStatus("已获取远程最新状态。", "is-ok");
+                      await renderSyncCard(true);
+                    }, { cls: "pnx-sync-mini-btn", title: "从远程仓库获取最新分支状态（不改动本地文件）" });
+                  }
+                  button(tools, "刷新状态", async () => {
+                    setStatus("");
+                    await renderSyncCard(false);
+                  }, { cls: "pnx-sync-mini-btn", title: "重新扫描本地文件变更" });
+
+                  const syncBadge = preview.detached || preview.conflicted ? { text: "需处理冲突", cls: "is-warn" }
+                    : preview.behind > 0 ? { text: `落后 ${preview.behind}`, cls: "is-warn" }
+                    : preview.changed > 0 || preview.ahead > 0 ? { text: `待同步 · ${preview.changed || preview.ahead}`, cls: "is-accent" }
+                    : remoteReady ? { text: "已同步", cls: "is-ok" }
+                    : { text: "仅本地", cls: "" };
+                  gitStatePill.setText(syncBadge.text);
+                  gitStatePill.removeClass("is-ok");
+                  gitStatePill.removeClass("is-warn");
+                  gitStatePill.removeClass("is-accent");
+                  if (syncBadge.cls) gitStatePill.addClass(syncBadge.cls);
+
+                  const gitRow = el(versionSection, "div", "pnx-attach-git");
+                  const gitMain = el(gitRow, "div", "pnx-attach-git-main");
+                  const titleLine = el(gitMain, "div", "pnx-attach-git-title");
+                  icon(titleLine, "git-branch", "pnx-sync-branch-icon");
+                  el(titleLine, "span", null, preview.branch ? `${preview.branch} 分支` : "git 仓库");
+                  if (preview.unborn) el(titleLine, "span", "pnx-sync-tag", "尚未提交");
+
+                  const stateText = preview.upstreamGone ? "远程跟踪分支已删除"
+                    : preview.remoteBlocked ? "请在 Git 中配置同名跟踪分支"
+                    : !preview.remote ? "仅本地 · 没有远程仓库"
+                    : !preview.upstream ? `首次推送到 ${preview.remote}`
+                    : `${fetched ? "已检查远程" : "相对上次获取的远程状态"}，领先 ${preview.ahead} · 落后 ${preview.behind}`;
+                  el(gitMain, "div", "pnx-attach-git-desc", stateText);
+
+                  const remoteBar = el(versionSection, "div", "pnx-sync-remote");
+                  const remoteInfo = el(remoteBar, "div", "pnx-sync-remote-info");
+                  icon(remoteInfo, preview.remote ? "cloud" : "cloud-off", "pnx-sync-remote-icon");
+                  el(remoteInfo, "span", "pnx-sync-remote-url",
+                    preview.remote
+                      ? `${preview.remote}${details.remoteUrl ? " · " + details.remoteUrl : ""}`
+                      : "未配置远程仓库，可绑定 GitHub / Gitee 等仓库");
+                  if (typeof service.setRemote === "function") {
+                    let remoteFormOpen = false;
+                    const remoteForm = el(versionSection, "div", "pnx-sync-remote-form");
+                    remoteForm.hide();
+                    const urlInput = el(remoteForm, "input", "pnx-attach-input");
+                    urlInput.setAttribute("type", "text");
+                    urlInput.setAttribute("aria-label", "远程仓库地址");
+                    urlInput.setAttribute("placeholder", "https://github.com/用户名/仓库.git 或 git@...");
+                    urlInput.value = details.remoteUrl || "";
+                    const saveRemote = async () => {
+                      setStatus("正在保存远程仓库…");
+                      const saved = await service.setRemote(urlInput.value);
+                      new Notice(`已保存远程仓库 ${saved.remote}`);
+                      setStatus(`已关联远程仓库 ${saved.remote}。`, "is-ok");
+                      await renderSyncCard(false);
+                    };
+                    const saveBtn = button(remoteForm, "保存", saveRemote, { primary: true });
+                    urlInput.addEventListener("keydown", (event) => {
+                      if (event.key === "Enter") { event.preventDefault(); saveBtn.click?.(); }
+                    });
+                    button(remoteForm, "取消", () => { remoteFormOpen = false; remoteForm.hide(); });
+                    const toggleRemote = el(remoteBar, "button", "pnx-sync-mini-btn", preview.remote ? "修改远程" : "配置远程");
+                    toggleRemote.setAttribute("type", "button");
+                    toggleRemote.addEventListener("click", () => {
+                      remoteFormOpen = !remoteFormOpen;
+                      remoteForm.toggle(remoteFormOpen);
+                      if (remoteFormOpen) urlInput.focus();
+                    });
+                  }
+
+                  if (preview.detached || preview.conflicted) {
+                    const alert = el(versionSection, "div", "pnx-sync-alert");
+                    icon(alert, "triangle-alert", "pnx-sync-alert-icon");
+                    const alertBody = el(alert, "div", "pnx-sync-alert-body");
+                    el(alertBody, "b", null, preview.inProgress ? `检测到未完成的 ${preview.inProgress} 操作` : preview.detached ? "当前处于游离分支状态" : "存在未解决的 Git 冲突");
+                    el(alertBody, "p", null, "请先切换到分支并解决 Git 冲突，再同步论文库。");
+                    return;
+                  }
+
+                  let msgInput = null;
+                  if (!preview.files.length) {
+                    el(versionSection, "p", "pnx-sync-clean", "本地没有待提交文件");
+                  } else {
+                    const adds = preview.files.filter(f => /[?A]/.test(f.status)).length;
+                    const dels = preview.files.filter(f => f.status.includes("D")).length;
+                    const mods = preview.files.length - adds - dels;
+                    const changes = el(versionSection, "details", "pnx-attach-changes");
+                    if (preview.files.length <= 6) changes.setAttribute("open", "");
+                    const summary = el(changes, "summary", "pnx-attach-ai-summary");
+                    el(summary, "span", "pnx-sync-changes-title", `${preview.changed} 个文件待提交`);
+                    const breakdown = el(summary, "span", "pnx-sync-breakdown");
+                    if (adds) el(breakdown, "span", "pnx-sync-badge is-add", `+${adds}`);
+                    if (mods) el(breakdown, "span", "pnx-sync-badge is-mod", `~${mods}`);
+                    if (dels) el(breakdown, "span", "pnx-sync-badge is-del", `-${dels}`);
+                    icon(summary, "chevron-right", "pnx-attach-chevron");
+                    const list = el(changes, "ul", "pnx-attach-issues");
+                    for (const file of preview.files) {
+                      const row = el(list, "li", "pnx-attach-change");
+                      const isDel = file.status.includes("D");
+                      const isAdd = !isDel && /[?A]/.test(file.status);
+                      const action = isDel ? "删除" : isAdd ? "新增" : "修改";
+                      const tone = isDel ? "is-del" : isAdd ? "is-add" : "is-mod";
+                      el(row, "span", `pnx-attach-change-type ${tone}`, action);
+                      el(row, "span", "pnx-attach-change-path", file.path);
+                    }
+                    el(changes, "p", "pnx-attach-ai-hint", "提交范围为清单中的 Markdown、论文库 schema 与忽略规则。");
+                    const msgRow = el(versionSection, "div", "pnx-sync-msg-row");
+                    msgInput = el(msgRow, "input", "pnx-attach-input");
+                    msgInput.setAttribute("type", "text");
+                    msgInput.setAttribute("aria-label", "提交说明");
+                    msgInput.setAttribute("placeholder", `提交说明（可选，留空为「同步论文库：${preview.changed} 个文件」）`);
+                  }
+
+                  if (details.commits.length) {
+                    const history = el(versionSection, "details", "pnx-sync-history");
+                    const hSummary = el(history, "summary", "pnx-attach-ai-summary");
+                    el(hSummary, "span", null, `最近提交（${details.commits.length}）`);
+                    icon(hSummary, "chevron-right", "pnx-attach-chevron");
+                    const hList = el(history, "ul", "pnx-sync-commits");
+                    for (const c of details.commits) {
+                      const li = el(hList, "li", "pnx-sync-commit");
+                      el(li, "span", "pnx-sync-commit-hash", c.hash);
+                      el(li, "span", "pnx-sync-commit-msg", c.message);
+                      el(li, "span", "pnx-sync-commit-date", c.date);
+                    }
+                  }
+
+                  if (!preview.changed && !remoteReady) return;
+                  const performSync = async (uploadOnly) => {
+                    setStatus(uploadOnly ? "正在上传到远程…" : remoteReady ? "正在提交并同步…" : "正在提交到本地…");
+                    const message = msgInput ? msgInput.value.trim() : "";
+                    const result = await service.syncLibrary({ message, expected: preview, uploadOnly });
+                    const outcome = result.pushed ? (uploadOnly ? "上传完成" : "同步完成") : "已提交到本地";
+                    paperSearch(this).invalidate();
+                    if (result.pulled) {
+                      try { await this.refreshBrowseViews(); } catch (_) { /* keep sync success */ }
+                    }
+                    new Notice(outcome + (result.committed ? ` · ${result.changed} 个文件` : ""));
+                    setStatus(outcome + (result.committed ? `，已提交 ${result.changed} 个文件。` : "，当前已是最新状态。"), "is-ok");
+                    if (open) await renderSyncCard(false);
+                  };
+                  const gitActs = el(versionSection, "div", "pnx-attach-section-actions");
+                  if (remoteReady) {
+                    el(versionSection, "p", "pnx-attach-ai-hint", "同步会提交、拉取并推送。上传只提交并推送本地改动。");
+                    button(gitActs, "上传", () => performSync(true), { title: "仅提交并推送本地改动，不拉取远程" });
+                    button(gitActs, "同步", () => performSync(false), { primary: true, title: "提交本地改动、拉取远程更新并推送" });
+                  } else if (preview.changed) {
+                    button(gitActs, "提交到本地", () => performSync(false), { primary: true });
+                  }
+                } catch (error) {
+                  if (!open) return;
+                  versionSection.empty();
+                  gitStatePill.setText("读取失败");
+                  gitStatePill.addClass("is-warn");
+                  const alert = el(versionSection, "div", "pnx-sync-alert");
+                  icon(alert, "triangle-alert", "pnx-sync-alert-icon");
+                  const alertBody = el(alert, "div", "pnx-sync-alert-body");
+                  el(alertBody, "b", null, "无法读取 git 状态");
+                  el(alertBody, "p", null, error.message);
+                }
+              } else if (report.git.status === "none") {
+                const gitRow = el(versionSection, "div", "pnx-attach-git");
+                const gitMain = el(gitRow, "div", "pnx-attach-git-main");
+                el(gitMain, "div", "pnx-attach-git-title", "还没有版本记录");
+                el(gitMain, "div", "pnx-attach-git-desc", "适合希望用 git diff 审阅 AI 改动的进阶用户。首次提交收录 Markdown、论文库 schema 与忽略规则。PDF 可用文件同步工具管理。");
+                button(gitRow, "初始化 git 仓库", async () => {
+                  setStatus("正在初始化 git 仓库…");
+                  const state = await service.initGit();
+                  new Notice("已初始化 git 仓库并提交初始版本。");
+                  if (state.status === "nested") new Notice("论文库位于另一个仓库内，建议之后迁到独立目录。");
+                  setStatus("已初始化 git 仓库，现在可以配置远程仓库进行同步。", "is-ok");
+                  await renderAll(true);
+                }, { primary: true });
+              } else if (report.git.status === "nested") {
+                const gitRow = el(versionSection, "div", "pnx-attach-git");
+                const gitMain = el(gitRow, "div", "pnx-attach-git-main");
+                el(gitMain, "div", "pnx-attach-git-title", "位于另一个项目仓库内");
+                el(gitMain, "div", "pnx-attach-git-desc", "如需使用 Git 版本同步，请在 Obsidian 中打开独立目录作为论文库；日常备份可直接用上方「导出大包」。");
+                el(gitMain, "div", "pnx-attach-path", report.git.root);
+              } else {
+                const gitRow = el(versionSection, "div", "pnx-attach-git");
+                const gitMain = el(gitRow, "div", "pnx-attach-git-main");
+                el(gitMain, "div", "pnx-attach-git-title", "无法检查 git");
+                el(gitMain, "div", "pnx-attach-git-desc", "读取不到本地路径。");
+              }
+            };
+
+            // ========== 3. 折叠区：论文库检查与设置 ==========
+            const issueCount = report.missingPdf.length + report.dangling.length + report.unsupported.length
+              + report.basenameCollisions + report.plan.length + report.blockers.length;
+            const advanced = el(content, "details", "pnx-attach-ai");
+            if (report.plan.length > 0) advanced.setAttribute("open", "");
+            const advSummary = el(advanced, "summary", "pnx-attach-ai-summary");
+            const advTitle = el(advSummary, "span", "pnx-attach-adv-title");
+            el(advTitle, "span", null, "论文库检查与设置");
+            el(advTitle, "span", "pnx-attach-state" + (issueCount ? " is-warn" : " is-ok"),
+              issueCount ? `${issueCount} 项待关注` : "状态良好");
+            icon(advSummary, "chevron-right", "pnx-attach-chevron");
+
+            const checks = el(advanced, "ul", "pnx-attach-checks");
+            const check = (label, ok, value, items = [], expanded = false) => {
+              const item = el(checks, "li", "pnx-attach-check" + (ok ? "" : " is-warn"));
+              const box = items.length ? el(item, "details") : el(item, "div");
+              const summary = el(box, items.length ? "summary" : "div", "pnx-attach-check-line");
+              icon(summary, ok ? "circle-check" : "triangle-alert", "pnx-attach-check-icon");
+              el(summary, "span", "pnx-attach-check-label", label);
+              el(summary, "span", "pnx-attach-check-value", value);
+              if (!items.length) return;
+              if (expanded) box.setAttribute("open", "");
+              icon(summary, "chevron-right", "pnx-attach-chevron");
+              const list = el(box, "ul", "pnx-attach-issues");
+              for (const text of items) el(list, "li", null, text);
+            };
+            const count = (n, unit) => n ? `${n} ${unit}` : "";
+            check("论文", true, `${report.paperCount} 篇`);
+            check("PDF 原文", !report.missingPdf.length, report.missingPdf.length ? count(report.missingPdf.length, "份未关联") : `${report.pdfCount} 份已关联`,
+              report.missingPdf.map(({ path, reference }) => reference ? `${path} → ${reference}` : path));
+            check("论文关系", !report.dangling.length, report.dangling.length ? count(report.dangling.length, "条无法解析") : "全部有效", report.dangling);
+            check("目录结构", !report.unsupported.length && !report.basenameCollisions,
+              count(report.unsupported.length, "篇不符合") + (report.basenameCollisions && report.unsupported.length ? "，" : "") + (report.basenameCollisions ? `${report.basenameCollisions} 处重名` : "") || "符合规范",
+              [...report.unsupported, ...(report.basenameCollisions ? [`${report.basenameCollisions} 处笔记重名，关系目标和自动链接可能指向错误的笔记`] : [])]);
+            check("索引", !report.plan.length && !report.blockers.length,
+              count(report.plan.length, "个缺失") + (report.plan.length && report.blockers.length ? "，" : "") + (report.blockers.length ? `${report.blockers.length} 个无法补建` : "") || "齐全",
+              [...report.plan.map(item => item.path), ...report.blockers.map(path => `${path}（已有同名或同路径的文件，已跳过）`)], true);
+            let rootSelect;
+            if (report.roots.length) {
+              const row = el(advanced, "div", "pnx-attach-row");
+              el(row, "span", "pnx-attach-row-label", "图谱根索引");
+              rootSelect = el(row, "select", "pnx-attach-select", "");
+              rootSelect.setAttribute("aria-label", "图谱根索引");
+              rootSelect.createEl("option", { text: "暂不选择", attr: { value: "" } });
+              for (const root of report.roots) rootSelect.createEl("option", { text: root.path, attr: { value: root.path } });
+              rootSelect.value = report.selectedRoot;
+            }
+            if (report.agentSupported && report.vaultPath) {
+              const ai = el(advanced, "details", "pnx-attach-ai pnx-attach-ai-nested");
+              const aiSummary = el(ai, "summary", "pnx-attach-ai-summary");
+              el(aiSummary, "span", null, "让 AI 把论文录进这座库");
+              icon(aiSummary, "chevron-right", "pnx-attach-chevron");
+              el(ai, "p", "pnx-attach-ai-hint", "复制一段指令，告诉 AI 这座库的位置。");
+              const row = el(ai, "div", "pnx-attach-ai-row");
+              const repo = el(row, "input", "pnx-attach-input", "");
+              repo.setAttribute("type", "text"); repo.setAttribute("placeholder", "Pinakes 源码仓库的路径"); repo.setAttribute("aria-label", "Pinakes 源码仓库绝对路径");
+              button(row, "复制指令", async () => {
+                await navigator.clipboard.writeText(service.attachmentIngestPrompt(repo.value, report));
+                setStatus("指令已复制。填入论文标题、链接或 PDF 路径后交给 AI。", "is-ok");
+              });
+            }
+            let attaching = false;
+            const enter = async (indexes = null) => {
+              if (attaching) return;
+              attaching = true;
+              let result;
+              try { result = await service.confirmAttachment({ rootNote: rootSelect?.value || "", indexes }); }
+              finally { attaching = false; }
+              if (!open) return;
+              nativeClose();
+              if (result.created.length) new Notice(`已新建 ${result.created.length} 个索引，原有笔记未改动。`);
+              await this.activateLibrary("papers");
+              for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) await leaf.view.reindexAndRender?.();
+            };
+            const advActions = el(advanced, "div", "pnx-attach-section-actions");
+            button(advActions, "重新检查", () => renderAll(false));
+            if (report.plan.length) button(advActions, `补建 ${report.plan.length} 个索引并打开`, () => enter(report.plan), { primary: true });
+            button(advActions, "打开论文库", () => enter());
+
+            closeButton(footerActions, false);
+            await renderSyncCard(false);
+          } catch (error) {
+            if (!open) return;
+            header.empty(); header.removeClass("pnx-attach-loading");
+            setStatus(`检查未完成：${error.message}`, "is-error");
+            closeButton(footerActions, false);
+          }
+        };
+
+        await renderAll(false);
+      };
+      modal.open();
+      return modal;
     }
 
     async openDeletePaper(notePath, onDeleted = null) {

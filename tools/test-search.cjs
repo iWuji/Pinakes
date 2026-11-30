@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { createPaperSearch, prepareSearchEntry, searchEntries } = require('../src/paper-search.js');
+const { createPaperSearch, prepareSearchEntry, searchEntries, searchEvidence } = require('../src/paper-search.js');
 const { fixture, click, setOmnisearch } = require('./test-host.cjs');
 const model = require('../src/main.js');
 const paperPath = name => `papers/test/【2026】${name}/【2026】${name}.md`;
@@ -29,6 +29,43 @@ test('Partial titles, tags, Chinese keywords and body text return relevant paper
   assert.equal(searchEntries(records, '层次编码')[0].entry.path, records[0].path);
   assert.equal(searchEntries(records, 'quantization')[0].entry.path, records[0].path);
   assert.equal(searchEntries(records, '偏好学习')[0].entry.path, records[2].path);
+});
+test('Unicode letters and numbers are searchable, including Greek and accented titles', () => {
+  for (const title of ['α', 'β', 'é', '𠮷', '１２３', 'e\u0301']) {
+    const item = record(paperPath('unicode'), title, [], '', '');
+    assert.equal(searchEntries([item], title).length, 1, title);
+    assert.ok(searchEvidence(item, title).label.includes('标题'));
+  }
+});
+test('Body-only matches explain the result using actual text rather than an unrelated summary', async () => {
+  const item = record(paperPath('body'), 'Example', [], '本文介绍数据分析。',
+    '## 整体综述\n普通综述。\n## 论文细节\n' + '背景说明。'.repeat(40) + '训练时使用 propensity 修正样本权重。');
+  const evidence = searchEvidence(item, 'propensity');
+  assert.equal(evidence.label, '正文');
+  assert.ok(evidence.excerpt.includes('propensity')); assert.ok(!evidence.excerpt.includes('本文介绍数据分析'));
+  const f = await populated(); await f.plugin.onload();
+  f.contents.set(records[0].path, "---\ntitle: Example\ntable_summary: 本文介绍数据分析。\n---\n## 整体综述\n普通综述。\n## 论文细节\n训练使用 propensity 修正权重。\n");
+  const list = await f.plugin.activateLibrary('papers', { q: 'propensity' });
+  assert.equal(list.visibleEntries.length, 1);
+  const row = list.list.children[0];
+  assert.ok(row.children.some(child => child.textContent === '命中正文'));
+  assert.ok(row.children.some(child => child.tag === 'p' && child.textContent.includes('propensity')));
+});
+test('Typo matches identify the actual tag and wiki aliases keep link-target evidence', async () => {
+  const f = await populated(); await f.plugin.onload();
+  f.contents.set(records[0].path, '---\ntitle: Neutral\ntags: [transformer]\n---\n## 整体综述\n只显示综述。\n## 论文细节\n[[needle|普通别名]]');
+  const home = await f.plugin.activateHome();
+  home.search.value = 'transformre'; await home.refreshSuggestions();
+  assert.equal(home.searchResults[0].evidence.label, '标签：transformer（近似匹配）');
+  assert.ok(home.suggestions.querySelectorAll('button')[0].children.some(e => e.textContent.includes('命中标签：transformer')));
+  home.search.value = 'needle'; await home.refreshSuggestions();
+  assert.equal(home.searchResults[0].evidence.label, '链接目标：needle');
+  assert.equal(home.searchResults[0].excerpt, '只显示综述。');
+  const list = await f.plugin.activateLibrary('papers', { q: 'needle' });
+  assert.equal(list.visibleEntries.length, 1);
+  assert.ok(list.list.children[0].children.some(e => e.tag === 'p' && e.textContent === '链接目标：needle'));
+  const alias = await f.plugin.activateLibrary('papers', { q: '普通别名' });
+  assert.ok(alias.list.children[0].children.some(e => e.tag === 'p' && e.textContent.includes('普通别名')));
 });
 test('English misspellings, transposition, omitted characters and abbreviations work', () => {
   for (const query of ['retrievel', 'retrieavl', 'retrival', 'grsi'])

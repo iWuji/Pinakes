@@ -161,7 +161,7 @@ test('Interrupted archive continues after restart and keeps human body edits', a
 });
 test('List selection persists across filters; archive requires explicit confirmation', async () => {
   const f = await setup(); const list = await f.plugin.activateLibrary('papers');
-  await click(list, '选择本页结果'); assert.equal(list.selectedPapers.size, 2);
+  await click(list, '选择全部 2 条结果'); assert.equal(list.selectedPapers.size, 2);
   list.search.value = '简介a'; list.search.events.input(); assert.equal(list.visibleEntries.length, 1);
   assert.equal(list.selectedPapers.size, 2);
   await click(list, '归档所选论文'); const modal = openedModals.at(-1);
@@ -354,6 +354,25 @@ test('Returning during a pending save never opens a different or deleted note', 
   await f.app.vault.trash(f.app.vault.getAbstractFileByPath('papers/test/【2026】b'));
   await f.events.get('vault:delete')(view.file);
   assert.equal(f.plugin.noteCardActions.has(view), false);
+});
+
+test('Batch selection reports all matching results and selections hidden by filters', async () => {
+  const f = await setup(); const list = await f.plugin.activateLibrary('papers');
+  await click(list, '选择全部 2 条结果');
+  list.filters.q = '简介a'; list.renderResults();
+  assert.equal(list.visibleEntries.length, 1);
+  assert.equal(list.selectedPapers.size, 2);
+  assert.equal(list.selectionLabel.textContent, '已选 2 篇，其中 1 篇不在当前结果中');
+  assert.equal(list.selectResults.textContent, '选择全部 1 条结果');
+  assert.equal(list.keepVisible.visible, true);
+  await click(list, '只保留当前结果');
+  assert.deepEqual([...list.selectedPapers], [a]);
+  assert.equal(list.selectionLabel.textContent, '已选 1 篇');
+  assert.equal(list.keepVisible.visible, false);
+  list.filters.q = 'no-match'; list.renderResults();
+  assert.equal(list.selectResults.disabled, true);
+  assert.equal(list.selectionLabel.textContent, '已选 1 篇，其中 1 篇不在当前结果中');
+  await click(list, '只保留当前结果'); assert.equal(list.archive.disabled, true);
 });
 
 (async () => {

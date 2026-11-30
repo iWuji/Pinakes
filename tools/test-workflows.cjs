@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
-const { fixture, click, openedModals } = require('./test-host.cjs');
+const fs = require('node:fs/promises'); const os = require('node:os'); const path = require('node:path');
+const { fixture, click, openedModals, getClipboardText, notices } = require('./test-host.cjs');
 const model = require('../src/main.js');
 const { createLibraryService } = require('../src/library-service.js');
 const createService = (f) => createLibraryService({ app: f.app, plugin: f.plugin, model });
@@ -280,6 +281,334 @@ test('Late PDF parsing cannot overwrite a newer file selection or manual title',
   title.value = '人工输入'; title.events.input();
   release(new TextEncoder().encode('%PDF-1.4 /Title (Should Not Replace Manual Title)').buffer); await pending;
   assert.equal(title.value, '人工输入'); modal.close();
+});
+
+test('Attachment preflight counts unique PDFs and broken relations without saving settings or notes', async () => {
+  const f = fixture(); const service = createService(f);
+  f.app.vault.getName = () => 'Independent research';
+  f.app.vault.adapter.getBasePath = () => '/Users/test/Research Vault';
+  await f.app.vault.create('【索引】另一座库.md', '---\nkind: root\n---\n');
+  await f.app.vault.createBinary(source.replace(/[^/]+$/, 'a.pdf'), await pdf.arrayBuffer());
+  f.contents.set(source, model.patchScalarField(f.contents.get(source), 'pdf', 'a.pdf'));
+  f.contents.set(target, model.patchRelation(f.contents.get(target), { add: { field: 'extends', target: 'Missing reference' } }));
+  const before = [...f.contents]; const settings = JSON.stringify(f.plugin.settings);
+  f.plugin.saveData = async () => { throw Error('preflight wrote settings'); };
+  const report = await service.preflightAttachment();
+  assert.equal(report.paperCount, 2); assert.equal(report.pdfCount, 1);
+  assert.equal(report.missingPdf[0].path, target); assert.equal(report.dangling.length, 1);
+  assert.equal(report.selectedRoot, '【索引】另一座库.md'); assert.equal(report.vaultName, 'Independent research');
+  assert.deepEqual([...f.contents], before); assert.equal(JSON.stringify(f.plugin.settings), settings);
+  const prompt = service.attachmentIngestPrompt('/Users/test/Pinakes source', report);
+  assert.ok(prompt.includes('"/Users/test/Research Vault"')); assert.ok(prompt.includes('"/Users/test/Pinakes source"'));
+  assert.throws(() => service.attachmentIngestPrompt('relative', report), /源码仓库绝对路径/);
+  f.app.vault.adapter.getBasePath = () => '/Users/test/Other';
+  assert.throws(() => service.attachmentIngestPrompt('/Users/test/Pinakes', report), /重新预检/);
+});
+const servicePrompt = (f) => {
+  f.app.vault.adapter.getBasePath = () => '/v';
+  return createLibraryService({ app: f.app, plugin: f.plugin, model }).attachmentIngestPrompt('/r', { vaultPath: '/v', agentSupported: true });
+};
+const textOf = (el) => el.textContent + el.children.map(textOf).join('');
+// File-system checks finish on later event-loop turns than a single microtask.
+const eventually = async (ready, label) => {
+  for (let i = 0; i < 400 && !ready(); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.ok(ready(), label);
+};
+// A recording stand-in for git; `fail` names the step that rejects.
+const gitService = (f, fail) => {
+  const calls = [];
+  const service = createLibraryService({ app: f.app, plugin: f.plugin, model, run: async (args, cwd) => {
+    if (fail === 'missing' && args[0] === 'init') throw Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT' });
+    if (fail === args[0]) throw new Error(args[0] === 'commit' ? 'Author identity unknown\n\n*** Please tell me who you are.' : 'disk full');
+    calls.push([args.join(' '), cwd]);
+    if (args[0] === '--no-optional-locks') return '## main\0?? .gitignore\0';
+    if (args[0] === 'remote') return '';
+  } });
+  return { service, calls };
+};
+test('Preflight reports the git state without touching the file system; init writes only the ignore file and commits once', async () => {
+  const f = fixture(); assert.equal((await createService(f).preflightAttachment()).git.status, 'unknown');
+  const outer = await fs.mkdtemp(path.join(os.tmpdir(), 'pinakes-git-')); const base = path.join(outer, 'Library');
+  await fs.mkdir(base); f.app.vault.adapter.getBasePath = () => base;
+  let state = await createService(f).preflightAttachment(); assert.equal(state.git.status, 'none');
+  assert.deepEqual(await fs.readdir(base), []);
+  await fs.mkdir(path.join(outer, '.git'));
+  state = await createService(f).preflightAttachment(); assert.equal(state.git.status, 'nested'); assert.equal(state.git.root, outer);
+  const { service, calls } = gitService(f);
+  const result = await service.initGit(); const ignore = await f.app.vault.adapter.read('.gitignore');
+  assert.equal(result.status, 'nested'); assert.equal(ignore.endsWith('\n'), true);
+  assert.match(ignore, /^\.obsidian\/workspace\.json$/m); assert.match(ignore, /plugins\/\*\/data\.json/);
+  assert.ok(calls.some(([cmd]) => cmd === 'add -A -- :(top,literal).gitignore'));
+  assert.ok(calls.some(([cmd]) => cmd === 'commit -m 初始化论文库'));
+  await fs.mkdir(path.join(base, '.git'));
+  await assert.rejects(service.initGit(), /已经是独立 git 仓库/); assert.equal(calls.filter(([cmd]) => cmd === "init").length, 1);
+  assert.match(servicePrompt(f), /不要执行 commit、push/);
+});
+test('Git init keeps an existing ignore file and reports whether it or the first commit failed', async () => {
+  const outer = await fs.mkdtemp(path.join(os.tmpdir(), 'pinakes-git-')); const base = path.join(outer, 'Library');
+  await fs.mkdir(base); const f = fixture(); f.app.vault.adapter.getBasePath = () => base;
+  await assert.rejects(gitService(f, 'missing').service.initGit(), /没有修改任何文件：没有找到 git 命令/); assert.equal(await f.app.vault.adapter.exists('.gitignore'), false);
+  await f.app.vault.adapter.write('.gitignore', 'private\n');
+  await assert.rejects(gitService(f, 'commit').service.initGit(), /首次提交未完成：Author identity unknown.*Please tell me who you are\. 请先设置 git 的 user\.name 和 user\.email/);
+  const ignore = await f.app.vault.adapter.read('.gitignore');
+  assert.match(ignore, /^private$/m); assert.match(ignore, /^\.trash\/$/m); assert.match(ignore, /^papers\/\*\*\/\*\.pdf$/m);
+  assert.match(ignore, /plugins\/\*\/backups\//);  await assert.rejects(gitService(f, 'add').service.initGit(), /但首次提交未完成：disk full/);
+});
+test('Attaching a regular Markdown folder creates nothing; explicit confirmation builds only missing indexes', async () => {
+  const plain = fixture(true); await plain.app.vault.create('普通笔记.md', '自己的 Markdown');
+  const bare = await createService(plain).preflightAttachment();
+  assert.equal(bare.compatible, false); assert.deepEqual(bare.plan, []);
+  await assert.rejects(createService(plain).confirmAttachment(), /尚未识别/);
+  const f = fixture(true); const service = createService(f);
+  await f.app.vault.create(source, '---\ntitle: "Old paper"\n---\n\n## 阅读随记\n原有批注\n');
+  const old = f.contents.get(source);
+  const report = await service.preflightAttachment();
+  assert.deepEqual(report.plan.map(entry => entry.path), ['papers/【索引】papers.md', 'papers/test/【索引】test.md', '【索引】研究总览.md']);
+  await service.confirmAttachment(); assert.equal(f.contents.size, 1);
+  const result = await service.confirmAttachment({ indexes: report.plan });
+  assert.equal(result.created.length, 3); assert.equal(f.contents.get(source), old);
+  assert.match(f.contents.get('papers/test/【索引】test.md'), /Old paper/);
+  assert.equal((await service.preflightAttachment()).plan.length, 0);
+  await assert.rejects(service.confirmAttachment({ indexes: report.plan }), /已经变化/);
+});
+test('Attachment from the command chooses an existing root and opens the original PDF', async () => {
+  const f = await ready(); await f.plugin.onload();
+  await f.app.vault.create('【索引】自定义.md', '---\nkind: root\n---\n');
+  const file = source.replace(/[^/]+$/, 'attached.pdf'); await f.app.vault.createBinary(file, await pdf.arrayBuffer());
+  f.contents.set(source, model.patchScalarField(f.contents.get(source), 'pdf', 'attached.pdf'));
+  const original = f.contents.get(source);
+  f.app.vault.adapter.getBasePath = () => '/Users/test/Detached Research Vault';
+  const command = f.plugin.commands.find(command => command.id === 'attach-current-library');
+  const modal = command.callback(); await modal.opened;
+  assert.match(textOf(modal.contentEl), /还没有版本记录/);
+  assert.equal(modal.contentEl.querySelectorAll('button').filter(el => el.textContent === '初始化 git 仓库').length, 1);
+  modal.contentEl.querySelectorAll('input').find(el => el.attributes['aria-label'] === 'Pinakes 源码仓库绝对路径').value = '/Users/test/Pinakes';
+  await click(modal, '复制指令');
+  assert.match(getClipboardText(), /目标知识库.*"\/Users\/test\/Detached Research Vault"/);
+  assert.match(getClipboardText(), /--external/);
+  const select = modal.contentEl.querySelectorAll('select').find(el => el.attributes['aria-label'] === '图谱根索引');
+  select.value = '【索引】自定义.md';
+  await click(modal, '打开论文库');
+  assert.equal(f.plugin.settings.rootNote, select.value);
+  assert.equal(f.contents.get(source), original);
+  const view = f.app.workspace.activeLeaf.view;
+  await click(view, '打开 PDF'); assert.equal(f.app.openedFile.path, file);
+});
+
+// A scripted git for sync: `replies` maps a command prefix to stdout.
+const syncBase = require('node:fs').mkdtempSync(path.join(os.tmpdir(), 'pinakes-sync-repo-'));
+require('node:fs').mkdirSync(path.join(syncBase, '.git'));
+function syncService(replies, calls, missing = () => '', app = { vault: { adapter: { getBasePath: () => syncBase } } }, plugin = {}) {
+  return createLibraryService({ app, plugin, model, run: async (args) => {
+    calls.push(args.join(' '));
+    const value = replies[args[0] === '--no-optional-locks' ? 'status --porcelain=v1 -b --untracked-files=all' : args.join(' ')];
+    const reply = typeof value === 'function' ? value() : value;
+    if (reply instanceof Error) throw reply;
+    if (args[0] === "--no-optional-locks" && typeof reply === "string") return reply.replace(/\n/g, "\0");
+    return reply !== undefined ? reply : missing(args);
+  } });
+}
+const gitDir = async () => { const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pinakes-sync-')); await fs.mkdir(path.join(dir, '.git')); return dir; };
+test('Sync preview is read-only and reports branch, uncommitted files and distance to the remote', async () => {
+  const calls = [];
+  const service = syncService({ 'status --porcelain=v1 -b --untracked-files=all': '## main...origin/main [ahead 2, behind 1]\n M papers/a/a.md\n?? papers/b/b.md\n', remote: 'origin\n' }, calls);
+  const preview = await service.syncPreview();
+  assert.deepEqual([preview.branch, preview.changed, preview.ahead, preview.behind, preview.remote, preview.upstream], ['main', 2, 2, 1, 'origin', true]);
+  assert.ok(calls[0].startsWith('--no-optional-locks status')); assert.equal(calls[1], 'remote');
+  assert.equal((await syncService({ 'status --porcelain=v1 -b --untracked-files=all': '## No commits yet on research\n' }, []).syncPreview()).branch, 'research');
+});
+test('Sync commits, pulls and pushes in order, and commits nothing when there is nothing to commit', async () => {
+  const calls = []; let status = '## main...origin/main [ahead 1]\n M papers/a/a.md\n';
+  const service = syncService({ remote: 'origin\n', 'status --porcelain=v1 -b --untracked-files=all': () => status }, calls, () => '');
+  const result = await service.syncLibrary();
+  assert.deepEqual(calls.filter(c => /^(add|commit|pull|push)/.test(c)), [
+    'add -A -- :(top,literal)papers/a/a.md',
+    'commit --only -m 同步论文库：1 个文件 -- :(top,literal)papers/a/a.md',
+    'pull --rebase origin main', 'push origin main']);
+  assert.deepEqual([result.committed, result.pulled, result.pushed, result.changed], [true, true, true, 1]);
+  calls.length = 0; status = '## main...origin/main\n';
+  const uploaded = await service.syncLibrary({ uploadOnly: true });
+  assert.equal(uploaded.pushed, true);
+  assert.equal(uploaded.pulled, false);
+  assert.ok(!calls.some(c => c.startsWith('pull')));
+  calls.length = 0;
+  const idle = await service.syncLibrary();
+  assert.deepEqual(calls.filter(c => /^(add|commit)/.test(c)), []); assert.equal(idle.committed, false); assert.equal(idle.pushed, true);
+  const local = []; const noRemote = syncService({ 'status --porcelain=v1 -b --untracked-files=all': '## notes\n A papers/a/a.md\n', remote: '' },
+    local, () => '');
+  const outcome = await noRemote.syncLibrary({ message: '读完两篇' });
+  assert.deepEqual(local.filter(c => /fetch|pull|push/.test(c)), []); assert.equal(outcome.pushed, false);
+  assert.ok(local.some(c => c.startsWith('commit --only -m 读完两篇')));
+});
+test('Sync stops on a conflict, aborts the rebase and never pushes or merges', async () => {
+  const calls = []; let status = '## main...origin/main [ahead 1]\n M papers/a/a.md\n';
+  const service = syncService({ remote: 'origin\n', 'status --porcelain=v1 -b --untracked-files=all': () => status,
+    'pull --rebase origin main': new Error('CONFLICT (content): Merge conflict in papers/a/a.md') }, calls, () => '');
+  await assert.rejects(service.syncLibrary(), /远程和本地改动了同一处.*本地提交和文件保持原样.*obsidian-git/);
+  assert.ok(calls.includes('rebase --abort')); assert.equal(calls.some(c => c.startsWith('push')), false);
+  assert.equal(calls.filter(c => c.startsWith('commit')).length, 1);
+  calls.length = 0; status = '## main...origin/main\n';
+  const offline = syncService({ remote: 'origin\n', 'status --porcelain=v1 -b --untracked-files=all': () => status,
+    'pull --rebase origin main': new Error('Could not resolve host: github.com') }, calls, () => '');
+  await assert.rejects(offline.syncLibrary(), /但拉取失败：Could not resolve host: github\.com/);
+  assert.equal(calls.some(c => /^(push|rebase)/.test(c)), false);
+  const denied = syncService({ remote: 'origin\n', 'status --porcelain=v1 -b --untracked-files=all': () => status,
+    'push origin main': new Error('Permission denied (publickey)') }, [], () => '');
+  await assert.rejects(denied.syncLibrary(), /但推送失败：Permission denied \(publickey\)/);
+});
+test('Sync refuses a library without its own repository instead of committing into a parent project', async () => {
+  const outer = await fs.mkdtemp(path.join(os.tmpdir(), 'pinakes-sync-')); const base = path.join(outer, 'Library'); await fs.mkdir(base);
+  const f = fixture(); f.app.vault.adapter.getBasePath = () => base; const calls = [];
+  const none = createLibraryService({ app: f.app, plugin: f.plugin, model, run: async (args) => { calls.push(args); } });
+  await assert.rejects(none.syncLibrary(), /还没有 git 仓库/);
+  await fs.mkdir(path.join(outer, '.git'));
+  const nested = createLibraryService({ app: f.app, plugin: f.plugin, model, run: async (args) => { calls.push(args); } });
+  assert.equal((await nested.syncPreview()).status, 'nested');
+  await assert.rejects(nested.syncLibrary(), /没有自己的 git 仓库/); assert.deepEqual(calls, []);
+});
+test('Attachment dialog previews the sync scope, supports commit message/fetch/remote config, and refreshes in place', async () => {
+  const f = await ready(); await f.plugin.onload();
+  const plain = await fs.mkdtemp(path.join(os.tmpdir(), 'pinakes-nogit-')); f.app.vault.adapter.getBasePath = () => plain;
+  f.plugin.openLibraryAttachment(); await openedModals.at(-1).opened;
+  await eventually(() => /PDF 可用文件同步工具管理/.test(textOf(openedModals.at(-1).contentEl)), 'init description explains PDFs and existing ignore files');
+  f.app.vault.adapter.getBasePath = () => syncBase;
+  const calls = []; let status = '## main...origin/main [ahead 1]\n M papers/a/a.md\n?? papers/b/b.md\n';
+  let refreshCalls = 0;
+  const origRefresh = f.plugin.refreshBrowseViews.bind(f.plugin);
+  f.plugin.refreshBrowseViews = async () => { refreshCalls++; return origRefresh(); };
+  f.plugin.library = syncService({
+    remote: 'origin\n',
+    'remote get-url origin': 'https://token@github.com/user/papers.git\n',
+    'log -n 5 --format=%h%x1f%cs%x1f%s': 'abc1234\x1f2026-11-29\x1f初始化论文库\n',
+    'fetch --prune origin': () => { status = '## main...origin/main [ahead 1, behind 2]\n M papers/a/a.md\n?? papers/b/b.md\n'; return ''; },
+    'status --porcelain=v1 -b --untracked-files=all': () => status,
+  }, calls, () => '', f.app, f.plugin);
+  const modalCountBefore = openedModals.length;
+  const modal = f.plugin.openLibraryAttachment(); await modal.opened;
+  await eventually(() => /main 分支/.test(textOf(modal.contentEl)), 'sync preview is shown');
+  let text = textOf(modal.contentEl);
+  assert.match(text, /main 分支/);
+  assert.match(text, /领先 1 · 落后 0.*2 个文件待提交.*papers\/a\/a\.md/);
+  assert.ok(!text.includes('token@'), 'remote credentials must be redacted in UI');
+  assert.match(text, /https:\/\/\*\*\*@github\.com\/user\/papers\.git/);
+  assert.match(text, /最近提交（1）/);
+
+  // Explicit remote check updates ahead/behind in place.
+  await click(modal, '检查远程');
+  await eventually(() => /已检查远程，领先 1 · 落后 2/.test(textOf(modal.contentEl)), 'fetch updates distance in place');
+  assert.equal(openedModals.length, modalCountBefore + 1, 'fetch refreshes in place without reopening');
+
+  // Custom commit message is passed to git commit and sync refreshes in place + updates views.
+  const msgInput = modal.contentEl.querySelectorAll('input').find(el => el.attributes['aria-label'] === '提交说明');
+  assert.ok(msgInput, 'commit message input is rendered');
+  msgInput.value = '新增两篇论文笔记';
+  const before = calls.length;
+  await click(modal, '同步');
+  await eventually(() => notices.some(message => /同步完成 · 2 个文件/.test(message)), 'sync notice shown');
+  assert.ok(calls.slice(before).some(c => c.includes('commit --only -m 新增两篇论文笔记')));
+  assert.ok(calls.slice(before).includes('push origin main'));
+  assert.equal(openedModals.length, modalCountBefore + 1, 'sync refreshes in place without modal flicker');
+  assert.equal(modal.nativeClosed, undefined);
+  assert.ok(refreshCalls >= 1, 'pulled sync refreshes browse views');
+
+  // Idle and local-only states + inline remote setup.
+  status = '## main...origin/main\n'; f.plugin.library = syncService({ remote: 'origin\n', 'status --porcelain=v1 -b --untracked-files=all': () => status }, [], () => '', f.app, f.plugin);
+  f.plugin.openLibraryAttachment(); await openedModals.at(-1).opened;
+  await eventually(() => /领先 0 · 落后 0/.test(textOf(openedModals.at(-1).contentEl)), 'idle preview');
+  text = textOf(openedModals.at(-1).contentEl); assert.match(text, /相对上次获取的远程状态，领先 0 · 落后 0/);
+
+  const remoteCalls = []; let remoteList = '';
+  f.plugin.library = syncService({
+    'status --porcelain=v1 -b --untracked-files=all': '## notes\n',
+    remote: () => remoteList,
+    'remote add origin https://github.com/user/wiki.git': () => { remoteList = 'origin\n'; return ''; },
+    'remote get-url origin': 'https://github.com/user/wiki.git\n',
+  }, remoteCalls, () => '', f.app, f.plugin);
+  const localModal = f.plugin.openLibraryAttachment(); await localModal.opened;
+  await eventually(() => /没有远程仓库/.test(textOf(localModal.contentEl)), 'no-remote preview');
+  await click(localModal, '配置远程');
+  const urlInput = localModal.contentEl.querySelectorAll('input').find(el => el.attributes['aria-label'] === '远程仓库地址');
+  urlInput.value = 'https://github.com/user/wiki.git';
+  await click(localModal, '保存');
+  await eventually(() => /首次推送到 origin/.test(textOf(localModal.contentEl)), 'remote configured in place');
+  assert.ok(remoteCalls.includes('remote add origin https://github.com/user/wiki.git'));
+  await click(localModal, '关闭');
+  assert.equal(localModal.nativeClosed, true, 'Close button in sync dialog must close the modal');
+  for (const opened of openedModals) opened.close();
+});
+
+test('Self-contained .pinakes.zip exports notes or full PDFs and merges incrementally without overwriting local edits', async () => {
+  const { openZipReader, sanitizeZipPath } = require('../src/library-bundle.js');
+  assert.equal(sanitizeZipPath('../etc/passwd'), null);
+  assert.equal(sanitizeZipPath('/abs/path.md'), null);
+  assert.equal(sanitizeZipPath('papers/test/【2026】a/【2026】a.md'), 'papers/test/【2026】a/【2026】a.md');
+
+  const src = await ready();
+  const pdfPath = source.replace(/\.md$/, '.pdf');
+  await src.app.vault.createBinary(pdfPath, await pdf.arrayBuffer());
+  src.app.vault.getFiles = () => [...src.contents.keys()].map(p => src.app.vault.getAbstractFileByPath(p)).filter(Boolean);
+  const srcService = createService(src);
+  await srcService.rebuildDirection('papers/test');
+
+  // 1. Lightweight notes bundle excludes PDFs and embeds self-contained AI guide.
+  const notesBundle = await srcService.exportBundle({ mode: 'notes', includeAiGuide: true, outputPath: null });
+  assert.ok(notesBundle.buffer && notesBundle.buffer.length > 0);
+  assert.equal(notesBundle.pdfCount, 0);
+  assert.equal(notesBundle.paperCount, 2);
+  const notesReader = await openZipReader(notesBundle.buffer);
+  try {
+    assert.ok(notesReader.get('pinakes-manifest.json'));
+    assert.ok(notesReader.get(source));
+    assert.ok(notesReader.get('_pinakes/AI-GUIDE.md'));
+    assert.ok(notesReader.get('AGENTS.md'));
+    assert.equal(notesReader.get(pdfPath), null);
+  } finally { await notesReader.close(); }
+
+  // 2. Full bundle streams to disk and includes PDFs.
+  const outDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pinakes-bundle-out-'));
+  const fullPath = path.join(outDir, 'library-full.pinakes.zip');
+  const fullBundle = await srcService.exportBundle({ mode: 'full', includeAiGuide: true, outputPath: fullPath });
+  assert.equal(fullBundle.outputPath, fullPath);
+  assert.equal(fullBundle.pdfCount, 1);
+  assert.equal(fullBundle.paperCount, 2);
+
+  // 3. Import into a fresh vault with one modified local note: keep-local preserves edits, adds missing files.
+  const dst = fixture(true);
+  dst.app.vault.getFiles = () => [...dst.contents.keys()].map(p => dst.app.vault.getAbstractFileByPath(p)).filter(Boolean);
+  await dst.app.vault.create(source, '---\ntitle: Local edited A\n---\n\n## 阅读随记\n我本地写的想法\n');
+  const dstService = createService(dst);
+  const preview = await dstService.previewBundleImport(fullPath);
+  assert.equal(preview.mode, 'full');
+  assert.equal(preview.conflicts.length, 1);
+  assert.equal(preview.conflicts[0].path, source);
+  assert.ok(preview.added.some(e => e.path === target));
+  assert.ok(preview.added.some(e => e.path === pdfPath));
+
+  const kept = await dstService.importBundle(fullPath, { conflictPolicy: 'keep-local' });
+  assert.equal(kept.skipped, 1);
+  assert.equal(kept.updated, 0);
+  assert.ok(kept.added >= 3);
+  assert.match(dst.contents.get(source), /我本地写的想法/, 'keep-local must preserve user edits');
+  assert.ok(dst.contents.has(target));
+  assert.ok(dst.contents.has(pdfPath));
+
+  // 4. Backup-and-replace backs up local version before updating (both modified paper and its rebuilt direction index).
+  const replaced = await dstService.importBundle(fullPath, { conflictPolicy: 'backup-and-replace' });
+  assert.ok(replaced.updated >= 1);
+  assert.ok(replaced.backupDir.includes('backups/bundle-'));
+  assert.match(dst.contents.get(source), /不可覆盖的方法a/);
+  const backupFile = `${replaced.backupDir}/${source}`;
+  assert.ok(await dst.app.vault.adapter.exists(backupFile), 'previous local file backed up before overwrite');
+
+  // 5. Re-importing after full sync is completely idempotent.
+  const after = await dstService.previewBundleImport(fullPath);
+  assert.equal(after.added.length, 0);
+  assert.equal(after.conflicts.length, 0);
+  assert.equal(after.identical.length, after.totalFiles);
+
+  // 6. Rejects invalid non-zip buffers cleanly.
+  await assert.rejects(dstService.previewBundleImport(Buffer.from('not a zip')), /不是有效的 ZIP/);
+  await fs.rm(outDir, { recursive: true, force: true });
 });
 
 (async () => {

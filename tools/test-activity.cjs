@@ -13,6 +13,7 @@ const svc = f => createLibraryService({ app: f.app, plugin: f.plugin, model });
 const tests = [];
 const test = (name, fn) => tests.push({ name, fn });
 
+const calendarDays = chart => chart.weeks.flat().filter(cell => cell.inRange);
 test('Initialization and browsing never count existing papers or fabricate earlier history', async () => {
   const f = fixture(), log = ledger(f); await log.init();
   assert.deepEqual((await log.snapshot()).days, {});
@@ -31,9 +32,8 @@ test('Local-day actions survive restart, de-duplicate import IDs, and increase c
   assert.equal(data.days['2026-11-19'].edited, 1);
   const chart = activityCalendar(data, clock());
   assert.equal(chart.total, 3); assert.equal(chart.activeDays, 1); assert.equal(chart.todayCount, 3);
-  assert.deepEqual([0, 1, 2, 3, 4, 6, 7, 50].map(activityLevel), [0, 1, 2, 2, 3, 3, 4, 4]);
-  assert.equal(chart.weeks.flat().filter(cell => cell.inRange).length, 365);
-  assert.equal(chart.weeks.flat().filter(cell => cell.count)[0].level, 2);
+  assert.deepEqual([0, 1, 4, 5, 9, 10, 19, 20, 50].map(activityLevel), [0, 1, 1, 2, 2, 3, 3, 4, 4]);
+  assert.equal(calendarDays(chart).find(cell => cell.count).level, 1);
 });
 test('Same state and duplicate vault notifications count once; actual toggles count again', async () => {
   const f = fixture(); const log = ledger(f); await log.init();
@@ -73,16 +73,23 @@ test('Typing before midnight belongs to the original local day even if the debou
   time = new Date(2026, 10, 20, 0, 0, 1); await log.flush();
   assert.equal((await log.snapshot()).days['2026-11-19'].edited, 1); assert.equal((await log.snapshot()).days['2026-11-20'], undefined);
 });
-test('Year grid handles leap days, month transitions, streaks and future cells', () => {
+test('Annual calendar keeps weeks continuous across months and leap days', () => {
   assert.equal(shiftDay('2024-03-01', -1), '2024-02-29');
   assert.equal(shiftDay('2026-01-01', -1), '2025-12-31');
   const date = new Date(2024, 2, 1, 12);
   const data = { startedOn: '2024-02-28', days: { '2024-02-28': { edited: 1 }, '2024-02-29': { status: 2 }, '2024-03-01': { added: 1 }, '2024-03-02': { added: 99 } } };
   const chart = activityCalendar(data, date);
   assert.equal(chart.total, 4); assert.equal(chart.streak, 3); assert.equal(chart.activeDays, 3);
-  assert.equal(chart.weeks.flat().filter(cell => cell.inRange).length, 365);
-  assert.equal(chart.weeks.flat().find(cell => cell.day === '2024-02-29').count, 2);
-  assert.ok(chart.weeks.flat().filter(cell => cell.day > chart.today).every(cell => !cell.inRange));
+  const days = calendarDays(chart);
+  assert.equal(chart.first, '2023-03-03');
+  assert.equal(chart.months.at(-1).month, 3);
+  assert.equal(chart.months.at(-1).year, 2024);
+  assert.equal(chart.weeks[chart.months.at(-1).column][4].day, '2024-03-01');
+  assert.equal(chart.weeks[chart.months.at(-1).column][3].day, '2024-02-29');
+  assert.equal(days.length, 365);
+  assert.equal(new Set(days.map(cell => cell.day)).size, 365);
+  assert.equal(days.find(cell => cell.day === '2024-02-29').count, 2);
+  assert.equal(days.at(-1).day, chart.today);
   assert.equal(activityCalendar(data, new Date(2024, 2, 2, 12)).streak, 4);
 });
 test('Guarded imports count only success and repeated cleanup does not double count', async () => {
@@ -130,17 +137,58 @@ test('Activity write failure preserves pending counts for retry; corrupted stora
   await assert.rejects(ledger(f).snapshot(), /原文件和备份已保留/);
   assert.equal(await f.app.vault.adapter.read(storage), '{bad');
 });
-test('Home has 365 date squares, accessible daily breakdown and updates without resetting its recommendation', async () => {
+test('Home shows the annual calendar, accessible daily breakdown and updates without resetting its recommendation', async () => {
   const f = fixture(); await f.plugin.onload(); const home = await f.plugin.activateHome();
   const recommendation = home.featuredPath; home.contentEl.scrollTop = 140;
   await f.plugin.setNoteField(f.app.vault.getAbstractFileByPath(a), 'reading', '在读');
   await home.refreshActivity();
-  const days = home.activityEl.querySelectorAll('button'); assert.equal(days.length, 365);
+  const days = home.activityEl.querySelectorAll('button');
+  assert.equal(days.length, 365);
+  assert.equal(days[0].getAttribute('data-date'), shiftDay(localDay(), -364));
+  assert.equal(days.at(-1).getAttribute('data-date'), localDay());
   const today = days.find(button => button.getAttribute('data-date') === localDay());
   assert.equal(today.getAttribute('data-level'), '1');
   assert.ok(today.getAttribute('aria-label').includes('修改状态 1')); assert.equal(today.getAttribute('aria-current'), 'date');
   today.events.focus(); assert.equal(today.getAttribute('tabindex'), '0');
   assert.equal(home.featuredPath, recommendation); assert.equal(home.contentEl.scrollTop, 140);
+  home.onClose();
+});
+test('An idle Home rolls its calendar forward across midnight and wake without changing recommendations or history', async () => {
+  const f = fixture(); await f.plugin.onload(); const home = await f.plugin.activateHome();
+  const before = await f.plugin.activityLog.snapshot();
+  const recommendation = home.featuredPath; home.contentEl.scrollTop = 240;
+  await home.refreshActivity(new Date(2026, 10, 19, 23, 59));
+  assert.equal(home.activityDay, '2026-11-19');
+  const version = home.activityVersion;
+  await home.checkActivityDate(new Date(2026, 10, 19, 23, 59, 30));
+  assert.equal(home.activityVersion, version);
+  await home.checkActivityDate(new Date(2026, 10, 20, 0, 0));
+  assert.equal(home.activityDay, '2026-11-20');
+  let today = home.activityEl.querySelectorAll('button').find(button => button.getAttribute('aria-current') === 'date');
+  assert.equal(today.getAttribute('data-date'), '2026-11-20');
+  await home.checkActivityDate(new Date(2026, 10, 23, 12));
+  today = home.activityEl.querySelectorAll('button').find(button => button.getAttribute('aria-current') === 'date');
+  assert.equal(today.getAttribute('data-date'), '2026-11-23');
+  assert.equal(home.featuredPath, recommendation); assert.equal(home.contentEl.scrollTop, 240);
+  assert.deepEqual(await f.plugin.activityLog.snapshot(), before);
+  home.onClose(); const closedVersion = home.activityVersion;
+  await home.checkActivityDate(new Date(2026, 10, 24)); assert.equal(home.activityVersion, closedVersion);
+});
+test('The Home refresh button updates activity, statistics and recommendations while keeping page position', async () => {
+  const f = fixture(); await f.plugin.onload(); const home = await f.plugin.activateHome();
+  const previous = home.featuredPath;
+  await home.refreshActivity(new Date(2026, 10, 19));
+  home.contentEl.scrollTop = 250; home.search.value = 'test';
+  const file = f.app.vault.getAbstractFileByPath(a);
+  f.contents.set(a, model.patchScalarField(f.contents.get(a), 'reading', '在读'));
+  f.plugin.activityLog.schedule(file);
+  const button = home.page.querySelectorAll('button').find(item => item.getAttribute('aria-label') === '刷新首页');
+  assert.ok(button); await button.events.click();
+  assert.equal(home.activityDay, localDay());
+  assert.equal((await f.plugin.activityLog.snapshot()).days[localDay()].status, 1);
+  assert.notEqual(home.featuredPath, previous);
+  assert.equal(home.stats.children[2].children[0].textContent, '1');
+  assert.equal(home.contentEl.scrollTop, 250); assert.equal(home.search.value, 'test');
   home.onClose();
 });
 test('Registered vault edit events record direct Markdown edits without double-counting explicit status changes', async () => {

@@ -1,11 +1,87 @@
 "use strict";
 
 const { createHash, randomUUID } = require("crypto");
+const { execFile } = require("child_process");
+const fs = require("fs/promises");
+const os = require("os");
+const { isAbsolute, dirname: parentDirectory, join: joinPath } = require("path");
+const {
+  sha256,
+  createZipWriter,
+  openZipReader,
+  isPortableVaultPath,
+  SELF_CONTAINED_AI_GUIDE,
+} = require("./library-bundle.js");
 const hash = (value) => createHash("sha256").update(typeof value === "string" ? value : Buffer.from(value)).digest("hex");
 const dirname = (path) => path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+// One research library is one repository. Per-machine state and PDF originals
+// (large, immutable, and synced by a file-sync tool) stay out of it.
+const LIBRARY_GITIGNORE = [
+  "# Obsidian 工作区和本机插件状态，不属于论文库内容",
+  ".obsidian/workspace.json",
+  ".obsidian/workspace-mobile.json",
+  ".trash/",
+  ".DS_Store",
+  ".obsidian/plugins/*/data.json",
+  ".obsidian/plugins/*/data.json.bak",
+  ".obsidian/plugins/*/operations.json*",
+  ".obsidian/plugins/*/backups/",
+  ".obsidian/plugins/pinakes-explorer/activity.json*",
+  "# PDF 原文体积大且不会改动，用文件同步工具同步；要纳入 git 时删除下一行",
+  "papers/**/*.pdf",
+  "",
+].join("\n");
+// Only portable note files and the library schema are managed by this action.
+const libraryPathspecs = [
+  ":(top,glob,icase)**/*.md",
+  ":(top,literal).gitignore",
+  ":(top,literal)_schema/kinds.yml",
+  ":(top,literal)_schema/fields.yml",
+  ":(top,literal)_schema/.compiled.json",
+  ":(top,glob,exclude)**/.*/**",
+  ":(top,glob,exclude,icase)**/node_modules/**",
+  ":(top,glob,exclude,icase)**/raw/**",
+  ":(top,glob,exclude,icase)**/backups/**",
+];
+const gitStatusArgs = ["--no-optional-locks", "status", "--porcelain=v1", "-z", "-b", "--no-renames", "--untracked-files=all"];
+const literalPaths = (files) => files.map(({ path }) => ":(top,literal)" + path);
+const redactUrl = (value) => String(value || "").replace(/([a-z][a-z0-9+.-]*:\/\/)([^@\s/]+)@/gi, "$1***@");
+function gitEnv() {
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" };
+  if (process.platform !== "win32") {
+    const existing = (env.PATH || "").split(":").filter(Boolean);
+    for (const dir of ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]) {
+      if (!existing.includes(dir)) existing.push(dir);
+    }
+    env.PATH = existing.join(":");
+  }
+  return env;
+}
+function gitErrorHint(message) {
+  const text = String(message || "");
+  if (/Authentication failed|could not read Username|Terminal prompts disabled|Permission denied \(publickey\)|Repository not found/i.test(text))
+    return "请检查 SSH 密钥、Git 凭据或远程仓库权限。";
+  if (/Could not resolve host|Failed to connect|Connection timed out|Couldn't connect|Operation timed out|unable to access|timed out/i.test(text))
+    return "请检查网络连接或代理设置。";
+  if (/non-fast-forward|fetch first|Updates were rejected/i.test(text))
+    return "远程已有更新，请先点击「同步」拉取远程改动后再推送。";
+  if (/cannot pull with rebase|You have unstaged changes|Please commit or stash them/i.test(text))
+    return "仓库中有同步范围之外的未提交改动，请先在终端处理后再拉取。";
+  return "";
+}
+const runGit = (args, cwd) => new Promise((resolve, reject) => {
+  const network = /^(fetch|pull|push|ls-remote)$/.test(args[0] || "");
+  execFile("git", args, { cwd, env: gitEnv(), maxBuffer: 16 << 20, timeout: network ? 60000 : 20000 }, (error, stdout, stderr) => {
+    if (!error) return resolve(stdout);
+    const timedOut = error.killed && error.signal === "SIGTERM" || error.code === "ETIMEDOUT";
+    const failure = new Error(timedOut ? "Git 操作超时，请检查网络连接或代理设置。" : redactUrl((stderr || error.message || "").trim()));
+    failure.code = timedOut ? "ETIMEDOUT" : error.code;
+    reject(failure);
+  });
+});
 
 /** File operations and their recovery records. No view, DOM, or graph simulation. */
-function createLibraryService({ app, plugin, model }) {
+function createLibraryService({ app, plugin, model, run = runGit }) {
   const vault = app.vault;
   const journalPath = `${vault.configDir || ".obsidian"}/plugins/pinakes-explorer/operations.json`;
   let queue = Promise.resolve();
@@ -79,26 +155,359 @@ function createLibraryService({ app, plugin, model }) {
     try { return JSON.parse(await vault.adapter.read("_schema/.compiled.json")); }
     catch (error) { throw new Error("实体配置无法读取，请检查 _schema/.compiled.json。" ); }
   }
-  async function snapshot() {
+  async function snapshot({ hierarchy = true } = {}) {
     const sc = await schema();
     const scan = sc.scan || model.DEFAULT_SCHEMA.scan;
     const files = vault.getMarkdownFiles().filter((f) =>
       !f.path.split("/").some((s) => (scan.skip_dirs || []).includes(s)) &&
       !(scan.skip_files || []).includes(f.basename));
-    const records = await Promise.all(files.map(async (f) => ({ path: f.path, basename: f.basename, content: await vault.read(f) })));
+    const readNote = typeof vault.cachedRead === "function" ? (f) => vault.cachedRead(f) : (f) => vault.read(f);
+    const records = [];
+    const BATCH = 32;
+    for (let i = 0; i < files.length; i += BATCH) {
+      const chunk = await Promise.all(files.slice(i, i + BATCH).map(async (f) => ({
+        path: f.path, basename: f.basename, content: await readNote(f),
+      })));
+      for (const rec of chunk) records.push(rec);
+    }
     let rootNote = plugin.settings.rootNote || "【索引】研究总览.md";
     if (!records.some((r) => r.path === rootNote)) {
       const root = records.find((r) => !r.path.includes("/") && /^【索引】/.test(r.basename));
-      if (root) {
-        rootNote = root.path;
-        plugin.settings.rootNote = rootNote;
-        await plugin.saveData(plugin.settings);
-      }
+      if (root) rootNote = root.path;
     }
-    const index = model.buildWikiIndex(records, { schema: sc, rootNote });
+    const index = model.buildWikiIndex(records, { schema: sc, rootNote: hierarchy ? rootNote : "\0" });
     return { schema: sc, records, index };
   }
   const paperRoot = (sc) => Object.values(sc.kinds || {}).find((s) => s.member_kind === "paper" && s.root_dir)?.root_dir || "papers";
+  const indexName = (name) => `【索引】${name}`;
+  const overviewPath = "【索引】研究总览.md";
+  const absolutePath = (value) => typeof value === "string" && !/[\x00-\x1f\x7f]/.test(value) && isAbsolute(value);
+  function localVaultPath() {
+    const path = vault.adapter.getBasePath?.();
+    return absolutePath(path) ? path : null;
+  }
+  // Reads the file system only. "nested" means the library sits inside another repository.
+  async function gitState() {
+    const base = localVaultPath();
+    if (!base) return { status: "unknown", root: "" };
+    for (let dir = base; ; dir = parentDirectory(dir)) {
+      if (await fs.access(joinPath(dir, ".git")).then(() => true, () => false))
+        return { status: dir === base ? "independent" : "nested", root: dir };
+      if (parentDirectory(dir) === dir) return { status: "none", root: "" };
+    }
+  }
+  async function initGit() {
+    return serial(async () => {
+      const base = localVaultPath();
+      if (!base) throw new Error("无法确认当前 vault 的本地绝对路径。");
+      const state = await gitState();
+      if (state.status === "independent") throw new Error("当前库已经是独立 git 仓库。");
+      let stage = "";
+      try {
+        await run(["init"], base);
+        stage = ".gitignore";
+        await ensureGitignore();
+        stage = "首次提交";
+        const { files } = await readGitChanges(base);
+        if (!files.length) throw new Error("没有可提交的论文库文件，请检查 .gitignore。");
+        await run(["add", "-A", "--", ...literalPaths(files)], base);
+        await run(["commit", "-m", "初始化论文库"], base);
+      } catch (error) {
+        if (!stage) {
+          const reason = error.code === "ENOENT" ? "没有找到 git 命令，请先安装 git。" : error.message;
+          throw new Error(`未初始化 git 仓库，没有修改任何文件：${reason}`);
+        }
+        const hint = /user\.name|user\.email|identity|\bident\b/i.test(error.message) ? "请先设置 git 的 user.name 和 user.email。" : "";
+        const reason = error.message.trim().replace(/\s*\n+\s*/g, " ");
+        throw new Error(`已初始化 git 仓库，但${stage}未完成：${reason} ${hint}请核对文件后，在论文库窗口重新提交。`);
+      }
+      return state;
+    });
+  }
+  // Keep what the user wrote and add only the rules that are missing, so an
+  // existing file cannot cause private state or PDFs to land in the first commit.
+  async function ensureGitignore() {
+    const existing = await vault.adapter.exists(".gitignore") ? await vault.adapter.read(".gitignore") : "";
+    const present = new Set(existing.split(/\r?\n/).map((line) => line.trim()));
+    const missing = LIBRARY_GITIGNORE.split("\n").filter((line) => line && !line.startsWith("#") && !present.has(line));
+    if (!missing.length) return 0;
+    const text = existing ? existing.replace(/\s*$/, "\n") : "";
+    await vault.adapter.write(".gitignore", text + (existing ? "# Pinakes：本机状态与 PDF 原文\n" : "") + missing.join("\n") + "\n");
+    return missing.length;
+  }
+  async function readGitChanges(base) {
+    const records = (await run([...gitStatusArgs, "--", ...libraryPathspecs], base)).split("\0");
+    const header = records.shift() || "";
+    const files = records.filter(Boolean).map(line => ({ status: line.slice(0, 2), path: line.slice(3) }));
+    return { header, files };
+  }
+  async function gitInProgress(base) {
+    for (const [marker, label] of [["rebase-merge", "rebase"], ["rebase-apply", "rebase"], ["MERGE_HEAD", "merge"], ["CHERRY_PICK_HEAD", "cherry-pick"]]) {
+      if (await fs.access(joinPath(base, ".git", marker)).then(() => true, () => false)) return label;
+    }
+    return "";
+  }
+  // Read-only: what a sync would commit, pull and push.
+  async function syncPreview() {
+    const base = localVaultPath();
+    const state = await gitState();
+    const result = { status: state.status, root: state.root, branch: "", files: [], changed: 0, ahead: 0, behind: 0, remote: "", upstream: false, unborn: false, inProgress: "" };
+    if (state.status !== "independent") return result;
+    const { header, files } = await readGitChanges(base);
+    result.files = files;
+    result.changed = result.files.length;
+    result.unborn = /^## (?:No commits yet on |Initial commit on )/.test(header);
+    result.branch = header.replace(/^## (?:No commits yet on |Initial commit on )?/, "").replace(/\.\.\..*$/, "").trim();
+    result.detached = result.branch === "HEAD (no branch)";
+    result.inProgress = await gitInProgress(base);
+    result.conflicted = !!result.inProgress || result.files.some(({ status }) => /^(DD|AU|UD|UA|DU|AA|UU)$/.test(status));
+    result.upstream = /\.\.\./.test(header);
+    result.ahead = Number((/\[.*?\bahead (\d+)/.exec(header) || [])[1] || 0);
+    result.behind = Number((/\[.*?\bbehind (\d+)/.exec(header) || [])[1] || 0);
+    const remotes = (await run(["remote"], base)).split("\n").map((name) => name.trim()).filter(Boolean);
+    const tracking = /\.\.\.([^ ]+)/.exec(header)?.[1] || "";
+    result.remote = result.upstream
+      ? remotes.find(name => tracking === name + "/" + result.branch) || ""
+      : remotes.length === 1 ? remotes[0] : "";
+    result.remoteBlocked = remotes.length > 0 && !result.remote;
+    result.upstreamGone = /\[gone\]$/.test(header);
+    return result;
+  }
+  // Read-only supplementary details for UI display (remote URL + recent commits).
+  async function syncDetails(preview = null) {
+    const base = localVaultPath();
+    const info = preview || await syncPreview();
+    if (info.status !== "independent" || !base) return { remoteUrl: "", commits: [] };
+    let remoteUrl = "";
+    if (info.remote) {
+      try { remoteUrl = redactUrl((await run(["remote", "get-url", info.remote], base)).trim()); }
+      catch (_) { remoteUrl = ""; }
+    }
+    let commits = [];
+    if (!info.unborn) {
+      try {
+        const raw = await run(["log", "-n", "5", "--format=%h%x1f%cs%x1f%s"], base);
+        commits = raw.split("\n").filter(Boolean).map((line) => {
+          const [hash, date, ...rest] = line.split("\x1f");
+          return { hash: hash || "", date: date || "", message: rest.join("\x1f") || "" };
+        }).filter((entry) => entry.hash);
+      } catch (_) { commits = []; }
+    }
+    return { remoteUrl, commits };
+  }
+  async function fetchRemote() {
+    return serial(async () => {
+      const base = localVaultPath();
+      if (!base) throw new Error("无法确认当前 vault 的本地绝对路径。");
+      const before = await syncPreview();
+      if (before.status !== "independent")
+        throw new Error(before.status === "nested" ? "当前库没有自己的 git 仓库，请先初始化。" : "当前库还没有 git 仓库，请先初始化。");
+      if (!before.remote) throw new Error("还没有配置远程仓库，请先设置远程地址。");
+      try { await run(["fetch", "--prune", before.remote], base); }
+      catch (error) {
+        const detail = redactUrl(String(error.message || "").trim());
+        const hint = gitErrorHint(detail);
+        throw new Error(`检查远程失败：${detail}${hint ? "。" + hint : ""}`);
+      }
+      return syncPreview();
+    });
+  }
+  async function setRemote(rawUrl) {
+    return serial(async () => {
+      const base = localVaultPath();
+      if (!base) throw new Error("无法确认当前 vault 的本地绝对路径。");
+      const state = await gitState();
+      if (state.status !== "independent")
+        throw new Error(state.status === "nested" ? "当前库没有自己的 git 仓库，请先初始化。" : "当前库还没有 git 仓库，请先初始化。");
+      const url = String(rawUrl || "").trim();
+      if (!url) throw new Error("请输入远程仓库地址。");
+      if (/[\s\x00-\x1f\x7f]/.test(url) || url.startsWith("-"))
+        throw new Error("远程仓库地址格式不正确，请检查是否有多余空格或非法字符。");
+      const valid = /^(?:https?:\/\/|ssh:\/\/|git:\/\/|file:\/\/|[^:@/\s]+@[^:/\s]+:.+)/i.test(url) || isAbsolute(url);
+      if (!valid) throw new Error("请输入完整的 Git 远程地址（如 https://... 或 git@...）。");
+      const remotes = (await run(["remote"], base)).split("\n").map((name) => name.trim()).filter(Boolean);
+      const name = remotes.includes("origin") ? "origin" : (remotes.length === 1 ? remotes[0] : "origin");
+      try {
+        await run(remotes.includes(name) ? ["remote", "set-url", name, url] : ["remote", "add", name, url], base);
+      } catch (error) {
+        throw new Error(`保存远程仓库失败：${redactUrl(String(error.message || "").trim())}`);
+      }
+      return { remote: name, url: redactUrl(url) };
+    });
+  }
+  // Commit, pull, push. Conflicts are never merged here: the rebase is aborted so
+  // the library keeps the commits and files it had before the pull.
+  async function syncLibrary({ message = "", expected = null, uploadOnly = false } = {}) {
+    return serial(async () => {
+      const base = localVaultPath();
+      if (!base) throw new Error("无法确认当前 vault 的本地绝对路径。");
+      const state = await gitState();
+      if (state.status !== "independent")
+        throw new Error(state.status === "nested" ? "当前库没有自己的 git 仓库，请先初始化。" : "当前库还没有 git 仓库，请先初始化。");
+      const before = await syncPreview();
+      if (expected && JSON.stringify([expected.branch, expected.remote, expected.files]) !==
+          JSON.stringify([before.branch, before.remote, before.files]))
+        throw new Error("待提交清单已变化。请重新检查后再提交。");
+      if (before.detached || before.conflicted) throw new Error("请先切换到分支并解决 Git 冲突，再同步论文库。");
+      if (uploadOnly && (!before.remote || before.upstreamGone))
+        throw new Error("请先配置可用的远程分支，再上传论文库。");
+      const outcome = { changed: before.changed, committed: false, pulled: false, pushed: false, remote: before.remote };
+      if (before.changed) {
+        const paths = literalPaths(before.files);
+        await run(["add", "-A", "--", ...paths], base);
+        const commitMsg = String(message || "").trim() || `同步论文库：${before.changed} 个文件`;
+        try { await run(["commit", "--only", "-m", commitMsg, "--", ...paths], base); }
+        catch (error) {
+          const hint = /user\.name|user\.email|identity|\bident\b/i.test(error.message) ? "请先设置 git 的 user.name 和 user.email。" : "";
+          throw new Error(`提交未完成，笔记文件的内容没有被改动：${String(error.message).trim().replace(/\s*\n+\s*/g, " ")} ${hint}`);
+        }
+        outcome.committed = true;
+      }
+      if (!before.remote || before.upstreamGone || (before.unborn && !outcome.committed)) {
+        outcome.remaining = (await syncPreview()).changed;
+        return outcome;
+      }
+      const fail = (action, error) => {
+        const detail = redactUrl(String(error.message || "").trim());
+        const hint = gitErrorHint(detail);
+        throw new Error(`${outcome.committed ? "已提交本地改动，" : "未创建新提交，"}但${action}失败：${detail}。${hint ? hint : ""}本地提交已保留。`);
+      };
+      if (before.upstream && !uploadOnly) {
+        try { await run(["pull", "--rebase", before.remote, before.branch], base); outcome.pulled = true; }
+        catch (error) {
+          if (!/\bCONFLICT\b|could not apply/i.test(error.message)) fail("拉取", error);
+          let kept = "本地提交和文件保持原样";
+          try { await run(["rebase", "--abort"], base); }
+          catch (abortError) { kept = `未能自动退回同步前状态（${String(abortError.message).trim()}）`; }
+          throw new Error(`远程和本地改动了同一处，同步已停止，${kept}。可安装 obsidian-git 在它的冲突界面处理，或在此目录运行 git pull --rebase 后手动解决。`);
+        }
+      }
+      try {
+        await run(before.upstream ? ["push", before.remote, before.branch] : ["push", "-u", before.remote, before.branch], base);
+        outcome.pushed = true;
+      } catch (error) { fail("推送", error); }
+      outcome.remaining = (await syncPreview()).changed;
+      return outcome;
+    });
+  }
+  function indexNote(kind, title, body) {
+    return `---\nkind: ${kind}\ntitle: ${JSON.stringify(title)}\n---\n\n${body}`;
+  }
+  async function preflightAttachment() {
+    // Use the same scan and relation resolution as the library, without applying a graph root.
+    const state = await snapshot({ hierarchy: false });
+    const { index } = state;
+    const nodes = [...index.nodes.values()];
+    const papers = nodes.filter((n) => n.kind === "paper");
+    const root = paperRoot(state.schema);
+    const hasSchema = await vault.adapter.exists("_schema/.compiled.json");
+    const libraryPath = `${root}/${indexName(root)}.md`;
+    const library = nodes.find((n) => n.path === libraryPath && n.kind === "library") ||
+      nodes.find((n) => n.kind === "library" && dirname(n.path) === root);
+    const configured = plugin.settings.rootNote;
+    const roots = nodes.filter((n) => n.kind === "root" ||
+      (n.path === configured && n.kind !== "paper" && !dirname(n.path)));
+    const selectedRoot = roots.find((n) => n.path === configured) || (roots.length === 1 ? roots[0] : null);
+    const fmByPath = new Map(state.records.map((r) => [r.path, model.parseFrontmatter(r.content)]));
+    const pdfPaths = new Set(), missingPdf = [], groups = new Map(), unsupported = [];
+    for (const paper of papers) {
+      const parent = dirname(paper.path);
+      const target = fmByPath.get(paper.path)?.pdf;
+      const pdfPath = typeof target === "string" && /^[^/\\]+[.]pdf$/i.test(target.trim()) ? `${parent ? parent + "/" : ""}${target.trim()}` : null;
+      const pdf = pdfPath && fileAt(pdfPath);
+      if (pdf && !pdf.children && pdf.extension?.toLowerCase() === "pdf") pdfPaths.add(pdfPath);
+      else missingPdf.push({ path: paper.path, reference: target || "" });
+      const parts = paper.path.split("/");
+      if (parts.length !== 4 || parts[0] !== root || parts[2] !== paper.basename || parts[3] !== `${paper.basename}.md` || !/^【\d{4}】[^/]+$/.test(paper.basename)) {
+        unsupported.push(paper.path); continue;
+      }
+      const dir = `${root}/${parts[1]}`;
+      if (!groups.has(dir)) groups.set(dir, []);
+      groups.get(dir).push(paper.path);
+    }
+    const compatible = papers.length > 0 || !!library;
+    const blockers = [];
+    const plan = [];
+    async function propose(path, content) {
+      const base = path.split("/").pop().replace(/\.md$/, "");
+      if (index.byBasename.has(base) || fileAt(path) || await vault.adapter.exists(path)) blockers.push(path);
+      else plan.push({ path, content });
+    }
+    // Never propose a structure for an ordinary Markdown vault, an unsupported layout,
+    // or an ambiguous vault: auto-generated wiki links could point at the wrong source.
+    if (compatible && !index.basenameCollisions && root === "papers" && !unsupported.length) {
+      if (!library) {
+        const domains = nodes.filter((n) => n.kind === "domain" && dirname(n.path) === root);
+        const links = domains.map((n) => `- [[${n.basename}]]`).join("\n");
+        const unfiled = `${root}/_unfiled`;
+        const pending = groups.has(unfiled) || nodes.some((n) => n.kind === "partition" && dirname(n.path) === unfiled);
+        await propose(libraryPath, indexNote("library", indexName(root),
+          `## 大类别\n\n${links ? links + "\n\n" : ""}## 待归档\n${pending ? "\n- [[【索引】_unfiled]]\n" : ""}`));
+      }
+      for (const [dir, children] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
+        if (nodes.some((n) => dirname(n.path) === dir && model.isPaperContainer(n, state.schema))) continue;
+        const name = dir.split("/").pop();
+        const kind = name === "_unfiled" ? "partition" : "direction";
+        const title = indexName(name);
+        await propose(`${dir}/${title}.md`, indexNote(kind, title,
+          model.buildIndexSection({ children }, index.nodes, state.schema.kinds[kind]?.index_columns)));
+      }
+      if (!roots.length && !blockers.includes(libraryPath)) {
+        const base = (library?.path || libraryPath).split("/").pop().replace(/\.md$/, "");
+        await propose(overviewPath, indexNote("root", indexName("研究总览"), `## 大类别\n\n- [[${base}]]\n`));
+      }
+    }
+    return { vaultName: vault.getName?.() || "当前 vault", vaultPath: localVaultPath(),
+      compatible, agentSupported: compatible && hasSchema && root === "papers" && !unsupported.length && !index.basenameCollisions,
+      hasSchema, root, paperCount: papers.length, pdfCount: pdfPaths.size, roots, selectedRoot: selectedRoot?.path || "",
+      libraryPath: library?.path || null, missingPdf, dangling: index.dangling, basenameCollisions: index.basenameCollisions,
+      unsupported, plan, blockers, git: await gitState() };
+  }
+  async function confirmAttachment({ rootNote = "", indexes = null } = {}) {
+    return serial(async () => {
+      const latest = await preflightAttachment();
+      if (!latest.compatible) throw new Error("当前 vault 尚未识别为 Pinakes 论文库。");
+      if (indexes && (!latest.plan.length || JSON.stringify(indexes) !== JSON.stringify(latest.plan)))
+        throw new Error("接入预检结果已经变化，请重新预检。没有覆盖任何文件。");
+      const picked = rootNote || (indexes?.some((entry) => entry.path === overviewPath) ? overviewPath : "");
+      if (picked && !latest.roots.some((n) => n.path === picked) && !indexes?.some((entry) => entry.path === picked))
+        throw new Error("选中的根索引已移动或不在当前库，请重新预检。");
+      const created = [];
+      try {
+        for (const item of indexes || []) {
+          // Obsidian's create also rejects an existing file, including a concurrent creation.
+          if (fileAt(item.path) || await vault.adapter.exists(item.path)) throw new Error(`目标已存在：${item.path}`);
+          await vault.create(item.path, item.content);
+          created.push(item.path);
+        }
+        if (picked && picked !== plugin.settings.rootNote) {
+          const settings = { ...plugin.settings, rootNote: picked };
+          await plugin.saveData(settings);
+          plugin.settings.rootNote = picked;
+        }
+      } catch (error) {
+        if (created.length) throw new Error(`${error.message}。已新建：${created.join("、")}。可重新预检以补建其余索引。`);
+        throw error;
+      }
+      return { created, rootNote: picked };
+    });
+  }
+  function attachmentIngestPrompt(repoPath, preflight) {
+    const target = localVaultPath();
+    if (!target || target !== preflight.vaultPath) throw new Error("无法确认当前 vault 的本地绝对路径，请重新预检。");
+    if (!preflight.agentSupported) throw new Error("此库尚未满足 Pinakes CLI 的接入条件，请先检查预检结果。");
+    const repo = typeof repoPath === "string" ? repoPath.trim() : "";
+    if (!absolutePath(repo)) throw new Error("请输入 agent 可以访问的 Pinakes 源码仓库绝对路径。");
+    return ["请按 Pinakes 规范完整 ingest，写入并验证以下唯一目标库。", "",
+      `源码仓库（规范、CLI 和测试）：${JSON.stringify(repo)}`,
+      `目标知识库（论文、PDF、索引和日志）：${JSON.stringify(target)}`,
+      "论文：<替换为标题、链接或 PDF 路径>", "",
+      "先确认以上目录可访问，并阅读源码仓库的 AGENTS.md、docs/maintenance.md、docs/wiki-conventions.md（特别是 §6.3–§6.6 和 §7），以及目标目录适用的 agent 约定。",
+      "从源码仓库运行工具，并显式把目标知识库的绝对路径传给每个命令。查重、阅读原文、完成笔记，保留已有阅读随记、关系、评分与状态。",
+      "用 python3 tools/research_wiki.py rebuild-index <目标库> 预览后加 --apply；对同一库执行 python3 tools/lint.py --wiki-dir <目标库>、node src/test.js <目标库> --external 和 python3 tools/research_wiki.py log <目标库> <记录>。",
+      "目标库如果使用 git：开始前运行 git status 并记下当前提交；写入后把改动留在工作区，不要执行 commit、push、stash、reset、checkout 或 clean，由我用 git diff 审阅后提交。只有我明确要求时才提交。需要撤销时只还原本次写入的文件。",
+      "若目标库不可访问、路径不明确或检查失败，请说明并停止相关写入；不要回退到源码仓库的 wiki/，也不要把默认库的测试当成目标库验证。"].join("\n");
+  }
   async function ensurePaperStructure() {
     const sc = await schema();
     const root = paperRoot(sc);
@@ -523,6 +932,290 @@ function createLibraryService({ app, plugin, model }) {
       return { deleted: true, backupDir, warning: null };
     });
   }
+  async function resolveBundleSource(source) {
+    if (typeof source === "string" || source instanceof Uint8Array || Buffer.isBuffer(source) || source instanceof ArrayBuffer) {
+      return source;
+    }
+    if (source && typeof source.path === "string" && isAbsolute(source.path)) {
+      if (await fs.access(source.path).then(() => true, () => false)) return source.path;
+    }
+    if (source && typeof source.arrayBuffer === "function") {
+      return Buffer.from(await source.arrayBuffer());
+    }
+    throw new Error("请选择有效的 .pinakes.zip 或 .zip 文件。");
+  }
+  async function defaultBundlePath(mode = "notes") {
+    const safeName = (vault.getName?.() || "Pinakes").replace(/[\\/:*?"<>|\s]+/g, "-").replace(/^-+|-+$/g, "") || "Pinakes";
+    const now = new Date();
+    const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const fileName = `Pinakes-${safeName}-${stamp}-${mode === "full" ? "full" : "notes"}.pinakes.zip`;
+    const home = os.homedir?.() || "";
+    const downloads = home ? joinPath(home, "Downloads") : "";
+    if (downloads && await fs.access(downloads).then(() => true, () => false)) return joinPath(downloads, fileName);
+    if (home && await fs.access(home).then(() => true, () => false)) return joinPath(home, fileName);
+    const base = localVaultPath();
+    return base ? joinPath(parentDirectory(base), fileName) : null;
+  }
+  async function readVaultBytes(relPath) {
+    const base = localVaultPath();
+    const file = fileAt(relPath);
+    if (file && !file.children) {
+      if (relPath.endsWith(".md") || /\.(?:yml|yaml|json|txt)$/i.test(relPath)) {
+        return Buffer.from(await vault.read(file), "utf8");
+      }
+      if (base) {
+        try { return await fs.readFile(joinPath(base, relPath)); } catch (_) { /* fall through */ }
+      }
+      return Buffer.from(await vault.readBinary(file));
+    }
+    if (await vault.adapter.exists(relPath)) {
+      if (relPath.endsWith(".md") || /\.(?:yml|yaml|json|txt)$/i.test(relPath) || relPath === ".gitignore") {
+        return Buffer.from(await vault.adapter.read(relPath), "utf8");
+      }
+      if (base) {
+        try { return await fs.readFile(joinPath(base, relPath)); } catch (_) { /* fall through */ }
+      }
+      return Buffer.from(await vault.adapter.readBinary(relPath));
+    }
+    return null;
+  }
+  async function collectPortablePaths(includeBinary) {
+    const found = new Set();
+    const listed = typeof vault.getFiles === "function" ? vault.getFiles() : vault.getMarkdownFiles();
+    for (const f of listed) {
+      if (isPortableVaultPath(f.path, { includeBinary })) found.add(f.path);
+    }
+    // Also check binaries directly on disk when localVaultPath is present (covers vaults or adapters where getFiles lags).
+    const base = localVaultPath();
+    if (includeBinary && base) {
+      const walk = async (rel) => {
+        let items = [];
+        try { items = await fs.readdir(rel ? joinPath(base, rel) : base, { withFileTypes: true }); } catch (_) { return; }
+        for (const item of items) {
+          const next = rel ? `${rel}/${item.name}` : item.name;
+          if (item.isDirectory()) {
+            if ([".obsidian", ".trash", ".git", ".local", "node_modules", "raw", "backups", "__MACOSX"].includes(item.name)) continue;
+            if (item.name.startsWith(".")) continue;
+            await walk(next);
+          } else if (item.isFile() && isPortableVaultPath(next, { includeBinary: true })) {
+            found.add(next);
+          }
+        }
+      };
+      await walk("");
+    }
+    for (const extra of ["_schema/kinds.yml", "_schema/fields.yml", "_schema/.compiled.json", ".gitignore"]) {
+      if (await vault.adapter.exists(extra)) found.add(extra);
+    }
+    return [...found].sort();
+  }
+  async function exportBundle({ mode = "notes", includeAiGuide = true, outputPath = undefined, onProgress = null } = {}) {
+    return serial(async () => {
+      const includeBinary = mode === "full";
+      const targetPath = outputPath === undefined ? await defaultBundlePath(mode) : outputPath;
+      const tmpPath = targetPath ? `${targetPath}.tmp-${process.pid}-${Date.now()}` : null;
+      const paths = await collectPortablePaths(includeBinary);
+      const writer = await createZipWriter(tmpPath);
+      const manifestFiles = [];
+      let paperCount = 0;
+      let pdfCount = 0;
+      try {
+        const total = paths.length + (includeAiGuide ? 1 : 0);
+        let done = 0;
+        for (const relPath of paths) {
+          const buf = await readVaultBytes(relPath);
+          if (!buf) continue;
+          await writer.addFile(relPath, buf);
+          manifestFiles.push({ path: relPath, size: buf.length, sha256: sha256(buf) });
+          if (/^papers\/[^/]+\/【\d{4}】[^/]+\/【\d{4}】[^/]+\.md$/.test(relPath)) paperCount++;
+          if (/\.pdf$/i.test(relPath)) pdfCount++;
+          done++;
+          if (onProgress && (done === total || done % 8 === 0)) onProgress({ done, total, current: relPath });
+        }
+        if (includeAiGuide) {
+          const guideBuf = Buffer.from(SELF_CONTAINED_AI_GUIDE, "utf8");
+          if (!paths.includes("_pinakes/AI-GUIDE.md")) {
+            await writer.addFile("_pinakes/AI-GUIDE.md", guideBuf);
+            manifestFiles.push({ path: "_pinakes/AI-GUIDE.md", size: guideBuf.length, sha256: sha256(guideBuf) });
+          }
+          if (!paths.includes("AGENTS.md")) {
+            await writer.addFile("AGENTS.md", guideBuf);
+            manifestFiles.push({ path: "AGENTS.md", size: guideBuf.length, sha256: sha256(guideBuf) });
+          }
+          done++;
+          if (onProgress) onProgress({ done, total, current: "_pinakes/AI-GUIDE.md" });
+        }
+        const manifest = {
+          format: "pinakes-bundle",
+          version: 1,
+          mode: includeBinary ? "full" : "notes",
+          includeAiGuide: !!includeAiGuide,
+          createdAt: new Date().toISOString(),
+          sourceVault: vault.getName?.() || "Pinakes",
+          stats: { papers: paperCount, pdfs: pdfCount, files: manifestFiles.length },
+          files: manifestFiles,
+        };
+        await writer.addFile("pinakes-manifest.json", Buffer.from(JSON.stringify(manifest, null, 2) + "\n", "utf8"));
+        const result = await writer.finish();
+        if (tmpPath && targetPath) await fs.rename(tmpPath, targetPath);
+        return {
+          outputPath: targetPath,
+          buffer: result.buffer || null,
+          size: result.size,
+          fileCount: manifestFiles.length,
+          paperCount,
+          pdfCount,
+          mode: manifest.mode,
+          includeAiGuide: manifest.includeAiGuide,
+        };
+      } catch (error) {
+        await writer.abort();
+        throw new Error(`打包导出失败：${error.message}`);
+      }
+    });
+  }
+  async function previewBundleImport(source) {
+    const resolved = await resolveBundleSource(source);
+    const reader = await openZipReader(resolved);
+    try {
+      let manifest = null;
+      const manifestEntry = reader.get("pinakes-manifest.json");
+      if (manifestEntry) {
+        try { manifest = JSON.parse(await reader.readText(manifestEntry)); }
+        catch (_) { throw new Error("导入包的清单文件（pinakes-manifest.json）损坏，无法解析。"); }
+        if (manifest.format !== "pinakes-bundle") throw new Error("这不是有效的 Pinakes 知识库包。");
+      }
+      const portable = reader.entries.filter((e) => e.path !== "pinakes-manifest.json" && isPortableVaultPath(e.path, { includeBinary: true }));
+      const looksLikePinakes = !!manifest || portable.some((e) => e.path.startsWith("papers/") || e.path.startsWith("_schema/") || /^【索引】/.test(e.path));
+      if (!portable.length || !looksLikePinakes) {
+        throw new Error("压缩包里没有识别到 Pinakes 论文库内容（缺少清单、papers/ 或索引文件）。");
+      }
+      const manifestHash = new Map((manifest?.files || []).map((f) => [f.path, f.sha256]));
+      const added = [];
+      const conflicts = [];
+      const identical = [];
+      let totalBytes = 0;
+      let paperCount = 0;
+      let pdfCount = 0;
+      for (const entry of portable) {
+        totalBytes += entry.uncompressedSize;
+        const isPdf = /\.pdf$/i.test(entry.path);
+        if (/^papers\/[^/]+\/【\d{4}】[^/]+\/【\d{4}】[^/]+\.md$/.test(entry.path)) paperCount++;
+        if (isPdf) pdfCount++;
+        const localBytes = await readVaultBytes(entry.path);
+        if (!localBytes) {
+          added.push({ path: entry.path, size: entry.uncompressedSize, isPdf });
+        } else {
+          const remoteSha = manifestHash.get(entry.path) || sha256(await reader.readBuffer(entry));
+          if (sha256(localBytes) === remoteSha) identical.push({ path: entry.path, size: entry.uncompressedSize, isPdf });
+          else conflicts.push({ path: entry.path, size: entry.uncompressedSize, isPdf });
+        }
+      }
+      return {
+        format: manifest?.format || "zip",
+        mode: manifest?.mode || (pdfCount > 0 ? "full" : "notes"),
+        createdAt: manifest?.createdAt || "",
+        sourceVault: manifest?.sourceVault || "",
+        includeAiGuide: !!manifest?.includeAiGuide,
+        added,
+        conflicts,
+        identical,
+        totalFiles: portable.length,
+        totalBytes,
+        paperCount,
+        pdfCount,
+      };
+    } finally {
+      await reader.close();
+    }
+  }
+  async function writeImportedFile(relPath, bytes, exists) {
+    const isText = relPath.endsWith(".md") || /\.(?:yml|yaml|json|txt)$/i.test(relPath) || relPath === ".gitignore";
+    const useAdapter = relPath.startsWith("_schema/") || relPath.startsWith(".") || relPath.startsWith("_pinakes/");
+    if (useAdapter) {
+      await mkdir(dirname(relPath), true);
+      if (isText) await vault.adapter.write(relPath, bytes.toString("utf8"));
+      else await vault.adapter.writeBinary(relPath, bytes);
+      return;
+    }
+    await mkdir(dirname(relPath), false);
+    const existing = fileAt(relPath);
+    if (existing && !existing.children) {
+      if (isText) {
+        const text = bytes.toString("utf8");
+        if (typeof vault.modify === "function") await vault.modify(existing, text);
+        else await vault.process(existing, () => text);
+      } else await vault.modifyBinary(existing, bytes);
+    } else if (!exists) {
+      if (isText) await vault.create(relPath, bytes.toString("utf8"));
+      else await vault.createBinary(relPath, bytes);
+    } else {
+      await mkdir(dirname(relPath), true);
+      if (isText) await vault.adapter.write(relPath, bytes.toString("utf8"));
+      else await vault.adapter.writeBinary(relPath, bytes);
+    }
+  }
+  async function importBundle(source, { conflictPolicy = "keep-local", onProgress = null } = {}) {
+    return serial(async () => {
+      if (!["keep-local", "backup-and-replace"].includes(conflictPolicy)) {
+        throw new Error("不支持的冲突处理策略。");
+      }
+      const resolved = await resolveBundleSource(source);
+      const preview = await previewBundleImport(resolved);
+      const reader = await openZipReader(resolved);
+      const addedSet = new Set(preview.added.map((e) => e.path));
+      const conflictSet = new Set(preview.conflicts.map((e) => e.path));
+      const toWrite = [...preview.added, ...(conflictPolicy === "backup-and-replace" ? preview.conflicts : [])];
+      let backupDir = "";
+      let addedCount = 0;
+      let updatedCount = 0;
+      let skippedCount = conflictPolicy === "keep-local" ? preview.conflicts.length : 0;
+      const touchedDirections = new Set();
+      try {
+        if (conflictPolicy === "backup-and-replace" && preview.conflicts.length) {
+          backupDir = `${dirname(journalPath)}/backups/bundle-${randomUUID()}`;
+          await mkdir(backupDir, true);
+        }
+        const total = toWrite.length;
+        let done = 0;
+        for (const item of toWrite) {
+          const entry = reader.get(item.path);
+          if (!entry) continue;
+          const isUpdate = conflictSet.has(item.path);
+          if (isUpdate && backupDir) {
+            const oldBytes = await readVaultBytes(item.path);
+            if (oldBytes) {
+              const targetBak = `${backupDir}/${item.path}`;
+              await mkdir(dirname(targetBak), true);
+              await vault.adapter.writeBinary(targetBak, oldBytes);
+            }
+          }
+          const data = await reader.readBuffer(entry);
+          await writeImportedFile(item.path, data, isUpdate);
+          if (addedSet.has(item.path)) addedCount++;
+          else updatedCount++;
+          const m = /^papers\/([^/]+)\/【\d{4}】[^/]+\/【\d{4}】[^/]+\.md$/.exec(item.path);
+          if (m) touchedDirections.add(`papers/${m[1]}`);
+          done++;
+          if (onProgress && (done === total || done % 8 === 0)) onProgress({ done, total, current: item.path });
+        }
+      } finally {
+        await reader.close();
+      }
+      let directionsRebuilt = 0;
+      for (const dir of touchedDirections) {
+        try { await rebuildDirection(dir); directionsRebuilt++; } catch (_) { /* direction index may not exist yet */ }
+      }
+      return {
+        added: addedCount,
+        updated: updatedCount,
+        skipped: skippedCount,
+        identical: preview.identical.length,
+        backupDir,
+        directionsRebuilt,
+      };
+    });
+  }
   async function recoverOperation(id) {
     return serial(async () => {
       const operation = (await readJournal()).find((o) => o.id === id);
@@ -534,7 +1227,7 @@ function createLibraryService({ app, plugin, model }) {
       } else throw new Error("请使用对应类型的恢复操作。");
     });
   }
-  return { schema, snapshot, directions, ensurePaperStructure, rebuildDirection, reverseRelation, importPaper,
+  return { schema, snapshot, directions, preflightAttachment, confirmAttachment, attachmentIngestPrompt, initGit, syncPreview, syncDetails, fetchRemote, setRemote, syncLibrary, defaultBundlePath, exportBundle, previewBundleImport, importBundle, ensurePaperStructure, rebuildDirection, reverseRelation, importPaper,
     pendingOperations: readJournal, recoverRelations, cancelImport, finishImport, createResearchNote,
     replacePdf, movePaper, movePapers, deletePaper, recoverOperation };
 }

@@ -1,6 +1,6 @@
 "use strict";
 /* Pinakes 数据层测试(node 跑,vault 只读)。
- * 用法: node test.js <vault绝对路径>
+ * 用法: node src/test.js <vault绝对路径> [--external]
  */
 const fs = require("fs");
 const path = require("path");
@@ -33,6 +33,34 @@ let realSchema = null;
 try {
   realSchema = JSON.parse(fs.readFileSync(path.join(VAULT, "_schema", ".compiled.json"), "utf8"));
 } catch (e) { realSchema = null; }
+
+if (process.argv[3] === "--external") {
+  const schema = realSchema;
+  if (!schema?.kinds?.paper || !Array.isArray(schema.detect)) {
+    console.error("目标库缺少可用的 _schema/.compiled.json。");
+    process.exit(1);
+  }
+  const scanned = records.filter((r) => !r.path.split("/").some(part => schema.scan?.skip_dirs?.includes(part)) &&
+    !schema.scan?.skip_files?.includes(r.basename));
+  // Validate the paper list without assuming the repository vault's root name,
+  // research domains, dashboard pages, unfiled partition, or unrelated notes.
+  const index = data.buildWikiIndex(scanned, { schema, rootNote: "\0" });
+  const papers = [...index.nodes.values()].filter(node => node.kind === "paper");
+  check("目标库无笔记短名冲突", index.basenameCollisions === 0, String(index.basenameCollisions));
+  check("目标库无失效关系", index.dangling.length === 0, index.dangling.slice(0, 5).join("；"));
+  const byPath = new Map(scanned.map(r => [r.path, r.content]));
+  const invalid = papers.filter(paper => {
+    const pdf = data.parseFrontmatter(byPath.get(paper.path)).pdf;
+    if (!pdf) return false; // Papers awaiting a PDF are valid in the plugin; lint reports metadata requirements.
+    if (typeof pdf !== "string" || !/^[^/\\]+[.]pdf$/i.test(pdf.trim())) return true;
+    const attachment = path.join(VAULT, path.dirname(paper.path), pdf.trim());
+    return !fs.existsSync(attachment) || !fs.statSync(attachment).isFile();
+  });
+  check(`目标库读取 ${papers.length} 篇论文，已声明的关联 PDF 均存在`, !invalid.length,
+    invalid.slice(0, 5).map(paper => paper.path).join("；"));
+  console.log(failed ? `${failed} 项失败` : "全部通过");
+  process.exit(failed ? 1 : 0);
+}
 
 const index = data.buildWikiIndex(records, { schema: realSchema || undefined });
 console.log("\n== Schema：kind 推断与容器小节（单一真源）==");

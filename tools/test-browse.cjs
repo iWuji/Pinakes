@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const data = require('../src/main.js');
 const host = require('./test-host.cjs');
-const { fixture, open, click, openedModals } = host;
+const { fixture, open, click, openedModals, registeredIcons } = host;
 const dir = 'papers/test';
 const indexPath = `${dir}/【索引】test.md`;
 const paperPath = (slug) => `${dir}/【2026】${slug}/【2026】${slug}.md`;
@@ -112,7 +112,16 @@ const note = (slug) => `---\ntitle: '${slug}'\nyear: 2026\nreading: 未读\nimpo
   await homeFixture.app.vault.create('【索引】研究总览.md', '---\ntitle: 研究总览\n---\n');
   await homeFixture.plugin.onload();
   assert.equal(homeFixture.plugin.ribbons.length, 1, 'A single sidebar entry should lead to Home');
-  assert.equal(homeFixture.plugin.ribbons[0].icon, 'house');
+  assert.equal(homeFixture.plugin.ribbons[0].icon, 'pinakes-logo');
+  assert.ok(registeredIcons.has('pinakes-logo'), 'Custom Pinakes sidebar logo must be registered via addIcon');
+  const firstHome = await homeFixture.plugin.activateHome();
+  const initialTools = firstHome.toolGrid.querySelectorAll('button');
+  assert.equal(initialTools.length, 6);
+  assert.equal(initialTools[0].getAttribute('data-tool-id'), 'graph');
+  initialTools[5].events.dragstart({ dataTransfer: { setData() {} } });
+  await initialTools[0].events.drop({ preventDefault() {} });
+  assert.equal(firstHome.toolGrid.querySelectorAll('button')[0].getAttribute('data-tool-id'), 'papers');
+  assert.equal(homeFixture.plugin.settings.homeToolOrder[0], 'papers');
   const home = await homeFixture.plugin.activateHome();
   assert.equal(home.getViewType(), 'pinakes-home-view');
   assert.equal(homeFixture.leaves.length, 1, 'Opening Home must not create a graph leaf');

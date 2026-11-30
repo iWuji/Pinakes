@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """从 wiki/ 生成空库模板 installer/template/ —— 新用户一键复刻的起点。
 
-模板 = wiki/ 的**结构与配置**,不带内容(439 篇论文 + PDF 不进去):
+模板来自仓库中的库结构、插件构建产物与 installer/defaults/，不带个人内容:
   * 骨架笔记:模板专用空库版(根笔记 / papers 入口 / _unfiled / deep-research / ideas),
     不复制 wiki/ 里的真笔记 —— 那里面全是真实域的链接,新库里全是断链
   * .obsidian/:app 配置 + 已启用的全部插件(含 Pinakes)+ snippets + graph.json
@@ -119,96 +119,39 @@ SKELETON_NOTES = {
     "ideas/【索引】Ideas.md": IDEAS_NOTE,
 }
 
-# .obsidian/ 里整体照搬的配置文件(个人易变状态除外)
-OBSIDIAN_FILES = [
-    "app.json",
-    "appearance.json",
-    "types.json",
-    "core-plugins.json",
-    "community-plugins.json",
-    "graph.json",
-]
-
-COPY_DIRS = ["_templates", "_dashboards"]
-
-PLUGIN_NAMES = [
-    "pinakes-explorer",
-    "dataview",
-    "templater-obsidian",
-    "obsidian-front-matter-title-plugin",
-    "pdf-plus",
-    "quickadd",
-    "omnisearch",
-    "table-editor-obsidian",
-    "obsidian-latex-suite",   # 公式输入加速(渲染是 Obsidian 内置 MathJax,不依赖它)
-]
-
-# 可选插件:wiki/ 里还没有时,从 GitHub Release 拉一份(有网才拉,失败不阻塞 —— 插件是可选的)
-OPTIONAL_FETCH = [
-    {
-        "plugin": "obsidian-latex-suite",
-        "repo": "artisticat1/obsidian-latex-suite",
-        "files": ["main.js", "manifest.json", "styles.css"],
-    },
-]
-
-PROXY = "http://127.0.0.1:17891"   # 本机沙盒出网走本地代理;无代理环境留空则直连
-
-
-def fetch_optional_plugins(wiki: Path) -> None:
-    """把 OPTIONAL_FETCH 里 wiki/ 还没有的插件拉到 wiki 的插件目录(给 make_template 复制用)。"""
-    import urllib.request
-    if PROXY:
-        urllib.request.install_opener(urllib.request.build_opener(
-            urllib.request.ProxyHandler({"http": PROXY, "https": PROXY})))
-    for spec in OPTIONAL_FETCH:
-        dest = wiki / ".obsidian" / "plugins" / spec["plugin"]
-        if (dest / "main.js").exists():
-            continue
-        try:
-            api = f"https://api.github.com/repos/{spec['repo']}/releases/latest"
-            req = urllib.request.Request(api, headers={"User-Agent": "pinakes-make-template"})
-            with urllib.request.urlopen(req, timeout=15) as r:
-                release = json.loads(r.read())
-            tag = release["tag_name"]
-            base = f"https://github.com/{spec['repo']}/releases/download/{tag}"
-            dest.mkdir(parents=True, exist_ok=True)
-            for f in spec["files"]:
-                urllib.request.urlretrieve(f"{base}/{f}", dest / f)
-            print(f"[make_template] 已下载可选插件 {spec['plugin']} {tag}")
-        except Exception as e:   # 没网/代理不通:跳过,模板少一个可选插件也能用
-            print(f"[make_template] 跳过可选插件 {spec['plugin']}({e})")
-
-
-def pinakes_data_defaults(plugin_dir: Path) -> dict | None:
-    """pinakes-explorer 的 data.json:保留 rootNote/轴词表,清掉个人状态。"""
-    src = plugin_dir / "pinakes-explorer" / "data.json"
-    try:
-        data = json.loads(src.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    return {
-        "rootNote": data.get("rootNote", "【索引】研究总览.md"),
-        "readingStates": data.get("readingStates", []),
-        "tagColors": data.get("tagColors", {}),
-        "nodeColors": {},       # 个人配色不进模板
-        "welcomed": False,      # 新用户第一次打开要看到欢迎页
-    }
+OBSIDIAN_FILES = ("app.json", "appearance.json", "types.json", "core-plugins.json", "graph.json")
+COPY_DIRS = ("_schema", "_templates", "_dashboards")
+PLUGIN_ASSETS = ("main.js", "manifest.json", "styles.css")
+# True means the plugin has a repository-owned release configuration.
+PLUGINS = {
+    "pinakes-explorer": True,
+    "dataview": False,
+    "templater-obsidian": True,
+    "obsidian-front-matter-title-plugin": False,
+    "pdf-plus": True,
+    "quickadd": True,
+    "omnisearch": True,
+    "table-editor-obsidian": True,
+    "obsidian-latex-suite": False,
+}
 
 
 def make_template(wiki: Path, out: Path) -> None:
-    # Pinakes is built from repository source, never from a personal vault copy.
     repo = Path(__file__).resolve().parent.parent
-    plugin_files = ("main.js", "manifest.json", "styles.css")
-    for name in plugin_files:
-        if not (repo / name).is_file():
-            raise FileNotFoundError(f"Missing {name}: run npm ci && npm run build first")
+    defaults = repo / "installer" / "defaults"
+    if any(out == source or out in source.parents or source in out.parents for source in (wiki, defaults)):
+        raise ValueError("模板输出不能与来源目录重叠")
+    obs = wiki / ".obsidian"
+    plugin_sources = {plugin: repo if plugin == "pinakes-explorer" else obs / "plugins" / plugin for plugin in PLUGINS}
+    required = [defaults / name for name in OBSIDIAN_FILES]
+    required += [defaults / "plugins" / f"{plugin}.json" for plugin, configured in PLUGINS.items() if configured]
+    required += [source / name for source in plugin_sources.values() for name in PLUGIN_ASSETS]
+    missing = [str(file) for file in required if not file.is_file()]
+    if missing:
+        raise FileNotFoundError("模板输入缺失（请先构建插件并检查仓库文件）：" + ", ".join(missing))
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
-
-    # 0) 可选插件(Latex Suite 等):wiki 里没有且有网就先拉,保证模板一键齐全
-    fetch_optional_plugins(wiki)
 
     # 1) 骨架笔记(模板专用内容,不是 wiki/ 的真笔记)
     for rel, text in SKELETON_NOTES.items():
@@ -216,58 +159,33 @@ def make_template(wiki: Path, out: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
 
-    # 2) _schema(实体模型真源,连编译产物一起)
-    shutil.copytree(wiki / "_schema", out / "_schema")
+    for directory in COPY_DIRS:
+        shutil.copytree(wiki / directory, out / directory, ignore=shutil.ignore_patterns(".DS_Store"))
 
-    # 3) _templates / _dashboards
-    for d in COPY_DIRS:
-        if (wiki / d).exists():
-            shutil.copytree(wiki / d, out / d)
-
-    # 4) .obsidian:配置文件 + snippets + 插件
-    obs = wiki / ".obsidian"
     t_obs = out / ".obsidian"
     t_obs.mkdir()
-    for f in OBSIDIAN_FILES:
-        if (obs / f).exists():
-            shutil.copy2(obs / f, t_obs / f)
-    if (obs / "snippets").exists():
-        shutil.copytree(obs / "snippets", t_obs / "snippets")
+    for name in OBSIDIAN_FILES:
+        shutil.copy2(defaults / name, t_obs / name)
+    shutil.copytree(obs / "snippets", t_obs / "snippets", ignore=shutil.ignore_patterns(".DS_Store"))
     t_plugins = t_obs / "plugins"
     t_plugins.mkdir()
-    for p in PLUGIN_NAMES:
-        if p == "pinakes-explorer":
-            target = t_plugins / p
-            target.mkdir()
-            for name in plugin_files:
-                shutil.copy2(repo / name, target / name)
-            continue
-        src = obs / "plugins" / p
-        if not src.exists():
-            print(f"[make_template] 跳过缺失插件 {p}")
-            continue
-        shutil.copytree(src, t_plugins / p)
-
-    # 发行版只启用明确列入打包清单的插件，不继承个人 vault 的额外启用项。
+    for plugin, source in plugin_sources.items():
+        target = t_plugins / plugin
+        target.mkdir()
+        for name in PLUGIN_ASSETS:
+            shutil.copy2(source / name, target / name)
+        if PLUGINS[plugin]:
+            shutil.copy2(defaults / "plugins" / f"{plugin}.json", target / "data.json")
     (t_obs / "community-plugins.json").write_text(
-        json.dumps(PLUGIN_NAMES, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
+        json.dumps(list(PLUGINS), ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
     )
-
-    # pinakes-explorer 的 data.json 重置成新用户态
-    defaults = pinakes_data_defaults(obs / "plugins")
-    if defaults is not None:
-        (t_plugins / "pinakes-explorer" / "data.json").write_text(
-            json.dumps(defaults, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
 
     # 6) 重建 _unfiled 的索引段落(lint 的 index-stale 要 0 error)
     import subprocess
     import sys
     script = Path(__file__).resolve().parent / "research_wiki.py"
     subprocess.run([sys.executable, str(script), "rebuild-index", str(out), "--apply"],
-                   check=False, capture_output=True)
+                   check=True, capture_output=True)
 
     n_notes = sum(1 for _ in out.rglob("*.md"))
     n_plugins = len([p for p in t_plugins.iterdir() if p.is_dir()])

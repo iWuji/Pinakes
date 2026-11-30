@@ -1,0 +1,45 @@
+{
+  "choices": [
+    {
+      "id": "paper-note-quickadd",
+      "name": "新建论文笔记",
+      "type": "Template",
+      "command": true,
+      "templatePath": "_templates/论文笔记.md",
+      "fileNameFormat": {
+        "enabled": false,
+        "format": ""
+      },
+      "folder": {
+        "enabled": false,
+        "folders": [],
+        "chooseWhenCreatingNote": false,
+        "createInSameFolderAsActiveFile": false,
+        "chooseFromSubfolders": false
+      },
+      "appendLink": false,
+      "openFile": true,
+      "openFileInNewTab": {
+        "enabled": false,
+        "direction": "vertical",
+        "focus": true
+      },
+      "fileExistsBehavior": {
+        "kind": "prompt"
+      },
+      "fileOpening": {
+        "location": "tab",
+        "direction": "vertical",
+        "focus": true,
+        "mode": "default"
+      }
+    }
+  ],
+  "templateFolderPaths": [
+    "_templates"
+  ],
+  "disableOnlineFeatures": true,
+  "enableUriCallbacks": false,
+  "announceUpdates": "none",
+  "version": "2.32.0"
+}

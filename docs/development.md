@@ -40,7 +40,7 @@ npm test
 
 原生论文库、阅读队列、专题与想法页面不依赖 Dataview 或模板。首页与图谱通过共享服务完成导入，不能借用另一种视图的原型构建业务对象。
 
-固定数据流程测试可单独运行 `node tools/test-workflows.cjs`。使用 `tools/test-host.cjs` 的隔离虚拟库注入磁盘失败和延迟返回，不访问个人研究库；它不替代 Obsidian 真机验证。
+固定数据流程测试可单独运行 `node tools/test-workflows.cjs`。使用 `tools/test-host.cjs` 的隔离虚拟库注入磁盘失败和延迟返回，不访问个人研究库；它不替代 Obsidian 真机验证。 接入已有库的回归覆盖只读预检、确认补建、选择根索引和打开既有 PDF；git 状态检测用临时目录，初始化通过可替换的执行函数验证步骤顺序和失败提示，不调用真实 git。`node tools/test-library-git.cjs` 在临时目录里使用真实 git，验证首次提交的实际内容、推送、拉取和冲突中止。
 
 `node tools/test-stage2.cjs` 覆盖阅读位置、首页搜索、PDF 更新及备份、批量归档与恢复；完整 `npm test` 包含这组测试。位置恢复的真实效果需在 Obsidian 的 Markdown 与插件阅读弹窗中分别验证，模拟宿主不证明 PDF 页码恢复。
 
@@ -63,7 +63,7 @@ python3 -m pip install -r requirements.txt
 python3 tools/lint.py --wiki-dir wiki/
 ```
 
-schema、frontmatter、标签和关系变更遵循 [维护约定](maintenance.md) 与 [知识库约定](wiki-conventions.md)。修改插件后生成完整库模板时，先运行 `npm run build`，再运行 `python3 tools/make_template.py`；该命令从根目录发行文件复制 Pinakes，不从个人 vault 取源码。模板生成会重建 `installer/template/`，提交前检查 diff。
+schema、frontmatter、标签和关系变更遵循 [维护约定](maintenance.md) 与 [知识库约定](wiki-conventions.md)。修改插件后生成完整库模板时，先运行 `npm run build`，再运行 `python3 tools/make_template.py`；该命令从根目录发行文件复制 Pinakes，不从个人 vault 取源码。模板生成会重建 `installer/template/`，提交前检查 diff。发行配置只维护在 `installer/defaults/`。安装 Python 依赖后运行 `npm run test:template`，可在没有个人设置的临时库重建并验证 QuickAdd、Templater 的预设和笔记生成；真实 Obsidian 的命令注册与界面仍需手动验收。
 
 ## 贡献
 

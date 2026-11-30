@@ -1,13 +1,14 @@
 "use strict";
 
-const { randomUUID } = require("crypto");
+const { randomUUID, createHash } = require("crypto");
+const sha256 = text => createHash("sha256").update(String(text || "")).digest("hex");
 const TYPES = ["added", "status", "edited"];
 const pad = number => String(number).padStart(2, "0");
 function localDay(date = new Date()) { return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`; }
 function dayDate(day) { const [year, month, date] = day.split("-").map(Number); return new Date(year, month - 1, date, 12); }
 function shiftDay(day, offset) { const date = dayDate(day); date.setDate(date.getDate() + offset); return localDay(date); }
 const total = day => TYPES.reduce((sum, type) => sum + (day?.[type] || 0), 0);
-function activityLevel(count) { return !count ? 0 : count === 1 ? 1 : count <= 3 ? 2 : count <= 6 ? 3 : 4; }
+function activityLevel(count) { return !count ? 0 : count <= 4 ? 1 : count <= 9 ? 2 : count <= 19 ? 3 : 4; }
 
 function mergeActivityHistory(ledger, plan) {
   const validDay = day => typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day) && localDay(dayDate(day)) === day;
@@ -40,29 +41,28 @@ function mergeActivityHistory(ledger, plan) {
 function activityCalendar(data, now = new Date()) {
   const today = localDay(now), first = shiftDay(today, -364);
   const start = dayDate(first);
-  start.setDate(start.getDate() - (start.getDay() + 6) % 7); // Monday first; use calendar math, not milliseconds.
+  let day = shiftDay(first, -((start.getDay() + 6) % 7)); // Monday first.
   const weeks = [], months = [];
   let activeDays = 0, count = 0;
   const todayData = data.days[today] || {};
-  for (let day = localDay(start), week = 0; day <= today; week++) {
-    const cells = [];
+  while (day <= today) {
+    const week = [];
     for (let row = 0; row < 7; row++, day = shiftDay(day, 1)) {
       const inRange = day >= first && day <= today;
-      const values = data.days[day] || {};
-      const contributions = inRange ? total(values) : 0;
-      if (inRange && contributions) { activeDays++; count += contributions; }
-      const date = dayDate(day);
-      if (inRange && (date.getDate() === 1 || !months.length)) {
-        const month = date.getMonth() + 1;
-        if (!months.length || months[months.length - 1].month !== month) months.push({ week, month });
+      const values = inRange ? data.days[day] : null;
+      const contributions = total(values);
+      if (contributions) { activeDays++; count += contributions; }
+      if (inRange && (day === first || day.endsWith("-01"))) {
+        const [year, month] = day.split("-").map(Number);
+        months.push({ year, month, column: weeks.length });
       }
-      cells.push({ day, inRange, tracked: day >= data.startedOn || !!data.days[day], count: contributions, level: activityLevel(contributions),
-        added: values.added || 0, status: values.status || 0, edited: values.edited || 0 });
+      week.push({ day, inRange, tracked: day >= data.startedOn || !!values, count: contributions,
+        level: activityLevel(contributions), added: values?.added || 0, status: values?.status || 0, edited: values?.edited || 0 });
     }
-    weeks.push(cells);
+    weeks.push(week);
   }
   let streak = 0, cursor = total(todayData) ? today : shiftDay(today, -1);
-  while (cursor >= first && total(data.days[cursor])) { streak++; cursor = shiftDay(cursor, -1); }
+  while (total(data.days[cursor])) { streak++; cursor = shiftDay(cursor, -1); }
   return { today, first, weeks, months, activeDays, total: count, todayCount: total(todayData), streak,
     startedOn: data.startedOn };
 }
@@ -91,7 +91,8 @@ function createActivityLog({ vault, schema, model, now = () => new Date(), onCha
     const metadata = JSON.stringify({ title: fm.title || "", summary: fm.summary || "", year: fm.year || "",
       tags: [...fm.tags || []].sort(), authors: fm.authors || [],
       relations: ["extends", "uses", "competes", "contradicts"].map(key => fm[key] || "") });
-    return { reading: fm.reading || "未读", importance: fm.importance ?? null, body: comparableBody(text), metadata };
+    return { reading: fm.reading || "未读", importance: fm.importance ?? null,
+      body: sha256(comparableBody(text)), metadata: sha256(metadata) };
   };
   const paper = (file, text) => file?.extension === "md" &&
     !(schemaCache.scan?.skip_dirs || []).some(dir => file.path.split("/").includes(dir)) &&
@@ -141,12 +142,16 @@ function createActivityLog({ vault, schema, model, now = () => new Date(), onCha
         if (JSON.stringify(next) !== JSON.stringify(data)) { data = next; await persist(); }
       }
       // First scan seeds state only: never invent activity from existing notes or file timestamps.
-      await Promise.all(vault.getMarkdownFiles().map(async file => {
-        let text;
-        try { text = await vault.cachedRead(file); }
-        catch (error) { if (!vault.getAbstractFileByPath(file.path)) return; throw error; }
-        if (paper(file, text)) known.set(file.path, stateOf(text));
-      }));
+      const files = vault.getMarkdownFiles();
+      const BATCH = 32;
+      for (let i = 0; i < files.length; i += BATCH) {
+        await Promise.all(files.slice(i, i + BATCH).map(async file => {
+          let text;
+          try { text = await vault.cachedRead(file); }
+          catch (error) { if (!vault.getAbstractFileByPath(file.path)) return; throw error; }
+          if (paper(file, text)) known.set(file.path, stateOf(text));
+        }));
+      }
       if (!(await vault.adapter.exists(path))) await persist();
     })();
     return initialized;
@@ -244,6 +249,7 @@ function createActivityLog({ vault, schema, model, now = () => new Date(), onCha
     return (async () => {
       for (const entry of pending) await observe(entry.file, entry.created, entry.date);
       stopped = true; await queue;
+      known.clear();
     })();
   }
   return { init, record, observe, schedule, guard, sync, rename, remove, snapshot, flush, dispose };

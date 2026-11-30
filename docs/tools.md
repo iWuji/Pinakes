@@ -166,7 +166,7 @@ python3 tools/make_template.py --wiki-dir wiki/ --out installer/template/
 python3 tools/make_installer.py --repo . --out dist/
 ```
 
-`make_template.py` 重建输出目录，写入预设的空库骨架，复制 schema、看板、Templater 模板和配套插件。Pinakes 从根目录的三个标准构建文件复制，源码位于 `src/`；必须先构建。论文笔记与专题正文不复制到模板中；骨架正文定义在脚本中，修改 `wiki/` 的首页不会改动这份正文。
+`make_template.py` 重建输出目录，写入预设的空库骨架，复制 schema、看板、Templater 模板和配套插件。Pinakes 从根目录的三个标准构建文件复制，源码位于 `src/`；必须先构建。Obsidian 和配套插件的发行配置来自 `installer/defaults/`；配套插件只复制仓库中的 `main.js`、`manifest.json` 和 `styles.css`，不读取个人设置、日志或备份。论文笔记与专题正文不复制到模板中；骨架正文定义在脚本中，修改 `wiki/` 的首页不会改动这份正文。
 
 `make_installer.py` 将安装脚本和 `installer/template/` 打包为 `dist/Pinakes-Installer.zip`，并在包内保留安装脚本的执行权限。它不重新生成模板，也不包含 Python 工具或项目说明。修改插件或模板后，按上面的顺序运行两条命令。
 

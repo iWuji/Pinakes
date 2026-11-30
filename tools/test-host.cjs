@@ -20,7 +20,7 @@ class Element {
     this.attributes = opts.attr || {};
     this.ownerDocument = { defaultView: { matchMedia: () => ({ matches: reducedMotion }) } };
     this.animations = [];
-    this.style = {};
+    this.style = { setProperty(name, value) { this[name] = value; } };
     this.scrollHeight = 180;
   }
   createEl(tag, opts) { const child = new Element(tag, opts); this.children.push(child); return child; }
@@ -30,6 +30,7 @@ class Element {
   set value(text) { this._value = this.tag === 'textarea' ? text.replace(/\r\n|\r/g, '\n') : text; }
   setText(text) { this.textContent = text; }
   addClass(name) { this.classes.add(name); }
+  removeClass(name) { this.classes.delete(name); }
   toggleClass(name, on) { if (on) this.classes.add(name); else this.classes.delete(name); }
   setAttribute(name, value) { this.attributes[name] = value; }
   getAttribute(name) { return this.attributes[name]; }
@@ -77,6 +78,8 @@ class TFile {
   constructor(filePath) { this.path = filePath; this.basename = path.posix.basename(filePath, '.md'); this.extension = path.posix.extname(filePath).slice(1); }
 }
 const notices = [];
+const registeredIcons = new Map();
+let clipboardText = "";
 const source = fs.readFileSync(path.join(__dirname, '../src/main.js'), 'utf8');
 const moduleStub = { exports: {} };
 const randomMath = Object.create(Math);
@@ -85,16 +88,17 @@ const runtimeWindow = { setTimeout: (callback) => setTimeout(callback, 0), clear
 vm.runInNewContext(source, {
   module: moduleStub, exports: moduleStub.exports, Math: randomMath,
   setInterval, clearInterval, setTimeout, clearTimeout, window: runtimeWindow,
+  navigator: { clipboard: { writeText: async (text) => { clipboardText = text; } } },
   require: (name) => name === 'obsidian' ? {
     Plugin: PluginStub, ItemView, PluginSettingTab: class {}, SuggestModal: class {},
     Modal, Component, TFile, Notice: class { constructor(text) { notices.push(text); } },
-    setIcon: () => {}, debounce: (fn) => fn,
+    setIcon: () => {}, addIcon: (id, svg) => { registeredIcons.set(id, svg); }, debounce: (fn) => fn,
     MarkdownRenderer: { render: async (app, markdown, el, sourcePath, component) => {
       assert.equal(component.loaded, true);
       el.rendered = markdown;
       el.sourcePath = sourcePath;
     } },
-  } : name === './adapters.js' ? require('../src/adapters.js') : name === './library-service.js' ? require('../src/library-service.js') : name === './reading-session.js' ? require('../src/reading-session.js') : name === './paper-search.js' ? require('../src/paper-search.js') : name === './activity-log.js' ? require('../src/activity-log.js') : require(name),
+  } : name === './adapters.js' ? require('../src/adapters.js') : name === './library-service.js' ? require('../src/library-service.js') : name === './library-bundle.js' ? require('../src/library-bundle.js') : name === './reading-session.js' ? require('../src/reading-session.js') : name === './paper-search.js' ? require('../src/paper-search.js') : name === './activity-log.js' ? require('../src/activity-log.js') : require(name),
 });
 const Plugin = moduleStub.exports;
 
@@ -210,7 +214,8 @@ async function click(modal, label) {
 }
 async function open(plugin) { plugin.openBrowse(); const modal = plugin.browseModal; await modal.opened; return modal; }
 
-module.exports = { fixture, open, click, Element, Plugin, ItemView, notices, openedModals,
+module.exports = { fixture, open, click, Element, Plugin, ItemView, notices, registeredIcons, openedModals,
+  getClipboardText() { return clipboardText; },
   setReducedMotion(value) { reducedMotion = value; },
   getItemViewConstructions() { return itemViewConstructions; },
   setOmnisearch(api) { runtimeWindow.omnisearch = api; },

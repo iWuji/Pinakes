@@ -1,0 +1,347 @@
+"use strict";
+
+const { createHash } = require("crypto");
+const fs = require("fs/promises");
+const zlib = require("zlib");
+
+const STORE_EXTS = /\.(?:pdf|png|jpe?g|webp|gif|avif|zip|gz|bz2|xz|7z|mp4|mov|mp3|woff2?)$/i;
+const MAX_ZIP32 = 0xffffffff;
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buffer) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buffer.length; i++) c = CRC_TABLE[(c ^ buffer[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function sha256(data) {
+  return createHash("sha256").update(Buffer.isBuffer(data) ? data : Buffer.from(data)).digest("hex");
+}
+
+function dosDateTime(date = new Date()) {
+  const year = Math.max(1980, Math.min(2107, date.getFullYear()));
+  const dosTime = ((date.getHours() & 0x1f) << 11) | ((date.getMinutes() & 0x3f) << 5) | ((date.getSeconds() >> 1) & 0x1f);
+  const dosDate = (((year - 1980) & 0x7f) << 9) | (((date.getMonth() + 1) & 0x0f) << 5) | (date.getDate() & 0x1f);
+  return { dosTime, dosDate };
+}
+
+function sanitizeZipPath(raw) {
+  if (typeof raw !== "string") return null;
+  if (raw.includes("\0") || raw.includes("\\")) return null;
+  let clean = raw.replace(/^\.\//, "");
+  if (!clean || clean.startsWith("/") || /^[a-zA-Z]:/.test(clean) || clean.endsWith("/")) return null;
+  const parts = clean.split("/");
+  if (parts.some((seg) => !seg || seg === "." || seg === "..")) return null;
+  return parts.join("/");
+}
+
+/**
+ * Streaming ZIP writer (PKZIP 2.0, UTF-8 names, STORE for binaries / DEFLATE for text).
+ * Writes directly to a file handle when outputPath is given so multi-GB vaults stay low-memory.
+ */
+async function createZipWriter(outputPath = null) {
+  const fh = outputPath ? await fs.open(outputPath, "w") : null;
+  const chunks = fh ? null : [];
+  const entries = [];
+  let offset = 0;
+  let closed = false;
+
+  async function writeBuf(buf) {
+    if (offset + buf.length > MAX_ZIP32) {
+      throw new Error("导出包体积超过 4GB（标准 ZIP 上限），请使用「轻量笔记包」或分批迁移 PDF。");
+    }
+    if (fh) {
+      let written = 0;
+      while (written < buf.length) {
+        const res = await fh.write(buf, written, buf.length - written, offset + written);
+        written += res.bytesWritten;
+      }
+    } else {
+      chunks.push(buf);
+    }
+    offset += buf.length;
+  }
+
+  async function addFile(relPath, rawData, mtime = new Date()) {
+    const clean = sanitizeZipPath(relPath);
+    if (!clean) throw new Error(`无效的打包路径：${relPath}`);
+    const data = Buffer.isBuffer(rawData) ? rawData : Buffer.from(rawData);
+    const nameBuf = Buffer.from(clean, "utf8");
+    const crc = crc32(data);
+    const compress = data.length > 64 && !STORE_EXTS.test(clean);
+    const body = compress ? zlib.deflateRawSync(data, { level: 6 }) : data;
+    const method = compress && body.length < data.length ? 8 : 0;
+    const payload = method === 8 ? body : data;
+    const { dosTime, dosDate } = dosDateTime(mtime);
+    const localOffset = offset;
+
+    const header = Buffer.alloc(30);
+    header.writeUInt32LE(0x04034b50, 0);
+    header.writeUInt16LE(20, 4);
+    header.writeUInt16LE(0x0800, 6); // UTF-8 filename flag
+    header.writeUInt16LE(method, 8);
+    header.writeUInt16LE(dosTime, 10);
+    header.writeUInt16LE(dosDate, 12);
+    header.writeUInt32LE(crc, 14);
+    header.writeUInt32LE(payload.length, 18);
+    header.writeUInt32LE(data.length, 22);
+    header.writeUInt16LE(nameBuf.length, 26);
+    header.writeUInt16LE(0, 28);
+
+    await writeBuf(header);
+    await writeBuf(nameBuf);
+    await writeBuf(payload);
+
+    entries.push({ nameBuf, crc, method, compressedSize: payload.length, uncompressedSize: data.length, dosTime, dosDate, localOffset });
+  }
+
+  async function finish() {
+    if (closed) return null;
+    closed = true;
+    try {
+      if (entries.length > 0xffff) throw new Error("文件数量超过标准 ZIP 上限（65535）。");
+      const cdOffset = offset;
+      for (const e of entries) {
+        const cd = Buffer.alloc(46);
+        cd.writeUInt32LE(0x02014b50, 0);
+        cd.writeUInt16LE(20, 4);
+        cd.writeUInt16LE(20, 6);
+        cd.writeUInt16LE(0x0800, 8);
+        cd.writeUInt16LE(e.method, 10);
+        cd.writeUInt16LE(e.dosTime, 12);
+        cd.writeUInt16LE(e.dosDate, 14);
+        cd.writeUInt32LE(e.crc, 16);
+        cd.writeUInt32LE(e.compressedSize, 20);
+        cd.writeUInt32LE(e.uncompressedSize, 24);
+        cd.writeUInt16LE(e.nameBuf.length, 28);
+        cd.writeUInt16LE(0, 30);
+        cd.writeUInt16LE(0, 32);
+        cd.writeUInt16LE(0, 34);
+        cd.writeUInt16LE(0, 36);
+        cd.writeUInt32LE(0, 38);
+        cd.writeUInt32LE(e.localOffset, 42);
+        await writeBuf(cd);
+        await writeBuf(e.nameBuf);
+      }
+      const cdSize = offset - cdOffset;
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0);
+      eocd.writeUInt16LE(0, 4);
+      eocd.writeUInt16LE(0, 6);
+      eocd.writeUInt16LE(entries.length, 8);
+      eocd.writeUInt16LE(entries.length, 10);
+      eocd.writeUInt32LE(cdSize, 12);
+      eocd.writeUInt32LE(cdOffset, 16);
+      eocd.writeUInt16LE(0, 20);
+      await writeBuf(eocd);
+      return fh ? { size: offset, count: entries.length } : { size: offset, count: entries.length, buffer: Buffer.concat(chunks) };
+    } finally {
+      if (fh) await fh.close();
+    }
+  }
+
+  async function abort() {
+    if (closed) return;
+    closed = true;
+    if (fh) {
+      await fh.close().catch(() => {});
+      if (outputPath) await fs.unlink(outputPath).catch(() => {});
+    }
+  }
+
+  return { addFile, finish, abort };
+}
+
+/**
+ * Random-access ZIP reader supporting both file paths on disk and in-memory Buffers/Uint8Arrays.
+ */
+async function openZipReader(source) {
+  let fh = null;
+  let mem = null;
+  let totalSize = 0;
+
+  if (typeof source === "string") {
+    fh = await fs.open(source, "r");
+    totalSize = (await fh.stat()).size;
+  } else if (source instanceof Uint8Array || Buffer.isBuffer(source)) {
+    mem = Buffer.isBuffer(source) ? source : Buffer.from(source.buffer, source.byteOffset, source.byteLength);
+    totalSize = mem.length;
+  } else if (source instanceof ArrayBuffer) {
+    mem = Buffer.from(source);
+    totalSize = mem.length;
+  } else {
+    throw new Error("不支持的导入包来源，请选择有效的 .pinakes.zip 或 .zip 文件。");
+  }
+
+  async function readSlice(pos, len) {
+    if (pos < 0 || len < 0 || pos + len > totalSize) throw new Error("导入包结构损坏或不完整。");
+    if (mem) return mem.subarray(pos, pos + len);
+    const buf = Buffer.alloc(len);
+    let done = 0;
+    while (done < len) {
+      const res = await fh.read(buf, done, len - done, pos + done);
+      if (!res.bytesRead) throw new Error("导入包读取中断，文件可能不完整。");
+      done += res.bytesRead;
+    }
+    return buf;
+  }
+
+  async function close() {
+    if (fh) { const handle = fh; fh = null; await handle.close().catch(() => {}); }
+  }
+
+  try {
+    if (totalSize < 22) throw new Error("文件不是有效的 ZIP 压缩包。");
+    const tailLen = Math.min(totalSize, 65557);
+    const tail = await readSlice(totalSize - tailLen, tailLen);
+    let eocdPos = -1;
+    for (let i = tail.length - 22; i >= 0; i--) {
+      if (tail.readUInt32LE(i) === 0x06054b50) { eocdPos = i; break; }
+    }
+    if (eocdPos < 0) throw new Error("文件不是有效的 ZIP 压缩包（缺少目录尾）。");
+    const entryCount = tail.readUInt16LE(eocdPos + 10);
+    const cdSize = tail.readUInt32LE(eocdPos + 12);
+    const cdOffset = tail.readUInt32LE(eocdPos + 16);
+    if (cdOffset === MAX_ZIP32 || cdSize === MAX_ZIP32) throw new Error("暂不支持 ZIP64 格式大包。");
+    const cd = await readSlice(cdOffset, cdSize);
+    const entries = [];
+    let p = 0;
+    for (let i = 0; i < entryCount && p + 46 <= cd.length; i++) {
+      if (cd.readUInt32LE(p) !== 0x02014b50) throw new Error("导入包目录损坏。");
+      const method = cd.readUInt16LE(p + 10);
+      const crc = cd.readUInt32LE(p + 16);
+      const compressedSize = cd.readUInt32LE(p + 20);
+      const uncompressedSize = cd.readUInt32LE(p + 24);
+      const nameLen = cd.readUInt16LE(p + 28);
+      const extraLen = cd.readUInt16LE(p + 30);
+      const commentLen = cd.readUInt16LE(p + 32);
+      const localOffset = cd.readUInt32LE(p + 42);
+      const rawName = cd.subarray(p + 46, p + 46 + nameLen).toString("utf8");
+      p += 46 + nameLen + extraLen + commentLen;
+      if (rawName.endsWith("/")) continue;
+      const clean = sanitizeZipPath(rawName);
+      if (!clean) continue; // Ignore unsafe paths silently
+      entries.push({ path: clean, method, crc, compressedSize, uncompressedSize, localOffset });
+    }
+
+    async function readBuffer(entry) {
+      const local = await readSlice(entry.localOffset, 30);
+      if (local.readUInt32LE(0) !== 0x04034b50) throw new Error(`无法读取条目：${entry.path}`);
+      const nameLen = local.readUInt16LE(26);
+      const extraLen = local.readUInt16LE(28);
+      const dataStart = entry.localOffset + 30 + nameLen + extraLen;
+      const raw = await readSlice(dataStart, entry.compressedSize);
+      let out;
+      if (entry.method === 0) out = Buffer.from(raw);
+      else if (entry.method === 8) out = zlib.inflateRawSync(raw);
+      else throw new Error(`不支持的压缩算法（${entry.method}）：${entry.path}`);
+      if (crc32(out) !== entry.crc) throw new Error(`文件校验失败（已损坏）：${entry.path}`);
+      return out;
+    }
+
+    const byPath = new Map(entries.map((e) => [e.path, e]));
+    return {
+      entries,
+      get: (relPath) => byPath.get(relPath) || null,
+      readBuffer,
+      readText: async (entry) => (await readBuffer(entry)).toString("utf8"),
+      close,
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+const PORTABLE_SKIP_SEGMENTS = new Set([".obsidian", ".trash", ".git", ".local", "node_modules", "raw", "backups", "__MACOSX"]);
+
+function isPortableVaultPath(relPath, { includeBinary = true } = {}) {
+  const clean = sanitizeZipPath(relPath);
+  if (!clean) return false;
+  const parts = clean.split("/");
+  if (parts.some((seg) => PORTABLE_SKIP_SEGMENTS.has(seg) || seg === ".DS_Store")) return false;
+  if (parts.some((seg) => seg.startsWith(".") && seg !== ".compiled.json" && seg !== ".gitignore")) return false;
+  if (clean.endsWith(".md")) return true;
+  if (clean === "_schema/kinds.yml" || clean === "_schema/fields.yml" || clean === "_schema/.compiled.json") return true;
+  if (clean === ".gitignore") return true;
+  if (!includeBinary) return false;
+  // In full bundle mode, include paper PDFs and figures/attachments inside content roots.
+  return /^(?:papers|deep-research|ideas|assets)\//.test(clean);
+}
+
+const SELF_CONTAINED_AI_GUIDE = `# Pinakes 论文知识库协作指南（自包含副本）
+
+本文件随 Pinakes 研究库一起打包，供任意具有本地文件读写能力的 AI agent 直接在本目录开展论文录入、整理与调研，无需额外依赖 Pinakes 源码仓库。
+
+## 1. 目录结构
+
+- \`【索引】研究总览.md\`：总入口
+- \`papers/【索引】papers.md\`：论文库入口，包含各域索引与 \`_unfiled/\`（待归档）
+- \`papers/<方向名>/【索引】<方向名>.md\`：方向索引（\`## 论文\` 表格列出该方向全部论文）
+- \`papers/<方向名>/【年份】<slug>/【年份】<slug>.md\`：单篇论文笔记，与同名 PDF 放在同一文件夹
+- \`deep-research/\`：多论文深度调研专题（\`【Deep Research】<专题>.md\`）
+- \`ideas/\`：个人研究想法与方案（\`【idea】<名字>.md\`）
+- \`_schema/\`：实体与字段定义真源
+
+## 2. 论文笔记规范
+
+### Frontmatter 必需字段
+\`\`\`yaml
+---
+title: "论文完整英文标题"
+year: 2026
+slug: short-kebab-slug
+authors: ["First Author", "Second Author"]
+direction: "[[【索引】<方向名>]]"
+tags: ["tag-a", "tag-b"]
+reading: 未读          # 未读 | 在读 | 已读 | 精读
+importance: 3          # 1-5
+pdf: "【2026】short-kebab-slug.pdf"
+summary: "一句话核心问题与方法"
+table_summary: "方向索引表用的简短一句话"
+extends: []            # 可选：在某篇技术路线上继续改进
+uses: []               # 可选：复用具体模块/损失/数据
+competes: []           # 可选：同问题另一路线/对比基线
+contradicts: []        # 可选：可比条件下相反结论
+---
+\`\`\`
+
+### 正文三段结构
+1. \`## 整体综述\`：背景动机、核心机制与主要结论（供论文卡片快速阅读）
+2. \`## 论文细节\`：方法推导、公式、架构与关键实验（在完整笔记中精读）
+3. \`## 阅读随记\`：仅存放用户个人理解、疑问与启发；**AI 录入时保留用户已有随记，不擅自杜撰个人判断**
+
+## 3. 协作原则
+- 录入新论文前先查重，避免重复建档。
+- 关系边（\`extends\` / \`uses\` / \`competes\` / \`contradicts\`）必须基于论文明确依据，不凭猜测乱连。
+- 修改已有笔记时，务必保留用户设置的 \`reading\`、\`importance\` 与 \`## 阅读随记\` 内容。
+- 新增或移动论文后，同步更新对应方向的 \`【索引】<方向名>.md\` 中的论文表格。
+`;
+
+function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+module.exports = {
+  crc32,
+  sha256,
+  sanitizeZipPath,
+  createZipWriter,
+  openZipReader,
+  isPortableVaultPath,
+  SELF_CONTAINED_AI_GUIDE,
+  formatBytes,
+};

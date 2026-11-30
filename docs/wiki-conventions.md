@@ -377,7 +377,9 @@ python3 tools/lint.py --wiki-dir wiki/
 npm run test:vault
 ```
 
-目标为外部 vault 时，Python 命令中的 `wiki/` 替换为实际目录；数据层测试使用 `node src/test.js <vault绝对路径>`。`npm run test:vault` 固定检查仓库内的 `wiki/`，不能用它代替外部 vault 的验证。
+目标为外部 vault 时，Python 命令中的 `wiki/` 替换为实际目录；数据层测试使用 `node src/test.js <vault绝对路径> --external`。`npm run test:vault` 固定检查仓库内的 `wiki/`，不能用它代替外部 vault 的验证。
+
+目标库是独立的 git 仓库时，agent 开始前运行 `git status` 了解已有改动，完成后把本次写入留在工作区并报告涉及的文件，不执行 commit、push、stash、reset、checkout 或 clean。提交由用户在审阅 `git diff` 后完成；用户明确要求 agent 提交时，只提交本次涉及的文件。
 
 完整录入以 `0 error / 0 warn` 和插件测试通过为验收要求。已有待补内容单独记录，不能为了消除告警填写没有依据的元数据。只有出现可以持续收录的研究问题时才新建方向。
 

@@ -5,10 +5,11 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const { version } = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url)));
+const mismatched = version === '99.99.99' ? '99.99.98' : '99.99.99';
 for (const [type, ref, expected] of [
   ['branch', 'main', 0],
   ['tag', version, 0],
-  ['tag', '0.0.2', 1],
+  ['tag', mismatched, 1],
   ['tag', `v${version}`, 1],
 ]) {
   const result = spawnSync(process.execPath, ['tools/check-plugin.mjs'], {

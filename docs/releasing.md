@@ -13,12 +13,12 @@
 ## 发布流程
 
 1. 更新 manifest、package 版本与版本映射；兼容要求有变化时同时更新 `minAppVersion` 和 README。
-2. 执行 `npm ci`、`npm run build`、`npm run check`、`npm test`，以及知识库 lint。
-3. 在 Obsidian 桌面测试库手工验证：首次启用、已有库启用、导入 PDF、移动论文、编辑关系、停用与再次启用。Node 测试不能替代实际界面验证。
+2. 执行 `npm ci`、`npm run build`、`npm run check`、`npm test`，以及 `npm run test:template` 和知识库 lint。
+3. 在 Obsidian 桌面测试库手工验证：首次启用、已有库启用、从 QuickAdd 预设新建论文笔记、导入 PDF、移动论文、编辑关系、停用与再次启用。Node 测试不能替代实际界面验证。
 4. 提交并推送代码，创建与 manifest 相同的 tag。GitHub Actions 校验后创建包含三个标准插件附件及可选完整库安装包的 **草稿 Release**。
 5. 维护者核对版本、附件与变更说明，再发布草稿。不要把未完成的草稿当作已可安装版本。
 
-工作流会从已提交的模板打包完整库安装器，不会向 Obsidian 社区自动提交插件，也不会自动公开发布草稿。修改插件或模板后，提交前先重建模板；手动打包使用 `python3 tools/make_installer.py`。
+工作流从仓库中的发行默认配置、静态插件文件和本次构建产物重新生成模板，再打包完整库安装器，不会向 Obsidian 社区自动提交插件，也不会自动公开发布草稿。修改插件或模板后，提交前先重建模板；手动打包使用 `python3 tools/make_installer.py`。
 
 完整库还需核对 [配套插件清单](plugins.md)：启用的插件必须都有 manifest 与入口文件，版本和最低 Obsidian 要求须与文档一致。`npm run check` 会检查随包完整性；Pinakes 的 `minAppVersion` 只描述其自身兼容性。
 

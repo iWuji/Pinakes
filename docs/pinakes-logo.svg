@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none" role="img" aria-labelledby="title desc">
+  <title id="title">Pinakes Logo</title>
+  <desc id="desc">An open twin-page research tablet bridged by connected knowledge nodes representing human insight and AI context.</desc>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="#F5F2E9" stroke="#D8D2C5" stroke-width="2"/>
+  <g transform="translate(14 14)" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M50 26C41 19 24 18 12 22V77C24 73 41 74 50 81" stroke="#263D35" stroke-width="6.5"/>
+    <path d="M50 26C59 19 76 18 88 22V77C76 73 59 74 50 81" stroke="#263D35" stroke-width="6.5"/>
+    <path d="M50 26V34M50 73V81" stroke="#263D35" stroke-width="5.5" opacity="0.7"/>
+    <path d="M35 52C46 47 54 46 64 42.5" stroke="#8C9E8A" stroke-width="5.5"/>
+    <path d="M36 55.5C47 58.5 55 60.5 63.5 62" stroke="#8C9E8A" stroke-width="4.8"/>
+    <circle cx="30" cy="54" r="6.8" fill="#B67B51"/>
+    <circle cx="69" cy="41" r="6.5" fill="#5D7D69"/>
+    <circle cx="68" cy="63" r="4.8" fill="#7E9783"/>
+  </g>
+</svg>
