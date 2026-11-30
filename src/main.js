@@ -758,6 +758,7 @@ function buildPaperNote({ dirName, year, slug, title, tags, summary, authors, pd
     `tags: [${tagList.join(", ")}]`,
     `table_summary: "${yamlValue(summary)}"`,
     `authors: [${authorList.map((a) => `"${yamlValue(a)}"`).join(", ")}]`,
+    "venue: \"\"",
     "---",
     "",
   ];
@@ -850,6 +851,8 @@ function parseFrontmatter(text) {
   const yr = grab("year");
   if (yr) out.year = unquote(yr);
   for (const key of ["pdf", "slug"]) { const value = grab(key); if (value) out[key] = unquote(value); }
+  const vn = grab("venue");
+  if (vn) out.venue = unquote(vn);
   const im = grab("importance");
   if (im) {
     const n = parseInt(unquote(im), 10);
@@ -1234,6 +1237,7 @@ function buildWikiIndex(records, opts = {}) {
       importance: fm.importance || IMPORTANCE_MIN,
       authors: fm.authors || [],
       year: fm.year || "",
+      venue: fm.venue || "",
       stage: fm[STAGE_FIELD] || "",
       direction: dirOf(rec.path, rootDirsOf(schema)),
       // kind 行为声明（schema）：进度轴字段 + 实体树顶层目录。渲染层只看这两个字段,
@@ -2332,6 +2336,7 @@ function createPlugin(obsidian) {
       const changedNode = this.cardNodePath !== node.path;
       this.cardNodePath = node.path;
       this.cardBodyEl.createEl("h4").setText(node.title);
+      if (node.venue) this.cardBodyEl.createDiv({ cls: "pnx-venue" }).setText(node.venue);
       if (node.summary) this.cardBodyEl.createDiv({ cls: "pnx-card-sum" }).setText(node.summary);
       // 作者:原文事实,只读展示(自由文本,不是可选词表)
       // 年份 + 作者同一行(像引用格式);年份从 basename 的 【YYYY】 兜底,避免字段缺失时显示空
@@ -5162,6 +5167,7 @@ function createPlugin(obsidian) {
         title.disabled = !paper;
         title.addEventListener("click", () => { if (paper) this.plugin.openBrowse(paper.path); });
         if (paper) {
+          if (fm.venue) this.featured.createDiv({ cls: "pnx-home-paper-venue" }).createSpan({ cls: "pnx-venue" }).setText(fm.venue);
           const infoLine = [fm.year, ...(fm.authors || [])].filter(Boolean).join(" · ");
           this.featured.createDiv({ cls: "pnx-home-paper-meta" }).setText(infoLine);
           const overview = browseNoteSnapshot(text).overview;
@@ -5361,6 +5367,7 @@ function createPlugin(obsidian) {
             : badgeText === "在读" || badgeText === "在做" ? "is-active" : "is-muted";
           infoEl.createSpan({ cls: `pnx-pill-status ${tone}` }).setText(badgeText);
         }
+        if (entry.kind === "paper" && entry.fm.venue) infoEl.createSpan({ cls: "pnx-venue" }).setText(entry.fm.venue);
         for (const tag of (entry.fm.tags || []).slice(0, 6)) {
           infoEl.createSpan({ cls: "pnx-pill-tag" }).setText(tag);
         }
@@ -5819,6 +5826,7 @@ function createPlugin(obsidian) {
       });
       const heading = this.article.createEl("header", { cls: "pnx-browse-heading" });
       this.title = heading.createEl("h3", { cls: "pnx-browse-title" });
+      this.venueEl = heading.createDiv({ cls: "pnx-browse-venue" });
       this.info = heading.createDiv({ cls: "pnx-card-authors" });
       this.meta = heading.createDiv({ cls: "pnx-card-meta pnx-browse-meta" });
       this.reader = this.article.createDiv({ cls: "pnx-browse-reader" });
@@ -5943,6 +5951,7 @@ function createPlugin(obsidian) {
     }
 
     loadEditors() {
+      if (this.venueInput) this.venueInput.value = this.venueValue || "";
       for (const key of ["overview", "notes"]) {
         const section = this.sections[key];
         section.input.value = this.base && hasReadableSection(this.base[key]) ? this.base[key].trim() : "";
@@ -5988,6 +5997,25 @@ function createPlugin(obsidian) {
       }
       this.editActions.toggle(this.editing);
       this.actionLabel(this.editButton, this.editing ? "保存并预览" : "编辑内容");
+      if (this.venueChip) {
+        this.venueChip.toggle(!this.editing);
+        this.venueInput.toggle(this.editing);
+      }
+    }
+
+    async commitVenue() {
+      const value = this.venueInput ? this.venueInput.value.trim() : "";
+      if (!this.file || value === (this.venueValue || "")) return;
+      await this.app.vault.process(this.file, (text) => patchScalarField(
+        splitFrontmatter(text) ? text : "---\n\n---\n" + text, "venue", JSON.stringify(value)));
+      this.venueValue = value;
+      this.venueChip.setText(value || "未设置");
+      this.venueChip.toggleClass("is-empty", !value);
+      this.venueEl.empty();
+      if (value) this.venueEl.createSpan({ cls: "pnx-venue" }).setText(value);
+      await this.plugin.trackActivityFile(this.file);
+      await this.plugin.refreshBrowseViews();
+      this.status.setText("已保存");
     }
 
     resizeEditor(input) {
@@ -6039,6 +6067,9 @@ function createPlugin(obsidian) {
       const infoLine = [fm.year, ...(fm.authors || [])]
         .filter(Boolean).join(" · ");
       this.info.setText(infoLine);
+      this.venueValue = fm.venue || "";
+      this.venueEl.empty();
+      if (fm.venue) this.venueEl.createSpan({ cls: "pnx-venue" }).setText(fm.venue);
       this.loadEditors();
       this.editing = false;
       this.meta.empty();
@@ -6064,6 +6095,17 @@ function createPlugin(obsidian) {
         b.toggleClass("is-on", value === (fm.importance ?? null));
         b.setAttribute("aria-pressed", String(value === (fm.importance ?? null)));
       }
+      const venue = row("录用状态");
+      venue.addClass("pnx-card-venue-row");
+      // Read-only chip like the importance chips; becomes an input only in edit mode.
+      this.venueChip = venue.createEl("span", { cls: "pnx-chip pnx-card-venue-chip", attr: { "aria-label": "录用状态" } });
+      this.venueChip.setText(fm.venue || "未设置");
+      this.venueChip.toggleClass("is-empty", !fm.venue);
+      this.venueInput = venue.createEl("input", { cls: "pnx-card-input", type: "text", attr: {
+        "aria-label": "录用状态", placeholder: "期刊或会议，如 KDD 2026", spellcheck: "false" } });
+      this.venueInput.value = fm.venue || "";
+      this.venueInput.addEventListener("change", () => this.run(() => this.commitVenue()));
+      this.venueInput.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); this.venueInput.blur(); } });
       this.restoringPosition = true;
       try { await this.renderBody(); }
       catch (error) { this.restoringPosition = false; throw error; }
@@ -6082,6 +6124,8 @@ function createPlugin(obsidian) {
 
     async savePending() {
       if (!this.file) return;
+      // Leaving edit mode, switching paper or closing all save a typed venue as well.
+      if (this.venueInput && this.venueInput.value.trim() !== (this.venueValue || "")) await this.commitVenue();
       if (!this.isDirty()) return;
       if (this.isDirty()) {
         const draft = this.draft();

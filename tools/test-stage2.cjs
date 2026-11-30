@@ -375,6 +375,44 @@ test('Batch selection reports all matching results and selections hidden by filt
   await click(list, '只保留当前结果'); assert.equal(list.archive.disabled, true);
 });
 
+test('Paper card shows the venue as a read-only chip; it can be changed only in edit mode', async () => {
+  const f = await setup();
+  f.contents.set(a, model.patchScalarField(f.contents.get(a), 'venue', '"WWW 2025"'));
+  const node = model.buildWikiIndex([{ path: a, basename: '【2026】a', content: f.contents.get(a) }]).nodes.get(a);
+  assert.equal(node.venue, 'WWW 2025');
+  f.plugin.openBrowse(a); const card = f.plugin.browseModal; await card.opened;
+  assert.equal(card.venueEl.children[0].textContent, 'WWW 2025');
+  assert.deepEqual([card.venueChip.textContent, card.venueChip.visible, card.venueInput.visible], ['WWW 2025', true, false]);
+  const list = await f.plugin.activateLibrary('papers');
+  const text = row => row.textContent + row.children.map(text).join('|');
+  assert.match(text(list.list.children.find(row => row.children.some(c => c.tag === 'button' && c.textContent === 'a'))), /WWW 2025/);
+  assert.doesNotMatch(text(list.list.children.find(row => row.children.some(c => c.tag === 'button' && c.textContent === 'b'))), /WWW 2025/);
+  // Leaving edit mode through "保存并预览" saves the typed venue.
+  await click(card, '编辑内容');
+  assert.deepEqual([card.venueChip.visible, card.venueInput.visible], [false, true]);
+  card.venueInput.value = 'KDD 2026'; await click(card, '保存并预览');
+  assert.equal(model.parseFrontmatter(f.contents.get(a)).venue, 'KDD 2026');
+  assert.deepEqual([card.venueChip.textContent, card.venueChip.visible, card.venueInput.visible, card.venueEl.children[0].textContent], ['KDD 2026', true, false, 'KDD 2026']);
+  assert.ok(f.contents.get(a).includes('不可覆盖的方法a')); assert.equal(model.parseFrontmatter(f.contents.get(a)).reading, '未读');
+  // "放弃修改" restores what was on disk.
+  await click(card, '编辑内容'); card.venueInput.value = 'SIGIR 2030'; await click(card, '放弃修改');
+  assert.deepEqual([card.venueInput.value, model.parseFrontmatter(f.contents.get(a)).venue], ['KDD 2026', 'KDD 2026']);
+  // Blanking keeps an empty property so it can be filled in later; an unchanged value writes nothing.
+  await click(card, '编辑内容'); card.venueInput.value = '   '; await card.venueInput.events.change();
+  assert.equal(model.parseFrontmatter(f.contents.get(a)).venue, '');
+  assert.deepEqual([card.venueChip.textContent, card.venueEl.children.length], ['未设置', 0]);
+  const cleared = f.contents.get(a); card.venueInput.value = ''; await card.venueInput.events.change(); assert.equal(f.contents.get(a), cleared);
+  await card.close();
+});
+test('Home recommendation shows the venue, and new notes start with an empty venue property', async () => {
+  const f = await setup();
+  for (const paper of [a, b]) f.contents.set(paper, model.patchScalarField(f.contents.get(paper), 'venue', '"KDD 2026"'));
+  const home = await f.plugin.activateHome();
+  const text = node => node.textContent + node.children.map(text).join('|');
+  assert.match(text(home.featured), /KDD 2026/);
+  const built = model.buildPaperNote({ dirName: 'test', year: '2026', slug: 'venue', title: 'Venue', tags: [], authors: [], summary: '', pdfName: '', abstract: '' });
+  assert.equal(model.parseFrontmatter(built.text).venue, ''); assert.match(built.text, /^venue: ""$/m);
+});
 (async () => {
   for (const { name, fn } of tests) { await fn(); console.log('  ✓ ' + name); }
   console.log(`All ${tests.length} stage-two workflows passed.`);

@@ -849,6 +849,8 @@ def new_note(
     # 不再写 paper_title:title 里已经含英文原题全文,两个字段是同一件事(2026-10 去重)
     if org:
         fm.append(f"organization: {_yaml_str(org)}")
+    # 录用的期刊或会议；未录用或查不到时留空，属性保留以便直接在笔记里补
+    fm.append('venue: ""')
     fm.append("---")
 
     # 三个正文入口区分综述、论文细节与个人随记；卡片只提取综述和随记。

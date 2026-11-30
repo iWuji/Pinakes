@@ -44,7 +44,7 @@ async function test() {
   const prelude = /^<%\*([\s\S]*?)-?%>\s*/.exec(template);
   assert.ok(prelude);
   let moved;
-  const answers = ['Fixture paper', 'fixture-paper', '2026', 'Fixture paper', 'fixture.pdf', 'ranking, retrieval', 'A fixture.', '', ''];
+  const answers = ['Fixture paper', 'fixture-paper', '2026', 'Fixture paper', 'fixture.pdf', 'ranking, retrieval', 'A fixture.', '', 'KDD 2026', ''];
   const tp = { system: { suggester: async (_, dirs) => { assert.ok(dirs.includes('_unfiled')); return '_unfiled'; },
     prompt: async () => { assert.ok(answers.length); return answers.shift(); } },
     file: { move: async destination => { moved = destination; } } };
@@ -61,6 +61,11 @@ async function test() {
   fs.mkdirSync(path.dirname(output), { recursive: true }); fs.writeFileSync(output, note);
   assert.match(fs.readFileSync(output, 'utf8'), /title: "【2026】Fixture paper"/);
   assert.match(note, /^## 阅读随记$/m);
+  // The accepted venue becomes a quoted property; an unknown one leaves no empty field.
+  assert.match(note, /organization: ""\nvenue: "KDD 2026"\n# importance/);
+  answers.push('Second paper', 'second-paper', '2025', 'Second paper', 'second.pdf', 'ranking', 'Summary.', '', '', '');
+  const unknown = await render(tp, app, message => { throw Error(message); });
+  assert.match(unknown, /^venue: ""$/m); // kept empty so the property stays editable in the note
   assert.doesNotMatch(note, /<%/);
   console.log('Clean template rebuild ignores personal state; QuickAdd preset resolves and its Templater script creates the fixture note.');
 }

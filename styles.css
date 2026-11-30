@@ -1440,3 +1440,34 @@ details > .pnx-attach-check-line:hover, .pnx-attach-ai-summary:hover { backgroun
 @media (max-width: 560px) {
   .pnx-bundle-modes { grid-template-columns: 1fr; }
 }
+
+/* ---------- 录用的期刊或会议 ---------- */
+.pnx-venue {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  max-width: 100%;
+  padding: 0 8px 1px;
+  border: 1px solid var(--pnx-border);
+  border-radius: 99px;
+  background: var(--background-primary-alt);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.7;
+  white-space: nowrap;
+}
+.pnx-browse-venue { margin: 5px 0 1px; }
+.pnx-browse-venue:empty { display: none; }
+.pnx-browse-venue .pnx-venue { color: var(--text-normal); font-size: 12px; }
+.pnx-home-paper-venue { margin: 8px 0 0; }
+.pnx-home-paper-venue + .pnx-home-paper-meta { margin-top: 4px; }
+.pnx-browse-meta .pnx-card-row:has(> .pnx-card-venue-row) { flex: 1 1 100%; } /* the chip rows flow inline; the venue field gets its own line */
+.pnx-browse-meta .pnx-card-key { white-space: nowrap; }
+.pnx-card-venue-chip { cursor: default; font-weight: 500; }
+.pnx-card-venue-chip:hover { background: transparent; color: var(--text-muted); }
+.pnx-card-venue-chip.is-empty { color: var(--text-faint); border-style: dashed; }
+.pnx-browse-meta .pnx-card-venue-chip { min-height: 26px; padding: 2px 10px; font-size: 12px; box-shadow: none; }
+.pnx-modal .pnx-card-input { flex: 1 1 auto; width: auto; min-width: 0; height: auto; min-height: 0; margin: 0; padding: 1px 8px; border-radius: var(--radius-s); background: transparent; box-shadow: none; font-size: inherit; line-height: 1.6; }
+.pnx-modal .pnx-card-input::placeholder { color: var(--text-faint); }
+.pnx-modal .pnx-card-input:focus { border-color: var(--interactive-accent); }
