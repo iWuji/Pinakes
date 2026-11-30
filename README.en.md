@@ -25,6 +25,12 @@ Read papers, refine notes, and connect ideas in a personal knowledge base you ca
 
 **The paper wiki's organization draws on Andrej Karpathy's [LLM Wiki](docs/llm-wiki.md)** ([original source](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f)). Pinakes builds on its approach of turning source material into an evolving collection of linked notes, adding visual navigation, direct editing, single-file bundle migration, and explicit collaboration conventions for paper research. A complete copy of the original is included in this repository.
 
+## Demo
+
+
+Walkthrough of Home search and draggable shortcut cards, AI `ingest` collaboration, Paper Card with isolated personal reading notes, live relationship graph editing with two-way Markdown sync, native library batch archiving, and `.pinakes.zip` export with read-only SHA-256 diff-preview merge. All examples use public landmark papers.
+
+
 ## Make AI-organized knowledge a place for your own thinking
 
 AI can summarize a paper quickly. What deserves to stay with it is what you notice: a passage worth revisiting, a question left unanswered, or a connection to your current research.
