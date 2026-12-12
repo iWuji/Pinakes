@@ -45,22 +45,27 @@ async function test() {
   assert.ok(prelude);
   let moved;
   const answers = ['Fixture paper', 'fixture-paper', '2026', 'Fixture paper', 'fixture.pdf', 'ranking, retrieval', 'A fixture.', '', 'KDD 2026', ''];
-  const tp = { system: { suggester: async (_, dirs) => { assert.ok(dirs.includes('_unfiled')); return '_unfiled'; },
+  const tp = { system: { suggester: async (_, dirs) => { assert.deepEqual(Array.from(dirs), ['literature-text']); return 'literature-text'; },
     prompt: async () => { assert.ok(answers.length); return answers.shift(); } },
     file: { move: async destination => { moved = destination; } } };
-  const folders = fs.readdirSync(path.join(out, 'papers'), { withFileTypes: true }).filter(entry => entry.isDirectory());
-  const app = { vault: { getAbstractFileByPath: p => p === 'papers' ? { children: folders.map(({ name }) => ({ name, children: [] })) } : null } };
+  assert.deepEqual(fs.readdirSync(path.join(out, 'papers')).sort(), ['_unfiled', '【索引】papers.md']);
+  const app = { vault: { getAbstractFileByPath: p => p === 'papers' ? { children: [
+    { name: '_unfiled', children: [{ name: '【索引】_unfiled.md' }] },
+    { name: 'missing-index', children: [] },
+    { name: 'literature-text', children: [{ name: '【索引】literature-text.md' }] },
+  ] } : null } };
   // Keeping the commands in a single function mirrors Templater's shared scope.
   const text = template.slice(prelude[0].length);
   const parts = text.split(/<%\s*([a-z_]+)\s*%>/i);
   const expression = parts.map((part, i) => i % 2 ? `String(${part})` : JSON.stringify(part)).join(' + ');
   const render = new AsyncFunction('tp', 'app', 'Notice', prelude[1] + '\nreturn ' + expression);
   const note = await render(tp, app, message => { throw Error(message); });
-  assert.equal(moved, '/papers/_unfiled/【2026】fixture-paper/【2026】fixture-paper');
+  assert.equal(moved, '/papers/literature-text/【2026】fixture-paper/【2026】fixture-paper');
   const output = path.join(out, moved.slice(1) + '.md');
   fs.mkdirSync(path.dirname(output), { recursive: true }); fs.writeFileSync(output, note);
   assert.match(fs.readFileSync(output, 'utf8'), /title: "【2026】Fixture paper"/);
   assert.match(note, /^## 阅读随记$/m);
+  assert.ok(note.includes('direction: "[[【索引】literature-text]]"'));
   // The accepted venue becomes a quoted property; an unknown one leaves no empty field.
   assert.match(note, /organization: ""\nvenue: "KDD 2026"\n# importance/);
   answers.push('Second paper', 'second-paper', '2025', 'Second paper', 'second.pdf', 'ranking', 'Summary.', '', '', '');

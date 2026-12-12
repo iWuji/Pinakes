@@ -2,7 +2,9 @@
 
 const { createHash } = require("crypto");
 const fs = require("fs/promises");
+const { promisify } = require("util");
 const zlib = require("zlib");
+const inflateRaw = promisify(zlib.inflateRaw);
 
 const STORE_EXTS = /\.(?:pdf|png|jpe?g|webp|gif|avif|zip|gz|bz2|xz|7z|mp4|mov|mp3|woff2?)$/i;
 const MAX_ZIP32 = 0xffffffff;
@@ -21,6 +23,17 @@ function crc32(buffer) {
   let c = 0xffffffff;
   for (let i = 0; i < buffer.length; i++) c = CRC_TABLE[(c ^ buffer[i]) & 0xff] ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
+}
+
+async function crc32ForImport(buffer) {
+  let crc = 0xffffffff;
+  const chunkSize = 4 * 1024 * 1024;
+  for (let start = 0; start < buffer.length; start += chunkSize) {
+    if (start) await new Promise((resolve) => setImmediate(resolve));
+    const end = Math.min(start + chunkSize, buffer.length);
+    for (let i = start; i < end; i++) crc = CRC_TABLE[(crc ^ buffer[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
 }
 
 function sha256(data) {
@@ -239,18 +252,22 @@ async function openZipReader(source) {
       const nameLen = local.readUInt16LE(26);
       const extraLen = local.readUInt16LE(28);
       const dataStart = entry.localOffset + 30 + nameLen + extraLen;
+      if (dataStart + entry.compressedSize > cdOffset || (entry.method === 0 && entry.compressedSize !== entry.uncompressedSize))
+        throw new Error(`导入包条目大小无效：${entry.path}`);
       const raw = await readSlice(dataStart, entry.compressedSize);
       let out;
-      if (entry.method === 0) out = Buffer.from(raw);
-      else if (entry.method === 8) out = zlib.inflateRawSync(raw);
+      if (entry.method === 0) out = mem ? Buffer.from(raw) : raw;
+      else if (entry.method === 8) out = await inflateRaw(raw, { maxOutputLength: Math.max(1, entry.uncompressedSize) });
       else throw new Error(`不支持的压缩算法（${entry.method}）：${entry.path}`);
-      if (crc32(out) !== entry.crc) throw new Error(`文件校验失败（已损坏）：${entry.path}`);
+      if (out.length !== entry.uncompressedSize || await crc32ForImport(out) !== entry.crc)
+        throw new Error(`文件校验失败（已损坏）：${entry.path}`);
       return out;
     }
 
     const byPath = new Map(entries.map((e) => [e.path, e]));
     return {
       entries,
+      fingerprint: sha256(cd),
       get: (relPath) => byPath.get(relPath) || null,
       readBuffer,
       readText: async (entry) => (await readBuffer(entry)).toString("utf8"),

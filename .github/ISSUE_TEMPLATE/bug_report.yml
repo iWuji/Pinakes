@@ -1,0 +1,33 @@
+name: Bug report
+description: Report an issue you can reproduce in Pinakes.
+body:
+  - type: input
+    id: versions
+    attributes:
+      label: Pinakes, Obsidian and OS versions
+      placeholder: Pinakes 0.0.2, Obsidian 1.13.3, macOS ...
+    validations:
+      required: true
+  - type: dropdown
+    id: installation
+    attributes:
+      label: Installation method
+      options:
+        - Standard plugin (three Release files)
+        - Full vault installer
+        - Built from source
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Minimal reproduction
+      description: List the steps and include a synthetic example if the issue depends on note content.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true

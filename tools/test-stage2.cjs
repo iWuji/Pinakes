@@ -63,7 +63,7 @@ test('Home search enters native list with the query and refresh retains filters'
   const list = f.app.workspace.activeLeaf.view;
   assert.equal(list.filters.q, '简介a'); assert.equal(list.search.value, '简介a');
   assert.equal(list.visibleEntries.length, 1); assert.equal(list.visibleEntries[0].path, a);
-  list.selects.year.value = '2026'; list.selects.year.events.change();
+  list.selects.year.value = '2026'; await click(list, '应用');
   await f.plugin.activateLibrary('papers');
   assert.equal(list.filters.q, '简介a'); assert.equal(list.filters.year, '2026');
   assert.equal(JSON.stringify(list.getState().filters), JSON.stringify(list.filters));
@@ -166,7 +166,7 @@ test('List selection persists across filters; archive requires explicit confirma
   assert.equal(list.selectedPapers.size, 2);
   await click(list, '归档所选论文'); const modal = openedModals.at(-1);
   assert.ok(f.contents.has(a)); assert.ok(f.contents.has(b));
-  modal.contentEl.querySelectorAll('select')[0].value = target;
+  await click(modal, 'Next');
   await click(modal, '确认归档');
   assert.ok(f.contents.has(a.replace('/test/', '/next/'))); assert.ok(f.contents.has(b.replace('/test/', '/next/')));
   assert.equal(list.selectedPapers.size, 0); await click(modal, '关闭');
@@ -195,7 +195,7 @@ test('Delete paper backs up and trashes the entire folder, updates index and kee
 });
 test('Deletion confirmation can be cancelled and confirmed from the list', async () => {
   const f = await setup(); const list = await f.plugin.activateLibrary('papers');
-  await click(list, '删除论文'); const dialog = openedModals.at(-1);
+  await require('./test-host.cjs').clickMenu(list, '论文操作', '删除论文'); const dialog = openedModals.at(-1);
   assert.ok(f.contents.has(a)); assert.ok(f.contents.has(b));
   await click(dialog, '取消'); assert.equal(f.app.vault.getMarkdownFiles().filter(file => [a, b].includes(file.path)).length, 2);
   const modal = await f.plugin.openDeletePaper(a);
@@ -223,9 +223,9 @@ test('Delete refuses directory indices and closes Browse only after confirmation
   const f = await setup();
   await assert.rejects(service(f).deletePaper('papers/test/【索引】test.md'), /未删除/);
   f.plugin.openBrowse(a); const reader = f.plugin.browseModal; await reader.opened;
-  await click(reader, '删除论文'); const dialog = openedModals.at(-1);
+  await require('./test-host.cjs').clickMenu(reader, '更多操作', '删除论文'); const dialog = openedModals.at(-1);
   assert.equal(reader.closed, false); await click(dialog, '取消'); assert.equal(reader.closed, false);
-  await click(reader, '删除论文'); await click(openedModals.at(-1), '移到回收站');
+  await require('./test-host.cjs').clickMenu(reader, '更多操作', '删除论文'); await click(openedModals.at(-1), '移到回收站');
   assert.equal(reader.closed, true); assert.equal(f.plugin.browseModal, null); assert.equal(f.contents.has(a), false);
 });
 
@@ -233,8 +233,9 @@ test('Paper titles open the unified card; full notes open explicitly from inside
   const f = await setup(); const list = await f.plugin.activateLibrary('papers');
   await list.openFile(a); const card = f.plugin.browseModal; await card.opened;
   assert.equal(card.file.path, a); assert.equal(f.app.openedFile, undefined);
-  assert.ok(card.contentEl.querySelectorAll('h2').some(el => el.textContent === '论文卡片'));
-  await click(card, '打开笔记'); assert.equal(f.app.openedFile.path, a); assert.equal(card.closed, true);
+  assert.equal(card.modalEl.classes.has('pnx-browse-modal'), true);
+  assert.match(card.breadcrumb.textContent, /Test|test/);
+  await click(card, '打开完整笔记'); assert.equal(f.app.openedFile.path, a); assert.equal(card.closed, true);
   const state = await service(f).snapshot();
   const graph = f.plugin.views.get('pinakes-explorer-view')({ app: f.app });
   graph.schema = state.schema;
@@ -249,7 +250,7 @@ test('Three-part note keeps long paper details out of the card and edits only pe
   assert.ok(card.sections.overview.content.rendered.includes('短综述'));
   assert.ok(card.sections.notes.content.rendered.includes('我的理解'));
   assert.ok(!card.sections.notes.content.rendered.includes('长篇机制'));
-  await click(card, '编辑内容'); card.sections.notes.input.value = '新的个人理解'; card.updateDirty();
+  await click(card, '编辑阅读随记'); card.sections.notes.input.value = '新的个人理解'; card.updateDirty();
   await click(card, '保存修改');
   const saved = f.contents.get(a);
   assert.ok(saved.includes('## 论文细节\n### 方法\n长篇机制与公式\n### 实验\n大量表格\n\n'));
@@ -262,7 +263,7 @@ test('Legacy detailed Notes is preserved while a separate personal section is cr
   assert.equal(card.base.notes, ''); assert.equal(card.base.legacyDetailedNotes, true);
   assert.ok(card.sections.notes.content.children[0].textContent.includes('旧 Notes'));
   assert.equal(card.sections.notes.input.value, '');
-  await click(card, '编辑内容'); card.sections.notes.input.value = '属于自己的判断'; card.updateDirty();
+  await click(card, '编辑阅读随记'); card.sections.notes.input.value = '属于自己的判断'; card.updateDirty();
   await click(card, '保存修改'); const saved = f.contents.get(a);
   assert.ok(saved.includes('## Notes\n### 方法\n旧方法细节\n### 实验与结论\n旧实验依据\n\n'));
   assert.ok(saved.indexOf('## 阅读随记') < saved.indexOf('## 路径'));
@@ -294,7 +295,7 @@ test('Return from a full note saves new content and restores the same paper card
   const f = await setup(); f.plugin.openBrowse(a);
   const card = f.plugin.browseModal; await card.opened;
   card.article.scrollHeight = 1200; card.article.clientHeight = 400; card.article.scrollTop = 320;
-  await click(card, '打开笔记');
+  await click(card, '打开完整笔记');
   assert.equal(f.plugin.browseModal, null);
   const view = f.app.workspace.activeLeaf.view;
   const entry = f.plugin.noteCardActions.get(view);
@@ -382,26 +383,26 @@ test('Paper card shows the venue as a read-only chip; it can be changed only in 
   assert.equal(node.venue, 'WWW 2025');
   f.plugin.openBrowse(a); const card = f.plugin.browseModal; await card.opened;
   assert.equal(card.venueEl.children[0].textContent, 'WWW 2025');
-  assert.deepEqual([card.venueChip.textContent, card.venueChip.visible, card.venueInput.visible], ['WWW 2025', true, false]);
+  assert.equal(card.metadata.visible, false);
   const list = await f.plugin.activateLibrary('papers');
   const text = row => row.textContent + row.children.map(text).join('|');
   assert.match(text(list.list.children.find(row => row.children.some(c => c.tag === 'button' && c.textContent === 'a'))), /WWW 2025/);
   assert.doesNotMatch(text(list.list.children.find(row => row.children.some(c => c.tag === 'button' && c.textContent === 'b'))), /WWW 2025/);
   // Leaving edit mode through "保存并预览" saves the typed venue.
-  await click(card, '编辑内容');
-  assert.deepEqual([card.venueChip.visible, card.venueInput.visible], [false, true]);
-  card.venueInput.value = 'KDD 2026'; await click(card, '保存并预览');
+  await require('./test-host.cjs').clickMenu(card, '更多操作', '编辑');
+  assert.equal(card.metadata.visible, true);
+  card.venueInput.value = 'KDD 2026'; card.venueInput.events.input(); await click(card, '保存修改');
   assert.equal(model.parseFrontmatter(f.contents.get(a)).venue, 'KDD 2026');
-  assert.deepEqual([card.venueChip.textContent, card.venueChip.visible, card.venueInput.visible, card.venueEl.children[0].textContent], ['KDD 2026', true, false, 'KDD 2026']);
+  assert.deepEqual([card.metadata.visible, card.venueEl.children[0].textContent], [false, 'KDD 2026']);
   assert.ok(f.contents.get(a).includes('不可覆盖的方法a')); assert.equal(model.parseFrontmatter(f.contents.get(a)).reading, '未读');
   // "放弃修改" restores what was on disk.
-  await click(card, '编辑内容'); card.venueInput.value = 'SIGIR 2030'; await click(card, '放弃修改');
+  await require('./test-host.cjs').clickMenu(card, '更多操作', '编辑'); card.venueInput.value = 'SIGIR 2030'; await click(card, '放弃修改');
   assert.deepEqual([card.venueInput.value, model.parseFrontmatter(f.contents.get(a)).venue], ['KDD 2026', 'KDD 2026']);
   // Blanking keeps an empty property so it can be filled in later; an unchanged value writes nothing.
-  await click(card, '编辑内容'); card.venueInput.value = '   '; await card.venueInput.events.change();
+  await require('./test-host.cjs').clickMenu(card, '更多操作', '编辑'); card.venueInput.value = '   '; card.venueInput.events.input(); await click(card, '保存修改');
   assert.equal(model.parseFrontmatter(f.contents.get(a)).venue, '');
-  assert.deepEqual([card.venueChip.textContent, card.venueEl.children.length], ['未设置', 0]);
-  const cleared = f.contents.get(a); card.venueInput.value = ''; await card.venueInput.events.change(); assert.equal(f.contents.get(a), cleared);
+  assert.equal(card.venueEl.children.length, 0);
+  const cleared = f.contents.get(a); card.venueInput.value = ''; await card.saveMetadata(); assert.equal(f.contents.get(a), cleared);
   await card.close();
 });
 test('Home recommendation shows the venue, and new notes start with an empty venue property', async () => {

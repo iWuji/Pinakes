@@ -142,13 +142,32 @@ test('Home suggestions open matching papers and support arrow/Enter/Escape witho
 test('Candidate click opens note; plain submit still searches all results', async () => {
   const f = await populated(); await f.plugin.onload(); const home = await f.plugin.activateHome();
   home.search.value = 'orbit'; await home.refreshSuggestions();
-  await home.suggestions.querySelectorAll('button')[0].events.click(); await f.plugin.browseModal.opened;
+  const paper = home.searchResults.findIndex(result => result.path === records[0].path);
+  assert.ok(paper >= 0);
+  await home.suggestions.querySelectorAll('button')[paper].events.click(); await f.plugin.browseModal.opened;
   assert.equal(f.plugin.browseModal.file.path, records[0].path); await f.plugin.browseModal.close();
   home.search.value = 'retrievel';
   await home.page.children.find(child => child.tag === 'form').events.submit({ preventDefault() {} });
   const list = f.app.workspace.activeLeaf.view; assert.equal(list.filters.q, 'retrievel');
   assert.equal(list.visibleEntries[0].path, records[0].path);
 });
+test('Home can search author metadata and open a matching research direction', async () => {
+  const f = await populated();
+  f.contents.set(records[0].path, f.contents.get(records[0].path).replace('year: 2026', 'authors: [Harper Gonzales]\nyear: 2026'));
+  await f.plugin.onload();
+  const home = await f.plugin.activateHome();
+  home.search.value = 'Harper Gonzales';
+  await home.refreshSuggestions();
+  assert.equal(home.searchResults[0].path, records[0].path);
+  assert.match(home.searchResults[0].evidence.label, /作者/);
+  home.search.value = 'orbit index';
+  await home.refreshSuggestions();
+  assert.equal(home.searchResults[0].directionResult, true);
+  await home.openSearchResult(home.searchResults[0]);
+  assert.equal(f.app.workspace.activeLeaf.view.filters.scope, 'papers/test/【索引】test.md');
+  assert.equal(f.app.workspace.activeLeaf.view.visibleEntries.length, 3);
+});
+
 test('Rapid new input and closing Home discard old asynchronous search responses', async () => {
   const f = await populated(); await f.plugin.onload(); const home = await f.plugin.activateHome();
   let release; const read = f.app.vault.cachedRead;

@@ -6,7 +6,7 @@
 
 - 根目录 `manifest.json` 是插件元数据入口，ID 固定为 `pinakes-explorer`。
 - `manifest.json` 与 `package.json` 的版本一致；`versions.json` 追加该版本对应的最低 Obsidian 版本，保留已有记录。
-- 当前初始基线版本为 `0.0.0`。Git tag 必须与插件版本完全一致，例如 `0.0.0`，不带 `v`。后续版本从此基线递增。
+- Git tag 必须与插件版本完全一致，例如 `0.0.3`，不带 `v`。
 - 每次发布提供同次构建的 `main.js`、`manifest.json`、`styles.css` 三个独立附件。不能只上传 ZIP，也不能要求用户另装 `adapters.js`。
 - 发布附件不包含个人数据、其他第三方插件或本机配置。可选完整库包单独命名为 `Pinakes-Installer.zip`。
 
@@ -15,12 +15,16 @@
 1. 更新 manifest、package 版本与版本映射；兼容要求有变化时同时更新 `minAppVersion` 和 README。
 2. 执行 `npm ci`、`npm run build`、`npm run check`、`npm test`，以及 `npm run test:template` 和知识库 lint。
 3. 在 Obsidian 桌面测试库手工验证：首次启用、已有库启用、从 QuickAdd 预设新建论文笔记、导入 PDF、移动论文、编辑关系、停用与再次启用。Node 测试不能替代实际界面验证。
-4. 提交并推送代码，创建与 manifest 相同的 tag。GitHub Actions 校验后创建包含三个标准插件附件及可选完整库安装包的 **草稿 Release**。
-5. 维护者核对版本、附件与变更说明，再发布草稿。不要把未完成的草稿当作已可安装版本。
+4. 提交并推送代码，创建与 manifest 相同的 tag。GitHub Actions 从标签检出构建，创建包含三个标准附件的 **草稿 Release**。工作流从草稿下载这三个文件，与标签的干净构建逐件比较并输出 SHA-256。
+5. 维护者确认工作流通过、草稿附件核验成功，再发布。用发布页下载的三个文件在一个真实空 vault 中重新安装，验证导入第一篇 PDF、保存阅读随记、导出完整包、在另一座空库恢复。
 
 工作流从仓库中的发行默认配置、静态插件文件和本次构建产物重新生成模板，再打包完整库安装器，不会向 Obsidian 社区自动提交插件，也不会自动公开发布草稿。修改插件或模板后，提交前先重建模板；手动打包使用 `python3 tools/make_installer.py`。
 
-完整库还需核对 [配套插件清单](plugins.md)：启用的插件必须都有 manifest 与入口文件，版本和最低 Obsidian 要求须与文档一致。`npm run check` 会检查随包完整性；Pinakes 的 `minAppVersion` 只描述其自身兼容性。
+完整库发布前需核对 [分发范围与许可材料](distribution.md)。工作流仍生成候选安装包用于检查，当前草稿仅上传三件标准插件附件。Pinakes 的 `minAppVersion` 只描述其自身兼容性。
+
+## 0.0.2 历史发布说明
+
+`0.0.2` 标签指向 `85691b7`，该源码的 `manifest.json` 声明 `0.0.0`。GitHub Release 上传的插件附件声明 `0.0.2`。需要安装这一历史版本时，从发布页下载三个独立附件。保留历史标签，并把这段版本说明补到 [0.0.2 Release](https://github.com/iWuji/Pinakes/releases/tag/0.0.2)。
 
 ## 社区市场状态
 

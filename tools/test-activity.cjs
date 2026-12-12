@@ -109,7 +109,7 @@ test('Plugin status/card saves count, failed writes and simply opening cards do 
   const f = fixture(); await f.plugin.onload(); const file = f.app.vault.getAbstractFileByPath(a);
   await f.plugin.setNoteField(file, 'reading', '已读'); await f.plugin.setNoteField(file, 'reading', '已读');
   f.plugin.openBrowse(a); const card = f.plugin.browseModal; await card.opened;
-  await click(card, '编辑内容'); card.sections.notes.input.value = '新理解'; card.updateDirty(); await click(card, '保存修改');
+  await click(card, '编辑阅读随记'); card.sections.notes.input.value = '新理解'; card.updateDirty(); await click(card, '保存修改');
   await card.close();
   const day = (await f.plugin.activityLog.snapshot()).days[localDay()]; assert.equal(day.status, 1); assert.equal(day.edited, 1);
   f.fail(); await assert.rejects(f.plugin.setNoteField(file, 'reading', '精读'));
@@ -182,12 +182,11 @@ test('The Home refresh button updates activity, statistics and recommendations w
   const file = f.app.vault.getAbstractFileByPath(a);
   f.contents.set(a, model.patchScalarField(f.contents.get(a), 'reading', '在读'));
   f.plugin.activityLog.schedule(file);
-  const button = home.page.querySelectorAll('button').find(item => item.getAttribute('aria-label') === '刷新首页');
-  assert.ok(button); await button.events.click();
+  await require('./test-host.cjs').clickMenu(home, '管理论文库', '刷新首页');
   assert.equal(home.activityDay, localDay());
   assert.equal((await f.plugin.activityLog.snapshot()).days[localDay()].status, 1);
-  assert.notEqual(home.featuredPath, previous);
-  assert.equal(home.stats.children[2].children[0].textContent, '1');
+  assert.equal(home.featuredPath, previous);
+  assert.match(home.stats.textContent, /1 篇在读/);
   assert.equal(home.contentEl.scrollTop, 250); assert.equal(home.search.value, 'test');
   home.onClose();
 });

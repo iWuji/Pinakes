@@ -2,14 +2,11 @@
 
 **[简体中文](README.md) · English**
 
-<img src="docs/pinakes-cover.svg" alt="Pinakes — Where thought grows together. A conceptual illustration of people and AI thinking on the same page." width="100%">
-
 # Pinakes
 
-### Where thought grows together.
+For researchers who read papers in Obsidian. Keep PDFs, paper overviews, and personal reading notes in a local research library you can maintain with AI.
 
-Clear for you. Context for AI.<br>
-Read papers, refine notes, and connect ideas in a personal knowledge base you can build together.
+**[Install the standard plugin](#installation)** · Open Pinakes Home, select **Add your first paper**, create a category and topic, then choose a PDF to start reading.
 
 [![Obsidian Desktop](https://img.shields.io/badge/Obsidian-Desktop-705A92?style=flat-square&logo=obsidian&logoColor=white)](https://obsidian.md)
 [![Release](https://img.shields.io/github/v/release/iWuji/Pinakes?style=flat-square&color=577662)](https://github.com/iWuji/Pinakes/releases)
@@ -25,11 +22,8 @@ Read papers, refine notes, and connect ideas in a personal knowledge base you ca
 
 **The paper wiki's organization draws on Andrej Karpathy's [LLM Wiki](docs/llm-wiki.md)** ([original source](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f)). Pinakes builds on its approach of turning source material into an evolving collection of linked notes, adding visual navigation, direct editing, single-file bundle migration, and explicit collaboration conventions for paper research. A complete copy of the original is included in this repository.
 
-## Demo
 
-
-Walkthrough of Home search and draggable shortcut cards, AI `ingest` collaboration, Paper Card with isolated personal reading notes, live relationship graph editing with two-way Markdown sync, native library batch archiving, and `.pinakes.zip` export with read-only SHA-256 diff-preview merge. All examples use public landmark papers.
-
+[Watch the walkthrough](docs/demo.md#english-walkthrough)
 
 ## Make AI-organized knowledge a place for your own thinking
 
@@ -46,14 +40,15 @@ In Pinakes, search or resume reading directly from Home, follow the topic tree t
 ## Features
 
 ### Research Home
+- **Research directions**: see paper counts by category and direction, then open the corresponding list.
 - **Quick search**: built-in fuzzy search with live suggestions across titles, authors, and keywords; automatically merges results from Omnisearch when enabled.
 - **Continue reading**: full-width bookmark bar at the top returns to your last paper and reading position, and follows moved or archived notes automatically.
-- **Shuffle**: recommends a paper on each visit (prioritizing unread papers, then those without an importance rating) so you can browse or open its card right away.
-- **Customizable layout**: drag and drop the six shortcut cards (Graph, Add paper, Reading queue, Topics, Ideas, Library) to arrange them in the order you prefer; the layout is saved locally.
+- **Shuffle**: recommends a paper from unread papers first, followed by papers without an importance rating so you can browse or open its card right away.
+- **Customizable layout**: drag and drop the five shortcuts (Library, Graph, Reading queue, Topics, Ideas) to arrange them in the order you prefer; the layout is saved locally.
 - **Research footprint**: a 365-day activity grid tracking added papers, status updates, and note edits locally, with darker squares showing more active days.
 
 ### Paper card and three-part notes
-- **Structured reading**: open any paper in an immersive Paper Card split into **Overview**, **Paper details**, and **Reading notes**, with your personal notes highlighted separately from AI-organized summaries.
+- **Structured reading**: open any paper in the Paper Card to read **Overview** and **Reading notes**. Open the full note for paper details.
 - **Inline editing**: update reading status, importance, or note sections right inside the card; all changes write straight back to Markdown.
 - **Seamless switching**: jump to the source PDF, the relationship graph, or the full note with one click. Moving from the card to the full note preserves scroll position and offers a quick “Back to paper card” return. Equations, images, and Mermaid diagrams render natively in Obsidian.
 
@@ -68,14 +63,11 @@ In Pinakes, search or resume reading directly from Home, follow the topic tree t
 
 ## Sync, bundles, and migration
 
-Back up, share, or move your library across devices without setting up Git or external AI tools. Open **「同步与打包」** (“Sync & bundle”) from Home or the command palette:
+Use **「管理论文库」** (“Manage library”) on Home to open import/export, AI collaboration, or library checks.
 
-- **Single-file `.pinakes.zip` export**:
-  - **Lightweight notes bundle**: Markdown notes, indexes, and conventions only — small and fast for daily backups, sharing, or syncing notes across machines.
-  - **Full migration bundle**: includes notes and all source PDFs for moving to a new computer or sharing a complete archive.
-  - Optionally bundle a self-contained AI guide (`_pinakes/AI-GUIDE.md` / `AGENTS.md`) so anyone receiving the archive can hand it directly to an AI agent to continue maintaining the library.
-- **Diff preview and safe incremental merge**: before importing a `.pinakes.zip`, Pinakes runs a read-only content comparison showing additions, updates, and conflicts. The default mode keeps local files and merges only new items (never overwriting your edits), with an optional backup-and-replace mode; affected topic indexes are rebuilt automatically.
-- **Optional advanced: Git sync**: expand “Advanced: Git version sync” when you want commit history and remote collaboration — initialize an independent repository, configure a remote, fetch remote status, write custom commit messages, inspect recent commits, and safely abort a rebase on conflict.
+- **Export a `.pinakes.zip` bundle** with a file list, a size estimate, and options for PDFs, attachments, and the AI guide.
+- **Import a ZIP bundle** after reviewing additions and conflicts. Choose between keeping local files and replacing them after backup. Interrupted imports can resume.
+- **AI collaboration** builds an `ingest` prompt with the vault and research direction.
 
 See [Sync, bundles, and connecting a library (Chinese)](docs/guide.md#同步打包与接入论文库).
 
@@ -86,8 +78,8 @@ The current plugin interface and detailed project guides are primarily in Chines
 1. [Install Pinakes](#installation), open an Obsidian vault, and enable the plugin.
 2. Click the **Pinakes icon** in the left sidebar or run **「打开首页」** (“Open Home”) from the command palette.
 3. Click **「添加论文」** (“Add paper”), drop in a PDF (or start with a note outline), review the extracted metadata, and save.
-4. New papers land in **「待归档」** (“Unfiled”). Once you pick a topic, batch-archive from the library list or drag the paper into a topic in the graph tree.
-5. Click a paper to read in the Paper Card, update its status, and write your **「阅读随记」** (“Reading notes”). Use **「同步与打包」** from Home when moving across devices, or hand off to AI below.
+4. Choose a research topic or create one under your own category. Pinakes saves the paper there, and you can browse that direction on Home or in the library sidebar.
+5. Click a paper to read in the Paper Card, update its status, and write your **「阅读随记」** (“Reading notes”). Use **「管理论文库 → 导入与导出」** from Home when moving across devices, or hand off to AI below.
 
 Opening the graph or adding a paper in an empty vault automatically creates the research overview, paper library entry, and unfiled section.
 
@@ -125,7 +117,7 @@ To update, disable the plugin, replace the three files, and enable it again. Kee
 
 ### Starting fresh? Install the complete research vault
 
-Download **`Pinakes-Installer.zip`** from Releases and extract it. Run `install.command` on macOS, `install.bat` on Windows, or `install.sh` on Linux. Open the installed directory in Obsidian and follow the prompts to trust and enable the plugins.
+If your Release includes **`Pinakes-Installer.zip`**, download and extract it. Run `install.command` on macOS, `install.bat` on Windows, or `install.sh` on Linux. Open the installed directory in Obsidian and follow the prompts to trust and enable the plugins.
 
 The complete vault includes the empty library structure, dashboards, note templates, and **Pinakes plus eight companion plugins**. It requires **Obsidian 1.13.3 or later**. Install it into a new directory; see the [full installation guide (Chinese)](docs/installation.md) for details.
 
@@ -135,7 +127,7 @@ Use Pinakes **“Add paper”** as the main import entry. QuickAdd is an optiona
 
 Paper notes, relationships, and reading properties are stored in Markdown files in your vault. Plugin settings, reading history, and Home card order live in `.obsidian/plugins/pinakes-explorer/data.json`, and activity history is stored locally. At your direction, Pinakes copies PDFs, moves paper folders, edits properties and links, and exports `.pinakes.zip` archives locally.
 
-`.pinakes.zip` export, diffing, and merging run entirely locally with no external dependencies. PDF metadata extraction starts with local content and queries the arXiv API only when an arXiv identifier is detected. Git sync invokes local `git` only when you explicitly trigger it. External resources open in the system's default application; SSH entries copy a connection command. Pinakes has no telemetry and does not upload paper text or your vault. When you use an external AI tool, its handling of your material depends on that tool and your settings.
+`.pinakes.zip` export, diffing, and merging run entirely locally with no external dependencies. PDF metadata extraction starts with local content and queries the arXiv API only when an arXiv identifier is detected. External resources open in the system's default application; SSH entries copy a connection command. Pinakes has no telemetry and does not upload paper text or your vault. When you use an external AI tool, its handling of your material depends on that tool and your settings.
 
 ## Documentation and feedback
 

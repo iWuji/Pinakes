@@ -1,9 +1,10 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises'); const os = require('node:os'); const path = require('node:path');
-const { fixture, click, openedModals, getClipboardText, notices } = require('./test-host.cjs');
+const { fixture, click, openedModals, getClipboardText } = require('./test-host.cjs');
 const model = require('../src/main.js');
 const { createLibraryService } = require('../src/library-service.js');
 const createService = (f) => createLibraryService({ app: f.app, plugin: f.plugin, model });
+const directionIndex = 'papers/test/【索引】test.md';
 const source = 'papers/test/【2026】a/【2026】a.md';
 const target = 'papers/test/【2026】b/【2026】b.md';
 const nodes = [{ path: source, basename: '【2026】a' }, { path: target, basename: '【2026】b' }];
@@ -191,41 +192,278 @@ test('Standalone empty-vault Home opens all four native content pages and can cr
   await service.importPaper({ ...payload, file: null, dirName: '_unfiled' });
   await click(home, '阅读队列');
   const queue = f.app.workspace.activeLeaf.view; assert.equal(queue.entries.length, 1);
-  await click(queue, '打开论文卡片'); const reader = f.plugin.browseModal; await reader.opened;
+  await click(queue, queue.visibleEntries[0].title); const reader = f.plugin.browseModal; await reader.opened;
   assert.ok(reader.file.path.includes('imported')); await click(reader, '已读'); await reader.close();
   assert.equal(queue.list.children[0].tag, 'div', 'Read papers leave the active reading queue');
   await click(home, '专题研究'); const topic = f.app.workspace.activeLeaf.view;
   await click(topic, '新建专题'); const modal = openedModals.at(-1);
   modal.contentEl.querySelectorAll('input')[0].value = '研究问题';
-  await click(modal, '创建并打开');
+  await click(modal, '创建');
   assert.equal(modal.nativeClosed, true); assert.ok(f.app.openedFile.path.includes('【Deep Research】'));
+  assert.equal(topic.visibleEntries[0].title, '研究问题');
   await click(home, '研究想法'); const idea = f.app.workspace.activeLeaf.view;
   await click(idea, '记录想法'); const ideaModal = openedModals.at(-1);
   ideaModal.contentEl.querySelectorAll('input')[0].value = '新的方案';
-  await click(ideaModal, '创建并打开');
+  await click(ideaModal, '创建');
   assert.ok(f.app.openedFile.path.includes('【idea】')); assert.equal(model.parseFrontmatter(f.contents.get(f.app.openedFile.path)).stage, '待做');
+  assert.equal(idea.visibleEntries[0].title, '新的方案');
   assert.equal(f.leaves.filter(l => l.type === 'pinakes-explorer-view').length, 0);
 });
+test('Home shows all domains and preserves independent expansion across refresh', async () => {
+  const f = fixture(true);
+  await f.plugin.onload();
+  const service = createService(f);
+  for (let i = 0; i < 7; i++) {
+    const count = i < 2 ? 6 : 4;
+    for (let j = 0; j < count; j++) {
+      await service.createPaperClassification({ domain: '组' + i, direction: '方向' + j });
+    }
+  }
+  const home = await f.plugin.activateHome();
+  const extras = () => home.directionEl.querySelectorAll('div').filter(el => el.classes.has('pnx-home-extra'));
+  assert.equal(home.directionEl.querySelectorAll('article').length, 7);
+  assert.deepEqual(extras().map(el => el.inert), [true, true]);
+  await click(home, '展开其余 2 个');
+  await home.refresh();
+  assert.deepEqual(extras().map(el => el.inert), [false, true]);
+  await click(home, '收起');
+  assert.ok(extras().every(el => el.inert));
+  home.onClose();
+});
+
+test('Home opens both research forms directly and opens each created note', async () => {
+  const f = fixture(true);
+  await f.plugin.onload();
+  const home = await f.plugin.activateHome();
+  for (const [label, kind] of [['新建专题', 'topic'], ['新建想法', 'idea']]) {
+    await click(home, label);
+    const modal = openedModals.at(-1);
+    assert.equal(f.app.workspace.activeLeaf.view, home);
+    modal.contentEl.querySelectorAll('input')[0].value = kind;
+    await click(modal, '创建');
+    assert.equal(model.parseFrontmatter(f.contents.get(f.app.openedFile.path)).kind, kind);
+    await f.plugin.activateHome();
+  }
+});
+
 test('Import dialog retains its form on async failure and closes only after a successful result', async () => {
   const f = await ready(); await f.plugin.onload(); const home = await f.plugin.activateHome();
-  await click(home, '添加论文'); const modal = openedModals.at(-1);
+  await click(home, '新建论文'); const modal = openedModals.at(-1);
   const inputs = modal.contentEl.querySelectorAll('input');
-  inputs.find(i => i.placeholder === String(new Date().getFullYear())).value = '2026';
-  inputs.find(i => (i.placeholder || '').includes('my-paper')).value = 'dialog';
-  inputs.find(i => i.placeholder === '英文原题').value = 'Dialog paper';
+  inputs.find(i => i.getAttribute('aria-label') === '年份').value = '2026';
+  inputs.find(i => i.getAttribute('aria-label') === '文件名').value = 'dialog';
+  inputs.find(i => i.getAttribute('aria-label') === '论文标题').value = 'Dialog paper';
+  await click(modal, 'Test');
   let resolve; let calls = 0;
   modal.onSubmit = async () => { calls++; return new Promise(r => { resolve = r; }); };
-  const save = click(modal, '创建');
+  const save = click(modal, '添加论文');
   await Promise.resolve(); assert.equal(modal.nativeClosed, undefined); assert.equal(calls, 1);
   modal.close(); assert.equal(modal.nativeClosed, undefined, 'Close during writing must not discard form');
   resolve(null); await save;
   assert.equal(modal.nativeClosed, undefined); assert.ok(modal.contentEl.querySelectorAll('input').length > 0);
-  assert.equal(inputs.find(i => i.placeholder === '英文原题').value, 'Dialog paper');
+  assert.equal(inputs.find(i => i.getAttribute('aria-label') === '论文标题').value, 'Dialog paper');
   modal.onSubmit = async (input) => createService(f).importPaper(input);
   await click(modal, '重试导入');
-  assert.ok(modal.contentEl.querySelectorAll('button').some(b => b.textContent === '打开论文卡片'));
-  await click(modal, '打开论文卡片'); assert.equal(modal.nativeClosed, true); await f.plugin.browseModal.opened; assert.ok(f.plugin.browseModal.file.path.includes('dialog')); await f.plugin.browseModal.close();
+  assert.equal(modal.nativeClosed, true);
+  assert.ok([...f.contents.keys()].some(path => path.endsWith('【2026】dialog.md')));
 });
+test('Index display names stay consistent while legacy direction keys still resolve', async () => {
+  const { entityLabel } = require('../src/components/entity-labels.js');
+  assert.equal(entityLabel({ kind: 'root', title: '【索引】研究总览' }), '研究总览');
+  assert.equal(entityLabel({ kind: 'domain', title: '【索引】Earth' }), 'Earth');
+  assert.equal(entityLabel({ kind: 'idea_library', title: '【索引】Ideas' }), '研究想法');
+  assert.equal(entityLabel({ kind: 'direction', title: '3-Point Methods', basename: '【索引】custom-methods' }), '3-Point Methods');
+  assert.equal(entityLabel({ kind: 'paper', title: '【2026】Experiment 01' }), '【2026】Experiment 01');
+
+  const f = fixture(true);
+  await f.plugin.onload();
+  const service = createService(f);
+  const direction = await service.createPaperClassification({ domain: 'Earth', direction: '02-观测方法' });
+  f.contents.set(direction.path, f.contents.get(direction.path).replace('"02-观测方法"', '"【索引】02-观测方法"'));
+  const paper = await service.importPaper({ ...payload, file: null, dirName: direction.dirName });
+  const home = await f.plugin.activateHome();
+  await click(home, '观测方法');
+  const library = f.app.workspace.activeLeaf.view;
+  assert.equal(library.scopeHeading.textContent, 'Earth / 观测方法');
+  assert.equal(library.visibleEntries[0].path, paper.notePath);
+  home.search.value = 'Earth-02';
+  await home.refreshSuggestions();
+  assert.equal(home.searchResults[0].path, direction.path);
+  assert.equal(home.searchResults[0].title, 'Earth / 观测方法');
+  await click(library, library.visibleEntries[0].title);
+  await f.plugin.browseModal.opened;
+  assert.equal(f.plugin.browseModal.breadcrumb.textContent, 'Earth / 观测方法');
+  assert.equal(model.parseFrontmatter(f.contents.get(paper.notePath)).direction, '[[【索引】Earth-02-观测方法]]');
+  await f.plugin.browseModal.close();
+  home.onClose();
+});
+
+test('Research lists display legacy notes and package names without their storage markers', async () => {
+  const f = fixture(true);
+  const topicPath = 'deep-research/tokenization/【Deep Research】语义编码.md';
+  const packagePath = 'ideas/anchor/【索引】SamplePlan 方案包.md';
+  const ideaPath = 'ideas/anchor/【idea】离线验证.md';
+  const ideaText = '---\ntitle: "【idea】离线验证【第一轮】"\nstage: 在做\n---\n\n研究记录\n';
+  await f.app.vault.create('【索引】研究总览.md', '# 研究总览');
+  await f.app.vault.create('deep-research/【索引】深度调研专题总览.md', '# 概览');
+  await f.app.vault.create(topicPath, '---\ntitle: "【Deep Research】语义编码：码本设计"\n---\n');
+  await f.app.vault.create('ideas/【索引】Ideas.md', '# 索引');
+  await f.app.vault.create(packagePath, '---\ntitle: "【索引】SamplePlan 方案包"\n---\n');
+  await f.app.vault.create(ideaPath, ideaText);
+  await f.plugin.onload();
+  const view = await f.plugin.activateLibrary('topic');
+  assert.equal(view.visibleEntries[0].title, '语义编码：码本设计');
+  assert.equal(view.visibleEntries[0].direction, '');
+  assert.equal(view.filterControl.visible, false);
+  assert.equal(view.selects.sort.visible, false);
+  await click(view, '语义编码：码本设计');
+  assert.equal(f.app.openedFile.path, topicPath);
+  await f.plugin.activateLibrary('idea', { q: 'SamplePlan' });
+  assert.equal(view.visibleEntries[0].title, '离线验证【第一轮】');
+  assert.equal(view.visibleEntries[0].direction, 'SamplePlan');
+  await click(view, '离线验证【第一轮】');
+  assert.equal(f.app.openedFile.path, ideaPath);
+  assert.equal(f.contents.get(ideaPath), ideaText);
+});
+
+test('Classification editor saves display names independently of folder names and links', async () => {
+  const f = fixture(true);
+  await f.plugin.onload();
+  const service = createService(f);
+  const direction = await service.createPaperClassification({ domain: 'My research', direction: '02-Methods' });
+  const domainPath = 'papers/【索引】My-research.md';
+  const beforeDomain = f.contents.get(domainPath);
+  const beforeDirection = f.contents.get(direction.path);
+  const home = await f.plugin.activateHome();
+  await click(home, '管理分类');
+  const library = f.app.workspace.activeLeaf.view;
+  await click(library, 'My research');
+  await click(library, '编辑');
+  const editDomain = openedModals.at(-1);
+  await editDomain.opened;
+  const domainName = editDomain.contentEl.querySelectorAll('input')[0];
+  assert.equal(domainName.value, 'My research');
+  domainName.value = "My Lab's R&D";
+  f.fail();
+  await click(editDomain, '保存');
+  assert.equal(editDomain.nativeClosed, undefined);
+  assert.equal(domainName.value, "My Lab's R&D");
+  assert.equal(f.contents.get(domainPath), beforeDomain);
+  await click(editDomain, '保存');
+  assert.equal(editDomain.nativeClosed, true);
+  assert.equal(f.contents.get(domainPath), beforeDomain.replace('"My research"', "'My Lab''s R&D'"));
+  assert.equal(library.scopeHeading.textContent, "My Lab's R&D");
+
+  await click(library, '02-Methods');
+  await click(library, '编辑');
+  const editDirection = openedModals.at(-1);
+  await editDirection.opened;
+  const directionName = editDirection.contentEl.querySelectorAll('input')[0];
+  assert.equal(directionName.value, '02-Methods');
+  directionName.value = '03-实验设计';
+  await click(editDirection, '保存');
+  assert.equal(f.contents.get(direction.path), beforeDirection.replace('"02-Methods"', "'03-实验设计'"));
+  assert.equal(library.filters.scope, direction.path);
+  assert.equal(library.scopeHeading.textContent, "My Lab's R&D / 03-实验设计");
+  await click(library, '编辑');
+  const editIndex = openedModals.at(-1);
+  await editIndex.opened;
+  await click(editIndex, '打开笔记');
+  assert.equal(editIndex.nativeClosed, true);
+  home.onClose();
+});
+
+test('First paper requires a user-defined classification and is indexed under it on save', async () => {
+  const f = fixture(true);
+  await f.plugin.onload();
+  const home = await f.plugin.activateHome();
+  await click(home, '新建论文');
+  const modal = openedModals.at(-1);
+  const input = label => modal.contentEl.querySelectorAll('input').find(node => node.attributes['aria-label'] === label);
+  const pdfInput = modal.contentEl.querySelectorAll('input').find(node => node.attributes.accept);
+  pdfInput.files = [{ ...pdf, name: '【2026】first-paper.pdf', size: 6 }];
+  await pdfInput.events.change();
+  await click(modal, '添加论文');
+  assert.ok(![...f.contents.keys()].some(path => path.includes('first-paper')));
+
+  input('新大类别名称').value = '我的研究';
+  input('新研究方向名称').value = '方向一';
+  await click(modal, '添加论文');
+  const domain = 'papers/【索引】我的研究.md';
+  const dir = 'papers/我的研究-方向一';
+  const direction = dir + '/【索引】我的研究-方向一.md';
+  const note = dir + '/【2026】first-paper/【2026】first-paper.md';
+  const state = await createService(f).snapshot();
+  assert.equal(state.index.nodes.get(domain).parent, 'papers/【索引】papers.md');
+  assert.equal(state.index.nodes.get(direction).parent, domain);
+  assert.equal(state.index.nodes.get(note).parent, direction);
+  assert.equal(model.parseFrontmatter(f.contents.get(note)).direction, '[[【索引】我的研究-方向一]]');
+  assert.ok(f.contents.has(note.replace(/\.md$/, '.pdf')));
+  assert.equal(modal.nativeClosed, true);
+  await f.plugin.browseModal.opened;
+  assert.equal(f.plugin.browseModal.file.path, note);
+  await f.plugin.browseModal.close();
+  assert.match(f.contents.get(direction), /first-paper/);
+  assert.ok(![...f.contents.keys()].some(path => /Earth|Ocean|Physics/.test(path)));
+});
+
+test('Adding a direction to an existing category preserves its index and retries without duplicate links', async () => {
+  const f = fixture(true);
+  const service = createService(f);
+  const initial = await service.createPaperClassification({ domain: 'Physics', direction: 'Optics' });
+  assert.equal(initial.dirName, 'Physics-Optics');
+  const domainPath = 'papers/【索引】Physics.md';
+  await f.app.vault.process(f.app.vault.getAbstractFileByPath(domainPath), text => text + '\n## 我的备注\n\n保留这段内容。\n');
+  await service.createPaperClassification({ domainPath, direction: 'Quantum Mechanics' });
+  await service.createPaperClassification({ domainPath, direction: 'Quantum Mechanics' });
+  const links = model.sectionNoteLinks(f.contents.get(domainPath), ['## 方向']);
+  assert.deepEqual(links, ['【索引】Physics-Optics', '【索引】Physics-Quantum-Mechanics']);
+  assert.match(f.contents.get(domainPath), /## 我的备注\n\n保留这段内容。/);
+  assert.deepEqual(model.sectionNoteLinks(f.contents.get(initial.libraryPath), ['## 大类别']), ['【索引】Physics']);
+});
+
+test('Direction move resumes after one index write fails while preserving note paths and manual content', async () => {
+  const f = fixture(true);
+  const service = createService(f);
+  const first = await service.createPaperClassification({ domain: 'First', direction: 'Origin' });
+  const second = await service.createPaperClassification({ domain: 'Second', direction: 'Spare' });
+  const oldDomain = 'papers/【索引】First.md';
+  const newDomain = 'papers/【索引】Second.md';
+  const note = await service.importPaper({ ...payload, file: null, dirName: first.dirName });
+  const process = f.app.vault.process;
+  f.app.vault.process = async (file, apply) => {
+    if (file.path === oldDomain) throw new Error('interrupted move');
+    return process(file, apply);
+  };
+  await assert.rejects(service.moveDirection(first.path, newDomain), /interrupted/);
+  f.contents.set(oldDomain, f.contents.get(oldDomain) + '\n## 其他记录\n期间新增的描述\n');
+  f.app.vault.process = process;
+  const pending = (await service.pendingOperations())[0];
+  await service.recoverOperation(pending.id);
+  const state = await service.snapshot();
+  assert.equal(state.index.nodes.get(first.path).parent, newDomain);
+  assert.equal(state.index.nodes.get(note.notePath).parent, first.path);
+  assert.match(f.contents.get(oldDomain), /期间新增的描述/);
+  assert.ok(state.index.nodes.has(second.path));
+  assert.deepEqual(await service.pendingOperations(), []);
+});
+
+test('Generated filenames use an ASCII fallback and suffix collisions across directions', async () => {
+  const { slugFromTitle } = require('../src/modals/add-paper-modal.js');
+  const name = slugFromTitle('中文标题');
+  assert.match(name, /^paper-[a-f0-9]{10}$/);
+  assert.equal(slugFromTitle('Research — A / B: Café'), 'research-a-b-cafe');
+  assert.ok(slugFromTitle('long '.repeat(100)).length <= 80);
+  const f = await ready();
+  const service = createService(f);
+  const second = await service.createPaperClassification({ domain: 'Group', direction: 'Topic' });
+  const generated = { ...payload, file: null, slug: name, autoSlug: true, title: '中文标题' };
+  const first = await service.importPaper(generated);
+  const next = await service.importPaper({ ...generated, dirName: second.dirName });
+  assert.match(first.notePath, new RegExp(name + '\\.md$'));
+  assert.match(next.notePath, new RegExp(name + '-2\\.md$'));
+});
+
 test('Creating a research idea first still initializes a usable graph root for later paper import', async () => {
   const f = fixture(true); const service = createService(f);
   await service.createResearchNote('idea', 'First idea');
@@ -241,7 +479,7 @@ test('Native paper list filters year, state, importance, tags and summary withou
   f.contents.set(source, f.contents.get(source).replace('year: 2026', 'year: 2025').replace('importance: 1\n', '').replace('简介a', 'ranking method'));
   const view = await f.plugin.activateLibrary('papers');
   assert.equal(view.entries.length, 2);
-  const filter = async (key, value) => { view.selects[key].value = value; await view.selects[key].events.change(); };
+  const filter = async (key, value) => { view.selects[key].value = value; await click(view, '应用'); };
   await filter('year', '2025'); assert.equal(view.list.children.length, 1); assert.ok(view.list.children[0].querySelectorAll('button')[0].textContent.includes('a'));
   await filter('year', ''); await filter('importance', 'none'); assert.equal(view.list.children.length, 1);
   await filter('importance', ''); view.search.value = 'ranking'; view.search.events.input(); assert.equal(view.list.children.length, 1);
@@ -267,9 +505,9 @@ test('Home and graph navigation reuse the same page without a split', async () =
 });
 test('Late PDF parsing cannot overwrite a newer file selection or manual title', async () => {
   const f = await ready(); await f.plugin.onload(); const home = await f.plugin.activateHome();
-  await click(home, '添加论文'); const modal = openedModals.at(-1);
+  await click(home, '新建论文'); const modal = openedModals.at(-1);
   const input = modal.contentEl.querySelectorAll('input').find(i => i.attributes.accept);
-  const title = modal.contentEl.querySelectorAll('input').find(i => i.placeholder === '英文原题');
+  const title = modal.contentEl.querySelectorAll('input').find(i => i.getAttribute('aria-label') === '论文标题');
   let release; const slow = { name: '2026-first.pdf', size: 8, arrayBuffer: () => new Promise(r => { release = r; }) };
   input.files = [slow]; const first = input.events.change();
   input.files = [{ name: '2026-second.pdf', size: 8, arrayBuffer: async () => new TextEncoder().encode('%PDF-1.4 /Title (Second Paper)').buffer }];
@@ -309,51 +547,6 @@ const servicePrompt = (f) => {
   return createLibraryService({ app: f.app, plugin: f.plugin, model }).attachmentIngestPrompt('/r', { vaultPath: '/v', agentSupported: true });
 };
 const textOf = (el) => el.textContent + el.children.map(textOf).join('');
-// File-system checks finish on later event-loop turns than a single microtask.
-const eventually = async (ready, label) => {
-  for (let i = 0; i < 400 && !ready(); i++) await new Promise((resolve) => setTimeout(resolve, 5));
-  assert.ok(ready(), label);
-};
-// A recording stand-in for git; `fail` names the step that rejects.
-const gitService = (f, fail) => {
-  const calls = [];
-  const service = createLibraryService({ app: f.app, plugin: f.plugin, model, run: async (args, cwd) => {
-    if (fail === 'missing' && args[0] === 'init') throw Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT' });
-    if (fail === args[0]) throw new Error(args[0] === 'commit' ? 'Author identity unknown\n\n*** Please tell me who you are.' : 'disk full');
-    calls.push([args.join(' '), cwd]);
-    if (args[0] === '--no-optional-locks') return '## main\0?? .gitignore\0';
-    if (args[0] === 'remote') return '';
-  } });
-  return { service, calls };
-};
-test('Preflight reports the git state without touching the file system; init writes only the ignore file and commits once', async () => {
-  const f = fixture(); assert.equal((await createService(f).preflightAttachment()).git.status, 'unknown');
-  const outer = await fs.mkdtemp(path.join(os.tmpdir(), 'pinakes-git-')); const base = path.join(outer, 'Library');
-  await fs.mkdir(base); f.app.vault.adapter.getBasePath = () => base;
-  let state = await createService(f).preflightAttachment(); assert.equal(state.git.status, 'none');
-  assert.deepEqual(await fs.readdir(base), []);
-  await fs.mkdir(path.join(outer, '.git'));
-  state = await createService(f).preflightAttachment(); assert.equal(state.git.status, 'nested'); assert.equal(state.git.root, outer);
-  const { service, calls } = gitService(f);
-  const result = await service.initGit(); const ignore = await f.app.vault.adapter.read('.gitignore');
-  assert.equal(result.status, 'nested'); assert.equal(ignore.endsWith('\n'), true);
-  assert.match(ignore, /^\.obsidian\/workspace\.json$/m); assert.match(ignore, /plugins\/\*\/data\.json/);
-  assert.ok(calls.some(([cmd]) => cmd === 'add -A -- :(top,literal).gitignore'));
-  assert.ok(calls.some(([cmd]) => cmd === 'commit -m 初始化论文库'));
-  await fs.mkdir(path.join(base, '.git'));
-  await assert.rejects(service.initGit(), /已经是独立 git 仓库/); assert.equal(calls.filter(([cmd]) => cmd === "init").length, 1);
-  assert.match(servicePrompt(f), /不要执行 commit、push/);
-});
-test('Git init keeps an existing ignore file and reports whether it or the first commit failed', async () => {
-  const outer = await fs.mkdtemp(path.join(os.tmpdir(), 'pinakes-git-')); const base = path.join(outer, 'Library');
-  await fs.mkdir(base); const f = fixture(); f.app.vault.adapter.getBasePath = () => base;
-  await assert.rejects(gitService(f, 'missing').service.initGit(), /没有修改任何文件：没有找到 git 命令/); assert.equal(await f.app.vault.adapter.exists('.gitignore'), false);
-  await f.app.vault.adapter.write('.gitignore', 'private\n');
-  await assert.rejects(gitService(f, 'commit').service.initGit(), /首次提交未完成：Author identity unknown.*Please tell me who you are\. 请先设置 git 的 user\.name 和 user\.email/);
-  const ignore = await f.app.vault.adapter.read('.gitignore');
-  assert.match(ignore, /^private$/m); assert.match(ignore, /^\.trash\/$/m); assert.match(ignore, /^papers\/\*\*\/\*\.pdf$/m);
-  assert.match(ignore, /plugins\/\*\/backups\//);  await assert.rejects(gitService(f, 'add').service.initGit(), /但首次提交未完成：disk full/);
-});
 test('Attaching a regular Markdown folder creates nothing; explicit confirmation builds only missing indexes', async () => {
   const plain = fixture(true); await plain.app.vault.create('普通笔记.md', '自己的 Markdown');
   const bare = await createService(plain).preflightAttachment();
@@ -378,163 +571,47 @@ test('Attachment from the command chooses an existing root and opens the origina
   f.contents.set(source, model.patchScalarField(f.contents.get(source), 'pdf', 'attached.pdf'));
   const original = f.contents.get(source);
   f.app.vault.adapter.getBasePath = () => '/Users/test/Detached Research Vault';
+  assert.ok(!f.plugin.commands.some(command => command.id === 'git-sync'));
   const command = f.plugin.commands.find(command => command.id === 'attach-current-library');
-  const modal = command.callback(); await modal.opened;
-  assert.match(textOf(modal.contentEl), /还没有版本记录/);
-  assert.equal(modal.contentEl.querySelectorAll('button').filter(el => el.textContent === '初始化 git 仓库').length, 1);
-  modal.contentEl.querySelectorAll('input').find(el => el.attributes['aria-label'] === 'Pinakes 源码仓库绝对路径').value = '/Users/test/Pinakes';
-  await click(modal, '复制指令');
+  assert.equal(command.name, '导入与导出');
+  const bundle = command.callback(); await bundle.opened;
+  assert.equal(bundle.titleEl.textContent, '导入与导出');
+  assert.doesNotMatch(textOf(bundle.contentEl), /初始化 Git|图谱根索引/);
+  bundle.close();
+  const ai = f.plugin.openAiGuide(); await ai.opened;
+  ai.contentEl.querySelectorAll('input')[0].value = 'Sample paper';
+  await click(ai, '复制 AI 指令');
+  assert.match(getClipboardText(), /^ingest Sample paper/);
   assert.match(getClipboardText(), /目标知识库.*"\/Users\/test\/Detached Research Vault"/);
-  assert.match(getClipboardText(), /--external/);
+  ai.close();
+  const modal = f.plugin.openLibraryCheck(); await modal.opened;
   const select = modal.contentEl.querySelectorAll('select').find(el => el.attributes['aria-label'] === '图谱根索引');
   select.value = '【索引】自定义.md';
   await click(modal, '打开论文库');
   assert.equal(f.plugin.settings.rootNote, select.value);
   assert.equal(f.contents.get(source), original);
   const view = f.app.workspace.activeLeaf.view;
-  await click(view, '打开 PDF'); assert.equal(f.app.openedFile.path, file);
+  await click(view, view.visibleEntries.find(entry => entry.path === source).title);
+  const card = f.plugin.browseModal; await card.opened;
+  await click(card, 'PDF'); assert.equal(f.app.openedFile.path, file);
+  await card.close();
 });
 
-// A scripted git for sync: `replies` maps a command prefix to stdout.
-const syncBase = require('node:fs').mkdtempSync(path.join(os.tmpdir(), 'pinakes-sync-repo-'));
-require('node:fs').mkdirSync(path.join(syncBase, '.git'));
-function syncService(replies, calls, missing = () => '', app = { vault: { adapter: { getBasePath: () => syncBase } } }, plugin = {}) {
-  return createLibraryService({ app, plugin, model, run: async (args) => {
-    calls.push(args.join(' '));
-    const value = replies[args[0] === '--no-optional-locks' ? 'status --porcelain=v1 -b --untracked-files=all' : args.join(' ')];
-    const reply = typeof value === 'function' ? value() : value;
-    if (reply instanceof Error) throw reply;
-    if (args[0] === "--no-optional-locks" && typeof reply === "string") return reply.replace(/\n/g, "\0");
-    return reply !== undefined ? reply : missing(args);
-  } });
-}
-const gitDir = async () => { const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pinakes-sync-')); await fs.mkdir(path.join(dir, '.git')); return dir; };
-test('Sync preview is read-only and reports branch, uncommitted files and distance to the remote', async () => {
-  const calls = [];
-  const service = syncService({ 'status --porcelain=v1 -b --untracked-files=all': '## main...origin/main [ahead 2, behind 1]\n M papers/a/a.md\n?? papers/b/b.md\n', remote: 'origin\n' }, calls);
-  const preview = await service.syncPreview();
-  assert.deepEqual([preview.branch, preview.changed, preview.ahead, preview.behind, preview.remote, preview.upstream], ['main', 2, 2, 1, 'origin', true]);
-  assert.ok(calls[0].startsWith('--no-optional-locks status')); assert.equal(calls[1], 'remote');
-  assert.equal((await syncService({ 'status --porcelain=v1 -b --untracked-files=all': '## No commits yet on research\n' }, []).syncPreview()).branch, 'research');
-});
-test('Sync commits, pulls and pushes in order, and commits nothing when there is nothing to commit', async () => {
-  const calls = []; let status = '## main...origin/main [ahead 1]\n M papers/a/a.md\n';
-  const service = syncService({ remote: 'origin\n', 'status --porcelain=v1 -b --untracked-files=all': () => status }, calls, () => '');
-  const result = await service.syncLibrary();
-  assert.deepEqual(calls.filter(c => /^(add|commit|pull|push)/.test(c)), [
-    'add -A -- :(top,literal)papers/a/a.md',
-    'commit --only -m 同步论文库：1 个文件 -- :(top,literal)papers/a/a.md',
-    'pull --rebase origin main', 'push origin main']);
-  assert.deepEqual([result.committed, result.pulled, result.pushed, result.changed], [true, true, true, 1]);
-  calls.length = 0; status = '## main...origin/main\n';
-  const uploaded = await service.syncLibrary({ uploadOnly: true });
-  assert.equal(uploaded.pushed, true);
-  assert.equal(uploaded.pulled, false);
-  assert.ok(!calls.some(c => c.startsWith('pull')));
-  calls.length = 0;
-  const idle = await service.syncLibrary();
-  assert.deepEqual(calls.filter(c => /^(add|commit)/.test(c)), []); assert.equal(idle.committed, false); assert.equal(idle.pushed, true);
-  const local = []; const noRemote = syncService({ 'status --porcelain=v1 -b --untracked-files=all': '## notes\n A papers/a/a.md\n', remote: '' },
-    local, () => '');
-  const outcome = await noRemote.syncLibrary({ message: '读完两篇' });
-  assert.deepEqual(local.filter(c => /fetch|pull|push/.test(c)), []); assert.equal(outcome.pushed, false);
-  assert.ok(local.some(c => c.startsWith('commit --only -m 读完两篇')));
-});
-test('Sync stops on a conflict, aborts the rebase and never pushes or merges', async () => {
-  const calls = []; let status = '## main...origin/main [ahead 1]\n M papers/a/a.md\n';
-  const service = syncService({ remote: 'origin\n', 'status --porcelain=v1 -b --untracked-files=all': () => status,
-    'pull --rebase origin main': new Error('CONFLICT (content): Merge conflict in papers/a/a.md') }, calls, () => '');
-  await assert.rejects(service.syncLibrary(), /远程和本地改动了同一处.*本地提交和文件保持原样.*obsidian-git/);
-  assert.ok(calls.includes('rebase --abort')); assert.equal(calls.some(c => c.startsWith('push')), false);
-  assert.equal(calls.filter(c => c.startsWith('commit')).length, 1);
-  calls.length = 0; status = '## main...origin/main\n';
-  const offline = syncService({ remote: 'origin\n', 'status --porcelain=v1 -b --untracked-files=all': () => status,
-    'pull --rebase origin main': new Error('Could not resolve host: github.com') }, calls, () => '');
-  await assert.rejects(offline.syncLibrary(), /但拉取失败：Could not resolve host: github\.com/);
-  assert.equal(calls.some(c => /^(push|rebase)/.test(c)), false);
-  const denied = syncService({ remote: 'origin\n', 'status --porcelain=v1 -b --untracked-files=all': () => status,
-    'push origin main': new Error('Permission denied (publickey)') }, [], () => '');
-  await assert.rejects(denied.syncLibrary(), /但推送失败：Permission denied \(publickey\)/);
-});
-test('Sync refuses a library without its own repository instead of committing into a parent project', async () => {
-  const outer = await fs.mkdtemp(path.join(os.tmpdir(), 'pinakes-sync-')); const base = path.join(outer, 'Library'); await fs.mkdir(base);
-  const f = fixture(); f.app.vault.adapter.getBasePath = () => base; const calls = [];
-  const none = createLibraryService({ app: f.app, plugin: f.plugin, model, run: async (args) => { calls.push(args); } });
-  await assert.rejects(none.syncLibrary(), /还没有 git 仓库/);
-  await fs.mkdir(path.join(outer, '.git'));
-  const nested = createLibraryService({ app: f.app, plugin: f.plugin, model, run: async (args) => { calls.push(args); } });
-  assert.equal((await nested.syncPreview()).status, 'nested');
-  await assert.rejects(nested.syncLibrary(), /没有自己的 git 仓库/); assert.deepEqual(calls, []);
-});
-test('Attachment dialog previews the sync scope, supports commit message/fetch/remote config, and refreshes in place', async () => {
-  const f = await ready(); await f.plugin.onload();
-  const plain = await fs.mkdtemp(path.join(os.tmpdir(), 'pinakes-nogit-')); f.app.vault.adapter.getBasePath = () => plain;
-  f.plugin.openLibraryAttachment(); await openedModals.at(-1).opened;
-  await eventually(() => /PDF 可用文件同步工具管理/.test(textOf(openedModals.at(-1).contentEl)), 'init description explains PDFs and existing ignore files');
-  f.app.vault.adapter.getBasePath = () => syncBase;
-  const calls = []; let status = '## main...origin/main [ahead 1]\n M papers/a/a.md\n?? papers/b/b.md\n';
-  let refreshCalls = 0;
-  const origRefresh = f.plugin.refreshBrowseViews.bind(f.plugin);
-  f.plugin.refreshBrowseViews = async () => { refreshCalls++; return origRefresh(); };
-  f.plugin.library = syncService({
-    remote: 'origin\n',
-    'remote get-url origin': 'https://token@github.com/user/papers.git\n',
-    'log -n 5 --format=%h%x1f%cs%x1f%s': 'abc1234\x1f2026-11-29\x1f初始化论文库\n',
-    'fetch --prune origin': () => { status = '## main...origin/main [ahead 1, behind 2]\n M papers/a/a.md\n?? papers/b/b.md\n'; return ''; },
-    'status --porcelain=v1 -b --untracked-files=all': () => status,
-  }, calls, () => '', f.app, f.plugin);
-  const modalCountBefore = openedModals.length;
-  const modal = f.plugin.openLibraryAttachment(); await modal.opened;
-  await eventually(() => /main 分支/.test(textOf(modal.contentEl)), 'sync preview is shown');
-  let text = textOf(modal.contentEl);
-  assert.match(text, /main 分支/);
-  assert.match(text, /领先 1 · 落后 0.*2 个文件待提交.*papers\/a\/a\.md/);
-  assert.ok(!text.includes('token@'), 'remote credentials must be redacted in UI');
-  assert.match(text, /https:\/\/\*\*\*@github\.com\/user\/papers\.git/);
-  assert.match(text, /最近提交（1）/);
-
-  // Explicit remote check updates ahead/behind in place.
-  await click(modal, '检查远程');
-  await eventually(() => /已检查远程，领先 1 · 落后 2/.test(textOf(modal.contentEl)), 'fetch updates distance in place');
-  assert.equal(openedModals.length, modalCountBefore + 1, 'fetch refreshes in place without reopening');
-
-  // Custom commit message is passed to git commit and sync refreshes in place + updates views.
-  const msgInput = modal.contentEl.querySelectorAll('input').find(el => el.attributes['aria-label'] === '提交说明');
-  assert.ok(msgInput, 'commit message input is rendered');
-  msgInput.value = '新增两篇论文笔记';
-  const before = calls.length;
-  await click(modal, '同步');
-  await eventually(() => notices.some(message => /同步完成 · 2 个文件/.test(message)), 'sync notice shown');
-  assert.ok(calls.slice(before).some(c => c.includes('commit --only -m 新增两篇论文笔记')));
-  assert.ok(calls.slice(before).includes('push origin main'));
-  assert.equal(openedModals.length, modalCountBefore + 1, 'sync refreshes in place without modal flicker');
-  assert.equal(modal.nativeClosed, undefined);
-  assert.ok(refreshCalls >= 1, 'pulled sync refreshes browse views');
-
-  // Idle and local-only states + inline remote setup.
-  status = '## main...origin/main\n'; f.plugin.library = syncService({ remote: 'origin\n', 'status --porcelain=v1 -b --untracked-files=all': () => status }, [], () => '', f.app, f.plugin);
-  f.plugin.openLibraryAttachment(); await openedModals.at(-1).opened;
-  await eventually(() => /领先 0 · 落后 0/.test(textOf(openedModals.at(-1).contentEl)), 'idle preview');
-  text = textOf(openedModals.at(-1).contentEl); assert.match(text, /相对上次获取的远程状态，领先 0 · 落后 0/);
-
-  const remoteCalls = []; let remoteList = '';
-  f.plugin.library = syncService({
-    'status --porcelain=v1 -b --untracked-files=all': '## notes\n',
-    remote: () => remoteList,
-    'remote add origin https://github.com/user/wiki.git': () => { remoteList = 'origin\n'; return ''; },
-    'remote get-url origin': 'https://github.com/user/wiki.git\n',
-  }, remoteCalls, () => '', f.app, f.plugin);
-  const localModal = f.plugin.openLibraryAttachment(); await localModal.opened;
-  await eventually(() => /没有远程仓库/.test(textOf(localModal.contentEl)), 'no-remote preview');
-  await click(localModal, '配置远程');
-  const urlInput = localModal.contentEl.querySelectorAll('input').find(el => el.attributes['aria-label'] === '远程仓库地址');
-  urlInput.value = 'https://github.com/user/wiki.git';
-  await click(localModal, '保存');
-  await eventually(() => /首次推送到 origin/.test(textOf(localModal.contentEl)), 'remote configured in place');
-  assert.ok(remoteCalls.includes('remote add origin https://github.com/user/wiki.git'));
-  await click(localModal, '关闭');
-  assert.equal(localModal.nativeClosed, true, 'Close button in sync dialog must close the modal');
-  for (const opened of openedModals) opened.close();
+test('ZIP exports use distinct destinations and reject missing files without leaving a partial archive', async () => {
+  const f = await ready();
+  const service = createService(f);
+  assert.notEqual(await service.defaultBundlePath(), await service.defaultBundlePath());
+  await f.app.vault.adapter.write('.gitignore', 'local rules');
+  assert.ok(!(await service.previewBundleExport()).paths.includes('.gitignore'));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pinakes-incomplete-'));
+  try {
+    f.app.vault.getFiles = () => [{ path: 'papers/missing.pdf' }];
+    const outputPath = path.join(dir, 'missing.pinakes.zip');
+    await assert.rejects(service.exportBundle({ mode: 'full', outputPath }), /missing.pdf/);
+    assert.deepEqual(await fs.readdir(dir), []);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });
 
 test('Self-contained .pinakes.zip exports notes or full PDFs and merges incrementally without overwriting local edits', async () => {
@@ -609,6 +686,121 @@ test('Self-contained .pinakes.zip exports notes or full PDFs and merges incremen
   // 6. Rejects invalid non-zip buffers cleanly.
   await assert.rejects(dstService.previewBundleImport(Buffer.from('not a zip')), /不是有效的 ZIP/);
   await fs.rm(outDir, { recursive: true, force: true });
+});
+
+test('Bundle resume after a PDF write failure keeps edits and rebuilds the original direction', async () => {
+  const src = await ready();
+  const pdfPath = target.replace(/\.md$/, '.pdf');
+  await src.app.vault.createBinary(pdfPath, await pdf.arrayBuffer());
+  src.app.vault.getFiles = () => [...src.contents.keys()].map(p => src.app.vault.getAbstractFileByPath(p)).filter(Boolean);
+  const staleIndex = src.contents.get(directionIndex);
+  await createService(src).rebuildDirection('papers/test');
+  const { buffer } = await createService(src).exportBundle({ mode: 'full', includeAiGuide: false, outputPath: null });
+  const dst = fixture(true);
+  await dst.app.vault.create(directionIndex, staleIndex);
+  const savedCreateBinary = dst.app.vault.createBinary;
+  dst.app.vault.createBinary = async (path, bytes) => {
+    if (path === pdfPath) throw new Error('simulated disk full');
+    return savedCreateBinary(path, bytes);
+  };
+  await assert.rejects(createService(dst).importBundle(buffer), /simulated disk full/);
+  assert.ok(dst.contents.has(target));
+  assert.equal(dst.contents.get(directionIndex), staleIndex);
+  assert.ok(!dst.contents.has(pdfPath));
+  dst.contents.set(target, dst.contents.get(target) + '\n本地补充的阅读随记');
+  dst.app.vault.createBinary = savedCreateBinary;
+
+  const restarted = createService(dst);
+  const pending = await restarted.pendingOperations();
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].kind, 'bundle');
+  assert.equal((await restarted.previewBundleImport(buffer)).pending, true);
+  const result = await restarted.importBundle(buffer, { conflictPolicy: 'backup-and-replace' });
+  assert.equal(result.added, pending[0].files.length);
+  assert.equal(result.updated, 0);
+  assert.equal(result.skipped, 1);
+  assert.equal(result.directionsRebuilt, 1);
+  assert.deepEqual(result.missingDirections, []);
+  assert.match(dst.contents.get(target), /本地补充的阅读随记/);
+  assert.deepEqual(Buffer.from(dst.contents.get(pdfPath)), Buffer.from(await pdf.arrayBuffer()));
+  assert.match(dst.contents.get(directionIndex), /【2026】b/);
+  assert.deepEqual(await restarted.pendingOperations(), []);
+});
+
+test('Bundle resume after index failure preserves overwrite backups and reports the full import', async () => {
+  const src = await ready();
+  const { buffer } = await createService(src).exportBundle({ mode: 'notes', includeAiGuide: false, outputPath: null });
+  const dst = fixture(true);
+  await dst.app.vault.create(source, 'a local version');
+  const processNote = dst.app.vault.process;
+  dst.app.vault.process = async (file, fn) => {
+    if (file.path === directionIndex) throw new Error('simulated index failure');
+    return processNote(file, fn);
+  };
+  const first = createService(dst);
+  await assert.rejects(first.importBundle(buffer, { conflictPolicy: 'backup-and-replace' }), /simulated index failure/);
+  const [pending] = await first.pendingOperations();
+  assert.equal(pending.nextFile, pending.files.length);
+  const backup = pending.result.backupDir + '/' + source;
+  assert.equal(Buffer.from(await dst.app.vault.adapter.readBinary(backup)).toString(), 'a local version');
+  dst.app.vault.process = processNote;
+
+  const restarted = createService(dst);
+  const preview = await restarted.previewBundleImport(buffer);
+  assert.equal(preview.pending, true);
+  assert.equal(preview.added.length, 0);
+  assert.equal(preview.conflicts.length, 0);
+  const result = await restarted.importBundle(buffer);
+  assert.equal(result.updated, 1);
+  assert.equal(result.added, pending.result.added);
+  assert.equal(result.directionsRebuilt, 1);
+  assert.equal(Buffer.from(await dst.app.vault.adapter.readBinary(backup)).toString(), 'a local version');
+  assert.deepEqual(await restarted.pendingOperations(), []);
+});
+
+test('A standalone empty vault can open migration and restore a bundle from the file picker', async () => {
+  const { buffer } = await createService(await ready()).exportBundle({ mode: 'notes', includeAiGuide: false, outputPath: null });
+  const empty = fixture(true);
+  const modal = empty.plugin.openLibraryAttachment({ importMode: true });
+  await modal.opened;
+  const input = modal.contentEl.querySelectorAll('input').find(node => node.getAttribute('type') === 'file');
+  assert.ok(input);
+  input.files = [{ arrayBuffer: async () => Uint8Array.from(buffer).buffer }];
+  await input.events.change();
+  await click(modal, modal.contentEl.querySelectorAll('button').find(button => /^导入 \d+ 项$/.test(button.textContent)).textContent);
+  assert.ok(empty.contents.has(source));
+  assert.ok(empty.contents.has(directionIndex));
+  assert.match(textOf(modal.contentEl), /已导入 \d+ 项/);
+});
+
+test('Bundle export and import detect changes since the user reviewed the file scope', async () => {
+  const src = await ready();
+  const service = createService(src);
+  const preview = await service.previewBundleExport({ mode: 'notes' });
+  await src.app.vault.create('ordinary note.md', 'Existing Markdown can be previewed.');
+  await assert.rejects(service.exportBundle({ mode: 'notes', expectedPaths: preview.paths, outputPath: null }), /文件范围已变化/);
+  const { buffer } = await service.exportBundle({ mode: 'notes', outputPath: null });
+  const dest = fixture(true);
+  const targetService = createService(dest);
+  const plan = await targetService.previewBundleImport(buffer);
+  await dest.app.vault.create('ordinary note.md', 'New local edit');
+  await assert.rejects(targetService.importBundle(buffer, { conflictPolicy: 'backup-and-replace', expectedPreview: plan.planKey }), /本地文件已变化/);
+  assert.equal(dest.contents.get('ordinary note.md'), 'New local edit');
+  assert.equal(dest.contents.size, 1);
+});
+
+test('ZIP entry with an incorrect declared size fails before anything is written', async () => {
+  const { createZipWriter } = require('../src/library-bundle.js');
+  const writer = await createZipWriter(null);
+  await writer.addFile(source, Buffer.from('Synthetic article. '.repeat(100)));
+  const { buffer } = await writer.finish();
+  const centralDirectory = buffer.readUInt32LE(buffer.length - 22 + 16);
+  assert.equal(buffer.readUInt16LE(centralDirectory + 10), 8);
+  const actualSize = buffer.readUInt32LE(centralDirectory + 24);
+  buffer.writeUInt32LE(actualSize - 1, centralDirectory + 24);
+  const empty = fixture(true);
+  await assert.rejects(createService(empty).importBundle(buffer), /导入未完成/);
+  assert.ok(!empty.contents.has(source));
 });
 
 (async () => {

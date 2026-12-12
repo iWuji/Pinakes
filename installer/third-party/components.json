@@ -1,0 +1,50 @@
+{
+  "dataview": {
+    "version": "0.5.68",
+    "source": "https://github.com/blacksmithgu/obsidian-dataview/tree/0.5.68",
+    "license": "MIT",
+    "licenseSource": "https://github.com/blacksmithgu/obsidian-dataview/blob/0.5.68/LICENSE.txt"
+  },
+  "templater-obsidian": {
+    "version": "2.25.1",
+    "source": "https://github.com/SilentVoid13/Templater/tree/2.25.1",
+    "license": "GNU AGPL v3",
+    "licenseSource": "https://github.com/SilentVoid13/Templater/blob/2.25.1/LICENSE.TXT"
+  },
+  "quickadd": {
+    "version": "2.32.0",
+    "source": "https://github.com/chhoumann/quickadd/tree/2.32.0",
+    "license": "MIT",
+    "licenseSource": "https://github.com/chhoumann/quickadd/blob/2.32.0/LICENSE"
+  },
+  "pdf-plus": {
+    "version": "0.40.31",
+    "source": "https://github.com/ryotaushio/obsidian-pdf-plus/tree/0.40.31",
+    "license": "MIT",
+    "licenseSource": "https://github.com/ryotaushio/obsidian-pdf-plus/blob/0.40.31/LICENSE"
+  },
+  "omnisearch": {
+    "version": "1.31.0",
+    "source": "https://github.com/scambier/obsidian-omnisearch/tree/1.31.0",
+    "license": "GNU GPL v3",
+    "licenseSource": "https://github.com/scambier/obsidian-omnisearch/blob/1.31.0/LICENSE"
+  },
+  "obsidian-front-matter-title-plugin": {
+    "version": "4.2.1",
+    "source": "https://github.com/snezhig/obsidian-front-matter-title/tree/4.2.1",
+    "license": "GNU GPL v3",
+    "licenseSource": "https://github.com/snezhig/obsidian-front-matter-title/blob/4.2.1/LICENSE"
+  },
+  "table-editor-obsidian": {
+    "version": "0.23.2",
+    "source": "https://github.com/tgrosinger/advanced-tables-obsidian/tree/0.23.2",
+    "license": "GNU GPL v3",
+    "licenseSource": "https://github.com/tgrosinger/advanced-tables-obsidian/blob/0.23.2/LICENSE"
+  },
+  "obsidian-latex-suite": {
+    "version": "1.14.1",
+    "source": "https://github.com/artisticat1/obsidian-latex-suite/tree/1.14.1",
+    "license": "MIT",
+    "licenseSource": "https://github.com/artisticat1/obsidian-latex-suite/blob/1.14.1/LICENSE.md"
+  }
+}

@@ -33,7 +33,7 @@ function subsequence(query, value) {
 
 const LINK = /\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\[([^\]\n]+)\]\((<[^>]+>|[^)\n]+)\)/g;
 const FIELDS = [["title", "标题", 100], ["basename", "文件名", 95], ["tags", "标签", 85],
-  ["summary", "简介", 60], ["body", "正文", 25], ["link", "链接目标", 25]];
+  ["authors", "作者", 80], ["direction", "研究方向", 75], ["summary", "简介", 60], ["body", "正文", 25], ["link", "链接目标", 25]];
 const stripFrontmatter = text => String(text || "").replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)?/, "");
 
 function prepareSearchEntry(entry) {
@@ -48,10 +48,11 @@ function prepareSearchEntry(entry) {
     links.push(target);
     return wiki ? alias || target : label;
   });
-  const values = { title: [title], basename: [basename], tags, summary: [summary], body: [visible], link: links };
+  const values = { title: [title], basename: [basename], tags, authors: entry.authors || entry.fm?.authors || [],
+    direction: [entry.direction || entry.fm?.direction || ""], summary: [summary], body: [visible], link: links };
   const fields = Object.fromEntries(Object.entries(values).map(([key, items]) => [key,
     items.map(raw => ({ raw, text: normalize(raw) }))]));
-  const fuzzy = ["title", "basename", "tags"].flatMap(field => fields[field].flatMap(({ raw }) =>
+  const fuzzy = ["title", "basename", "tags", "authors"].flatMap(field => fields[field].flatMap(({ raw }) =>
     [...String(raw).matchAll(/[\p{L}\p{M}\p{N}]+/gu)].map(match => ({ field, word: normalize(match[0]), raw: match[0] }))));
   const initials = words(title).filter(word => /^[a-z]/.test(word) &&
     !["with", "and", "the", "of", "for", "a", "an", "in", "to"].includes(word)).map(word => word[0]).join("");
@@ -141,7 +142,7 @@ function searchExcerpt(entry, query) {
   return (start ? "…" : "") + source.slice(start, start + 150) + (source.length > start + 150 ? "…" : "");
 }
 
-function createPaperSearch({ vault, schema, parseFrontmatter, kindOfPath, fallbackSchema, getOmnisearch, extractOverview, cacheTtlMs = 5 * 60 * 1000 }) {
+function createPaperSearch({ vault, schema, parseFrontmatter, kindOfPath, fallbackSchema, getOmnisearch, extractOverview, directionLabels, cacheTtlMs = 5 * 60 * 1000 }) {
   let version = 0, cache = null, building = null, evictTimer = null;
   const clearEvict = () => { if (evictTimer) { clearTimeout(evictTimer); evictTimer = null; } };
   const touchCache = () => {
@@ -158,6 +159,7 @@ function createPaperSearch({ vault, schema, parseFrontmatter, kindOfPath, fallba
     const stamp = version;
     const promise = (async () => {
       const sc = await schema();
+      const labels = directionLabels?.();
       const scan = sc.scan || fallbackSchema.scan;
       const files = vault.getMarkdownFiles().filter(file =>
         !file.path.split("/").some(segment => (scan.skip_dirs || []).includes(segment)) &&
@@ -174,6 +176,7 @@ function createPaperSearch({ vault, schema, parseFrontmatter, kindOfPath, fallba
           if ((fm.kind || kindOfPath(sc, file.path)) !== "paper") return null;
           const prepared = prepareSearchEntry({ file, path: file.path, basename: file.basename, title: fm.title || file.basename,
             tags: fm.tags || [], summary: fm.summary || "", reading: fm.reading || "未读", year: fm.year || "",
+            authors: fm.authors, direction: labels?.get(file.path.split("/").slice(0, -2).join("/")) || fm.direction || "",
             overview: extractOverview ? extractOverview(content) : "",
             body: content.replace(/^---\r?\n[\s\S]*?\r?\n---/, "") });
           delete prepared.body;

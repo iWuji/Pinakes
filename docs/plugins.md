@@ -18,7 +18,7 @@ Pinakes 本身不依赖其他第三方插件。完整研究库中的看板、模
 
 | 插件与上游来源 | 随包版本 | 最低 Obsidian | 用途与依赖关系 |
 | --- | --- | --- | --- |
-| Pinakes（本项目） | 0.0.0 | 1.7.0 | 研究目录树、关系图、论文导入与属性编辑；不依赖下面的插件 |
+| Pinakes（本项目） | 见根目录 manifest | 1.7.0 | 研究目录树、关系图、论文导入与属性编辑；不依赖下面的插件 |
 | [Dataview](https://github.com/blacksmithgu/obsidian-dataview) | 0.5.68 | 0.13.11 | **看板依赖**：渲染 `_dashboards/` 中的论文表格与阅读队列 |
 | [Templater](https://github.com/silentvoid13/Templater) | 2.25.1 | 1.13.0 | **模板依赖**：执行 `_templates/论文笔记.md` 中的提示、字段生成与文件整理逻辑 |
 | [QuickAdd](https://github.com/chhoumann/quickadd) | 2.32.0 | 1.13.0 | 快速新建笔记；随包「新建论文笔记」配置使用上述模板，需配合 Templater。Pinakes 自带导入入口不依赖它 |
@@ -29,6 +29,8 @@ Pinakes 本身不依赖其他第三方插件。完整研究库中的看板、模
 | [Latex Suite](https://github.com/artisticat1/obsidian-latex-suite) | 1.14.1 | 1.1.0 | 公式输入、片段与自动展开；数学公式渲染由 Obsidian 内置 MathJax 提供 |
 
 因此，**当前完整库建议使用 Obsidian 1.13.3 或以上桌面版**，才能满足所有已启用插件的最低要求。Pinakes 单独安装仍只要求 1.7.0。较旧的 Obsidian 可能无法加载部分配套插件，不能把 Pinakes 的最低版本当作完整库的最低版本。
+
+配套插件的精确源码标签和许可副本见 [分发范围与许可材料](distribution.md)。
 
 ## 按功能选择
 

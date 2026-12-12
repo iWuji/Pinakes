@@ -15,6 +15,8 @@ payload/template,在仓库 installer/ 里直接双击时退回同级 template/�
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import shutil
 import zipfile
 from pathlib import Path
@@ -43,6 +45,8 @@ Advanced Tables、Latex Suite。
 其中看板依赖 Dataview,论文笔记模板依赖 Templater,其余按需启用。
 仅安装 Pinakes 插件本身不要求这些配套插件。
 完整清单与来源:https://github.com/iWuji/Pinakes/blob/main/docs/plugins.md
+包内 THIRD-PARTY.json 记录实际分发文件的哈希、上游版本和许可来源。
+各插件的 LICENSE.txt 位于 payload/template/.obsidian/plugins 对应目录。
 
 可选:命令行工具链需要 Python + `pip install pyyaml`。
 """
@@ -52,6 +56,23 @@ def make_installer(repo: Path, out_dir: Path) -> Path:
     template = repo / "installer" / "template"
     if not template.is_dir():
         raise SystemExit("installer/template/ 不存在:先跑 tools/make_template.py")
+    notices = repo / "installer" / "third-party"
+    components = json.loads((notices / "components.json").read_text(encoding="utf-8"))
+    obsidian = template / ".obsidian"
+    enabled = set(json.loads((obsidian / "community-plugins.json").read_text(encoding="utf-8")))
+    if enabled - {"pinakes-explorer"} != components.keys():
+        raise SystemExit("配套插件与许可清单不一致，请核对 installer/third-party/")
+    for plugin_id, info in components.items():
+        plugin = obsidian / "plugins" / plugin_id
+        manifest = json.loads((plugin / "manifest.json").read_text(encoding="utf-8"))
+        notice = notices / f"{plugin_id}.txt"
+        if manifest["version"] != info["version"] or not notice.is_file() or not notice.stat().st_size:
+            raise SystemExit(f"{plugin_id} 的版本或许可文件需要更新")
+        info["files"] = {
+            name: hashlib.sha256((plugin / name).read_bytes()).hexdigest()
+            for name in ("main.js", "manifest.json", "styles.css")
+        }
+        info["includedLicense"] = f"payload/template/.obsidian/plugins/{plugin_id}/LICENSE.txt"
 
     stage = out_dir / "_stage"
     if stage.exists():
@@ -60,6 +81,9 @@ def make_installer(repo: Path, out_dir: Path) -> Path:
     for f in INSTALLERS:
         shutil.copy2(repo / "installer" / f, stage / f)
     shutil.copytree(template, stage / "payload" / "template")
+    for plugin_id, info in components.items():
+        shutil.copy2(notices / f"{plugin_id}.txt", stage / info["includedLicense"])
+    (stage / "THIRD-PARTY.json").write_text(json.dumps(components, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (stage / "INSTALL.txt").write_text(note_text(), encoding="utf-8")
 
     # 可执行位进 zip(zipfile 不存权限,macOS/Linux 解压后丢执行位 —— 用 external_attr 补)

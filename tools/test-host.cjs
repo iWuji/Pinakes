@@ -39,6 +39,8 @@ class Element {
   get id() { return this.attributes.id; }
   contains(target) { return target === this || this.children.some(child => child.contains(target)); }
   focus() {}
+  getBoundingClientRect() { return { left: 0, right: 400, top: 0, bottom: 700 }; }
+  click() { return this.events.click?.({ target: this }); }
   appendChild(child) { this.children.push(child); return child; }
   animate(frames, options) { const animation = { frames, options, cancel() { this.cancelled = true; } }; this.animations.push(animation); return animation; }
   toggle(show) { this.visible = show; }
@@ -80,6 +82,17 @@ class TFile {
 const notices = [];
 const registeredIcons = new Map();
 let clipboardText = "";
+let activeMenu;
+class Menu {
+  constructor() { this.items = []; }
+  addItem(build) {
+    const item = { setTitle(title) { this.title = title; return this; }, setIcon() { return this; },
+      onClick(action) { this.click = action; return this; } };
+    build(item); this.items.push(item);
+  }
+  showAtPosition() { activeMenu = this; }
+  showAtMouseEvent() { activeMenu = this; }
+}
 const source = fs.readFileSync(path.join(__dirname, '../src/main.js'), 'utf8');
 const moduleStub = { exports: {} };
 const randomMath = Object.create(Math);
@@ -91,14 +104,14 @@ vm.runInNewContext(source, {
   navigator: { clipboard: { writeText: async (text) => { clipboardText = text; } } },
   require: (name) => name === 'obsidian' ? {
     Plugin: PluginStub, ItemView, PluginSettingTab: class {}, SuggestModal: class {},
-    Modal, Component, TFile, Notice: class { constructor(text) { notices.push(text); } },
+    Modal, Menu, Component, TFile, Notice: class { constructor(text) { notices.push(text); } },
     setIcon: () => {}, addIcon: (id, svg) => { registeredIcons.set(id, svg); }, debounce: (fn) => fn,
     MarkdownRenderer: { render: async (app, markdown, el, sourcePath, component) => {
       assert.equal(component.loaded, true);
       el.rendered = markdown;
       el.sourcePath = sourcePath;
     } },
-  } : name === './adapters.js' ? require('../src/adapters.js') : name === './library-service.js' ? require('../src/library-service.js') : name === './library-bundle.js' ? require('../src/library-bundle.js') : name === './reading-session.js' ? require('../src/reading-session.js') : name === './paper-search.js' ? require('../src/paper-search.js') : name === './activity-log.js' ? require('../src/activity-log.js') : require(name),
+  } : name.startsWith('./') ? require(path.resolve(__dirname, '../src', name)) : require(name),
 });
 const Plugin = moduleStub.exports;
 
@@ -184,7 +197,9 @@ function fixture(empty = false) {
         },
         setViewState: async function(state) {
           this.type = state.type; this.view = plugin.views.get(state.type)(this);
-          leaves.push(this); await this.view.onOpen();
+          leaves.push(this);
+          if (state.state) await this.view.setState?.(state.state);
+          await this.view.onOpen();
         },
       }),
     },
@@ -206,15 +221,21 @@ function fixture(empty = false) {
   return { plugin, app, contents, events, leaves, fail: () => { failure = new Error('模拟写入失败'); } };
 }
 async function click(modal, label) {
-  const matchesLabel = (e) => e.textContent === label || e.children.some(matchesLabel);
+  const matchesLabel = (e) => e.textContent === label || e.getAttribute("aria-label") === label || e.children.some(matchesLabel);
   const b = modal.contentEl.querySelectorAll('button').find(matchesLabel);
   assert.ok(b, `Missing button: ${label}`);
   assert.equal(b.disabled, false, `${label} disabled`);
-  await b.events.click();
+  await b.click();
 }
 async function open(plugin) { plugin.openBrowse(); const modal = plugin.browseModal; await modal.opened; return modal; }
 
-module.exports = { fixture, open, click, Element, Plugin, ItemView, notices, registeredIcons, openedModals,
+async function clickMenu(modal, trigger, label) {
+  await click(modal, trigger);
+  const item = activeMenu.items.find(item => item.title === label);
+  assert.ok(item, `Missing menu item ${label}`);
+  await item.click();
+}
+module.exports = { fixture, open, click, clickMenu, Element, Plugin, ItemView, notices, registeredIcons, openedModals,
   getClipboardText() { return clipboardText; },
   setReducedMotion(value) { reducedMotion = value; },
   getItemViewConstructions() { return itemViewConstructions; },
