@@ -6,7 +6,7 @@
 
 For researchers who read papers in Obsidian. Keep PDFs, paper overviews, and personal reading notes in a local research library you can maintain with AI.
 
-**[Install the standard plugin](#installation)** · Open Pinakes Home, select **Add your first paper**, create a category and topic, then choose a PDF to start reading.
+**[Install the standard plugin](#installation)** · Open Pinakes Home, click the document icon **「新建论文」**, create a category and research direction, then choose a PDF to start reading.
 
 [![Obsidian Desktop](https://img.shields.io/badge/Obsidian-Desktop-705A92?style=flat-square&logo=obsidian&logoColor=white)](https://obsidian.md)
 [![Release](https://img.shields.io/github/v/release/iWuji/Pinakes?style=flat-square&color=577662)](https://github.com/iWuji/Pinakes/releases)
@@ -40,12 +40,14 @@ In Pinakes, search or resume reading directly from Home, follow the topic tree t
 ## Features
 
 ### Research Home
-- **Research directions**: see paper counts by category and direction, then open the corresponding list.
-- **Quick search**: built-in fuzzy search with live suggestions across titles, authors, and keywords; automatically merges results from Omnisearch when enabled.
-- **Continue reading**: full-width bookmark bar at the top returns to your last paper and reading position, and follows moved or archived notes automatically.
-- **Shuffle**: recommends a paper from unread papers first, followed by papers without an importance rating so you can browse or open its card right away.
-- **Customizable layout**: drag and drop the five shortcuts (Library, Graph, Reading queue, Topics, Ideas) to arrange them in the order you prefer; the layout is saved locally.
-- **Research footprint**: a 365-day activity grid tracking added papers, status updates, and note edits locally, with darker squares showing more active days.
+
+The three **+** icons at the top right open a form directly. From left to right, use the document for a paper, the book for a Deep Research topic, and the light bulb for an idea. Hover over an icon to see its name.
+
+- **Browse by direction.** Home shows every category, up to four per row. Each card shows four directions first, prioritizing recent ones. Expand a card to see the rest, or select a direction to browse its papers.
+- **Edit names.** Select a category or direction in the library and click **「编辑」** beside its title. You can use short names like `Earth`. Pinakes saves the display name in the index note’s `title` field.
+- **Search and resume.** Search by title, author, keyword, or direction. Home also offers a shortcut back to your last reading position.
+- **Shuffle.** Preview the opening lines of a paper’s overview. Click **「换一篇」** for another suggestion or **「读这一篇」** to open the paper card. Unread papers come first.
+- **Shortcuts and activity.** Drag the five shortcuts to reorder them. The activity calendar tracks additions, status changes, and edits locally over the past year.
 
 ### Paper card and three-part notes
 - **Structured reading**: open any paper in the Paper Card to read **Overview** and **Reading notes**. Open the full note for paper details.
@@ -59,11 +61,11 @@ In Pinakes, search or resume reading directly from Home, follow the topic tree t
 
 ### Relationship graph and topic tree
 - **Visual connections**: browse and drag papers across the research topic tree, and inspect or edit extensions, reuse, competing approaches, and conflicting conclusions on the graph.
-- **Two-way sync**: editing properties or relationships in the graph writes directly back to the underlying Markdown files, while keeping the graph view focused and uncluttered.
+- **Direct editing** editing properties or relationships in the graph writes directly back to the underlying Markdown files, while keeping the graph view focused and uncluttered.
 
 ## Sync, bundles, and migration
 
-Use **「管理论文库」** (“Manage library”) on Home to open import/export, AI collaboration, or library checks.
+To sync across devices, open **「⋯ → 导入与导出」** on Home. Export a `.pinakes.zip` file, transfer it to the other device, then import it into the destination vault. Each export creates a separate file.
 
 - **Export a `.pinakes.zip` bundle** with a file list, a size estimate, and options for PDFs, attachments, and the AI guide.
 - **Import a ZIP bundle** after reviewing additions and conflicts. Choose between keeping local files and replacing them after backup. Interrupted imports can resume.
@@ -77,7 +79,7 @@ The current plugin interface and detailed project guides are primarily in Chines
 
 1. [Install Pinakes](#installation), open an Obsidian vault, and enable the plugin.
 2. Click the **Pinakes icon** in the left sidebar or run **「打开首页」** (“Open Home”) from the command palette.
-3. Click **「添加论文」** (“Add paper”), drop in a PDF (or start with a note outline), review the extracted metadata, and save.
+3. Click **「新建论文」** (“New paper”), drop in a PDF (or start with a note outline), review the extracted metadata, and save.
 4. Choose a research topic or create one under your own category. Pinakes saves the paper there, and you can browse that direction on Home or in the library sidebar.
 5. Click a paper to read in the Paper Card, update its status, and write your **「阅读随记」** (“Reading notes”). Use **「管理论文库 → 导入与导出」** from Home when moving across devices, or hand off to AI below.
 
