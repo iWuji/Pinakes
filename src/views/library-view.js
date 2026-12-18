@@ -3,11 +3,12 @@
 const { directionCatalog, directionPicker } = require("../components/directions.js");
 const { entityLabel } = require("../components/entity-labels.js");
 const { prepareSearchEntry, searchEntries, formatSearchEvidence } = require("../paper-search.js");
+const { buildResearchData, renderResearchTree, renderResearchOverview, renderResearchDocument } = require("./research-workspace.js");
 
-function createLibraryView({ ItemView, Notice, Modal, debounce, setIcon, LIBRARY_VIEW_TYPE, PINAKES_ICON_ID, READING_UNREAD, DEFAULT_SCHEMA, LibraryActions, libraryService, parseFrontmatter, kindOfPath, mkBtn, styleModal, viewDirectionCatalog, animateContent }) {
+function createLibraryView({ ItemView, Notice, Modal, debounce, setIcon, LIBRARY_VIEW_TYPE, PINAKES_ICON_ID, READING_UNREAD, DEFAULT_SCHEMA, LibraryActions, libraryService, parseFrontmatter, kindOfPath, mkBtn, styleModal, viewDirectionCatalog, animateContent, Component, MarkdownRenderer, splitFrontmatter, patchScalarField, hasReadableSection, IDEA_STAGES }) {
   return class LibraryView extends ItemView {
     constructor(leaf, plugin) {
-      super(leaf); this.plugin = plugin; this.mode = "papers"; this.filters = {}; this.version = 0; this.closed = false; this.selectedPapers = new Set();
+      super(leaf); this.plugin = plugin; this.mode = "papers"; this.filters = {}; this.version = 0; this.closed = false; this.selectedPapers = new Set(); this.docRenderer = null;
     }
     getViewType() { return LIBRARY_VIEW_TYPE; }
     getDisplayText() { return ({ papers: "论文库", queue: "阅读队列", topic: "专题研究", idea: "研究想法" })[this.mode]; }
@@ -30,7 +31,7 @@ function createLibraryView({ ItemView, Notice, Modal, debounce, setIcon, LIBRARY
         if (["papers", "queue"].includes(this.mode)) {
           const actions = new LibraryActions(this.app, this.plugin);
           await actions.openAddPaper({ directionPath: this.catalog?.byPath.has(this.filters.scope) ? this.filters.scope : undefined, domainPath: this.catalog?.byDomain.has(this.filters.scope) ? this.filters.scope : undefined });
-        } else this.plugin.openResearchNoteForm(this.mode);
+        } else this.plugin.openResearchNoteForm(this.mode, this.filters.scope || "");
       }));
       this.tabs = root.createDiv({ cls: "pnx-library-tabs" });
       for (const [mode, label] of [["papers", "论文库"], ["topic", "专题研究"], ["idea", "研究想法"]]) {
@@ -48,7 +49,8 @@ function createLibraryView({ ItemView, Notice, Modal, debounce, setIcon, LIBRARY
       });
       this.tree = this.navigation.createEl("nav", { attr: { "aria-label": "浏览论文库" } });
       this.domainFold = new Set();
-      const pane = layout.createDiv({ cls: "pnx-library-pane" });
+      this.archiveTreeExpanded = new Set();
+      const pane = this.pane = layout.createDiv({ cls: "pnx-library-pane" });
       this.scopeHeader = pane.createDiv({ cls: "pnx-library-scope" });
       this.scopeHeading = this.scopeHeader.createEl("h3");
       this.scopeEdit = this.scopeHeader.createEl("button", { cls: "pnx-library-scope-edit", attr: { type: "button" } });
@@ -84,12 +86,34 @@ function createLibraryView({ ItemView, Notice, Modal, debounce, setIcon, LIBRARY
       try { await action(); }
       catch (error) { if (!this.closed) this.result.setText(error.message); new Notice(error.message); }
     }
+    setDocRenderer(comp) {
+      if (this.docRenderer) this.plugin.removeChild(this.docRenderer);
+      this.docRenderer = comp || null;
+    }
+    isResearchMode() { return this.mode === "topic" || this.mode === "idea"; }
+    openResearchMenu(event, entry, anchor) {
+      this.plugin.showMenu(event, [
+        ["编辑", "pencil", () => this.plugin.openResearchAction(entry, "edit")],
+        ["打开原文", "file-text", () => this.openFile(entry.path)],
+        [entry.kind === "topic" ? "新建子专题" : "新建子想法", "plus", () => this.plugin.openResearchNoteForm(this.mode, entry.path)],
+        [entry.fm.archived ? "取消归档" : "归档", entry.fm.archived ? "archive-restore" : "archive",
+          () => this.run(() => this.plugin.openResearchAction(entry, "archive"))],
+        ["删除", "trash-2", () => this.plugin.openResearchAction(entry, "delete")],
+      ], anchor);
+    }
     async showMode(mode, initialFilters = {}) {
+      this.archiveOpen = false;
+      this.setDocRenderer(null);
       this.mode = mode; this.selectedPapers.clear(); this.filters = { reading: mode === "queue" ? "active" : "", q: "", year: "", direction: "", importance: "", tag: "", sort: "year", ...initialFilters };
       const papers = mode === "papers" || mode === "queue";
+      const isResearch = !papers;
       this.heading.setText(papers ? "论文库" : this.getDisplayText());
-      this.navigation.toggle(papers);
+      this.navigation.toggle(true);
+      this.navigation.toggleClass("is-research", isResearch);
+      if (this.pane) this.pane.toggleClass("is-research", isResearch);
       this.scopeHeader.toggle(papers);
+      this.navigationToggle.setText(papers ? "浏览研究方向" : mode === "topic" ? "浏览专题目录" : "浏览想法目录");
+      this.tree.setAttribute("aria-label", papers ? "浏览论文库" : mode === "topic" ? "浏览专题目录" : "浏览想法目录");
       this.add.setText(mode === "topic" ? "新建专题" : mode === "idea" ? "记录想法" : "添加论文");
       for (const tab of this.tabs.querySelectorAll("button")) {
         const current = tab.getAttribute("data-mode") === (mode === "queue" ? "papers" : mode);
@@ -142,20 +166,24 @@ function createLibraryView({ ItemView, Notice, Modal, debounce, setIcon, LIBRARY
         this.state = state;
         this.catalog = catalog;
         this.plugin.directionCatalog = this.catalog;
-        this.entries = state.records.map((r) => {
-          const fm = parseFrontmatter(r.content);
-          const node = state.index.nodes.get(r.path);
-          const kind = fm.kind || kindOfPath(state.schema, r.path);
-          const title = kind === "paper" ? fm.title || r.basename : entityLabel({ kind, title: fm.title, basename: r.basename });
-          const parent = state.index.nodes.get(node?.parent);
-          const packageName = parent?.kind === "idea_package" ? entityLabel(parent) : "";
-          const direction = kind === "paper" ? this.catalog.byPaper.get(r.path)?.fullLabel || entityLabel(parent)
-            : packageName === title ? "" : packageName;
-          return prepareSearchEntry({ ...r, fm, node, kind, title, direction });
-        }).filter((r) => r.kind === (this.mode === "topic" ? "topic" : this.mode === "idea" ? "idea" : "paper"));
         const papers = this.mode === "papers" || this.mode === "queue";
+        if (!papers) {
+          this.research = buildResearchData(this.mode, state, { parseFrontmatter, kindOfPath });
+          this.entries = this.research.entries;
+        } else {
+          this.research = null;
+          this.entries = state.records.map((r) => {
+            const fm = parseFrontmatter(r.content);
+            const node = state.index.nodes.get(r.path);
+            const kind = fm.kind || kindOfPath(state.schema, r.path);
+            const title = fm.title || r.basename;
+            const parent = state.index.nodes.get(node?.parent);
+            const direction = this.catalog.byPaper.get(r.path)?.fullLabel || entityLabel(parent);
+            return prepareSearchEntry({ ...r, fm, node, kind, title, direction });
+          }).filter((r) => r.kind === "paper");
+        }
         const years = [...new Set(this.entries.map(r => r.fm.year).filter(Boolean))].sort().reverse();
-        const tags = [...new Set(this.entries.flatMap(r => r.fm.tags || []))].sort();
+        const tags = [...new Set((this.research ? this.research.allDocs : this.entries).flatMap(r => r.fm.tags || []))].sort();
         this.filterControl.toggle(papers || tags.length > 0);
         this.selects.sort.toggle(papers || years.length > 0);
         const paths = new Set(this.entries.map((r) => r.path));
@@ -174,7 +202,7 @@ function createLibraryView({ ItemView, Notice, Modal, debounce, setIcon, LIBRARY
           select.value = this.filters[key];
         }
         this.renderNavigation();
-        this.renderResults();
+        await this.renderResults();
         const scope = `${this.mode}:${this.filters.scope || ""}`;
         if (this.presentedScope !== scope) {
           this.presentedScope = scope;
@@ -185,24 +213,44 @@ function createLibraryView({ ItemView, Notice, Modal, debounce, setIcon, LIBRARY
     applyFilters() {
       this.pageSize = 60;
       this.list.scrollTop = 0;
-      this.renderResults();
+      return this.renderResults();
     }
 
     renderNavigation() {
       this.tree.empty();
-      if (this.mode !== "papers" && this.mode !== "queue") return;
-      const { domains, other, unfiled } = this.catalog;
       const current = this.filters.scope || "";
       const select = (parent, title, count, scope, mode = "papers", icon) => {
         const on = current === scope && this.mode === mode;
-        const button = parent.createEl("button", { cls: "pnx-library-scope-button", attr: { "aria-current": on ? "page" : "false" } });
+        const button = parent.createEl("button", { cls: "pnx-library-scope-button", attr: { "aria-current": on ? "page" : "false", title } });
         button.toggleClass("is-on", on);
         if (icon) setIcon(button.createSpan({ cls: "pnx-library-scope-icon", attr: { "aria-hidden": "true" } }), icon);
         button.createSpan({ cls: "pnx-library-scope-label", text: title });
-        button.createSpan({ cls: "pnx-direction-count", text: String(count) });
+        if (count !== "" && count != null) button.createSpan({ cls: "pnx-direction-count", text: String(count) });
         button.addEventListener("click", () => this.run(() => this.showMode(mode, { scope })));
         return button;
       };
+      if (this.isResearchMode() && this.research) {
+        renderResearchTree(this.tree, this.research, {
+          currentScope: current,
+          domainFold: this.domainFold,
+          archiveExpanded: this.archiveTreeExpanded,
+          onSelect: path => this.run(() => this.showMode(this.mode, { scope: path })),
+          onToggleFold: path => {
+            const opening = this.domainFold.delete(path);
+            if (!opening) this.domainFold.add(path);
+            return opening;
+          },
+          onToggleArchive: () => {
+            const opening = !this.archiveTreeExpanded.delete(this.mode);
+            if (opening) this.archiveTreeExpanded.add(this.mode);
+            return opening;
+          },
+          onCreate: parentPath => this.plugin.openResearchNoteForm(this.mode, parentPath),
+          mkBtn, setIcon, animateContent,
+        });
+        return;
+      }
+      const { domains, other, unfiled } = this.catalog;
       select(this.tree, "全部论文", this.entries.length, "", "papers", "library");
       select(this.tree, "阅读队列", this.entries.filter(entry => [undefined, "", READING_UNREAD, "在读"].includes(entry.fm.reading)).length, "", "queue", "list-todo");
       if (unfiled) select(this.tree, "待归档", unfiled.count, unfiled.path, "papers", "inbox");
@@ -284,12 +332,60 @@ function createLibraryView({ ItemView, Notice, Modal, debounce, setIcon, LIBRARY
       this.archive.disabled = !this.selectedPapers.size;
     }
 
-    renderResults() {
+    async renderResults() {
       if (!this.entries) return;
+      if (this.isResearchMode() && this.research) {
+        this.batchBar.toggle(false);
+        const selected = this.filters.scope ? this.research.byPath.get(this.filters.scope) : null;
+        const filtering = Boolean(this.filters.q.trim() || this.filters.tag);
+        this.controls.toggle(!selected);
+        this.chips.toggle(!selected);
+        this.result.toggle(!selected);
+        this.list.empty();
+        this.list.toggleClass("is-doc", Boolean(selected));
+        if (selected) {
+          this.visibleEntries = [selected];
+          await renderResearchDocument(this.list, selected, this.research, {
+            app: this.app, plugin: this.plugin, Component, MarkdownRenderer, splitFrontmatter,
+            patchScalarField, hasReadableSection, IDEA_STAGES, setIcon, Notice,
+            onNavigate: path => this.run(() => this.showMode(this.mode, { scope: path })),
+            onCreateChild: parentPath => this.plugin.openResearchNoteForm(this.mode, parentPath),
+            onOpenFile: path => this.openFile(path),
+            onOpenAction: (entry, action) => this.plugin.openResearchAction(entry, action),
+            onOpenMenu: (event, entry, anchor) => this.openResearchMenu(event, entry, anchor),
+            onRefresh: () => this.refresh(),
+            setRenderer: comp => this.setDocRenderer(comp),
+          });
+        } else {
+          this.setDocRenderer(null);
+          this.renderChips();
+          this.visibleEntries = renderResearchOverview(this.list, this.research, {
+            query: this.filters.q,
+            tag: this.filters.tag,
+            archiveOpen: this.archiveOpen,
+            onToggleArchive: open => { this.archiveOpen = open; },
+            onOpenDoc: path => this.run(() => this.showMode(this.mode, { scope: path })),
+            onOpenMenu: (event, entry, anchor) => this.openResearchMenu(event, entry, anchor),
+            setIcon,
+          });
+          const countLabel = this.mode === "topic" ? "个专题" : "条想法";
+          this.result.setText(filtering
+            ? `${this.visibleEntries.length} ${countLabel}`
+            : `${this.research.activeRoots.length} 个${this.mode === "topic" ? "专题" : "项目"} · 共 ${this.entries.length} ${countLabel}`);
+        }
+        return;
+      }
+      this.list.toggleClass("is-doc", false);
+      this.controls.toggle(true);
+      this.chips.toggle(true);
+      this.result.toggle(true);
+      this.setDocRenderer(null);
       this.renderChips();
       const f = this.filters;
       const q = f.q.trim().toLowerCase();
-      const scoped = f.scope ? this.entries.filter(entry => this.catalog.byPaper.get(entry.path)?.path === f.scope || this.catalog.byPaper.get(entry.path)?.groupPath === f.scope) : this.entries;
+      const scoped = f.scope
+        ? this.entries.filter(entry => this.catalog.byPaper.get(entry.path)?.path === f.scope || this.catalog.byPaper.get(entry.path)?.groupPath === f.scope)
+        : this.entries;
       const ranked = q ? searchEntries(scoped, q) : [];
       const matches = new Map(ranked.map(result => [result.entry.path, result]));
       const entries = scoped.filter((r) => {
@@ -314,8 +410,11 @@ function createLibraryView({ ItemView, Notice, Modal, debounce, setIcon, LIBRARY
           this.mode === "topic" ? "暂无专题" : this.mode === "idea" ? "暂无想法" : "暂无论文");
         return;
       }
-      for (const entry of entries.slice(0, this.pageSize)) {
-        const row = this.list.createEl("article", { cls: "pnx-library-row" });
+      const research = this.mode === "idea" || this.mode === "topic";
+      const archived = research ? entries.filter(e => e.fm.archived) : [];
+      const active = archived.length ? entries.filter(e => !e.fm.archived) : entries;
+      const renderRow = (parent, entry) => {
+        const row = parent.createEl("article", { cls: "pnx-library-row" });
         if (entry.kind === "paper") {
           row.setAttribute("draggable", "true");
           row.addEventListener("dragstart", event => {
@@ -326,10 +425,6 @@ function createLibraryView({ ItemView, Notice, Modal, debounce, setIcon, LIBRARY
             }
           });
           row.addEventListener("dragend", () => { this.draggedPaper = null; });
-          row.addEventListener("contextmenu", event => {
-            event.preventDefault();
-            this.plugin.openPaperMenu(event, entry.path);
-          });
           const choose = row.createEl("input", { type: "checkbox", attr: { "aria-label": `选择 ${entry.title}` } });
           choose.checked = this.selectedPapers.has(entry.path);
           choose.addEventListener("change", () => {
@@ -338,15 +433,15 @@ function createLibraryView({ ItemView, Notice, Modal, debounce, setIcon, LIBRARY
           });
         }
         const title = row.createEl("button", { cls: "pnx-library-title" }); title.setText(entry.title);
-        title.addEventListener("click", () => entry.kind === "paper" ? this.openCard(entry.path) : this.openFile(entry.path));
+        title.addEventListener("click", () => entry.kind === "paper" ? this.openCard(entry.path) : this.plugin.openResearchAction(entry, "card"));
         const infoEl = row.createDiv({ cls: "pnx-library-info" });
         const metaParts = [entry.fm.year, entry.direction].filter(Boolean);
         if (metaParts.length) infoEl.createSpan({ cls: "pnx-library-meta-text" }).setText(metaParts.join(" · "));
-        const badgeText = entry.kind === "idea" ? entry.fm.stage || "待做" : entry.kind === "paper" ? entry.fm.reading || READING_UNREAD : "";
+        const badgeText = entry.kind === "idea" ? entry.fm.stage || "待做" : entry.kind === "paper" ? entry.fm.reading || READING_UNREAD : entry.fm.research_status || "待调研";
         if (badgeText) {
           const tone = badgeText === "精读" || badgeText === "已发表" ? "is-strong"
-            : badgeText === "已读" || badgeText === "已成稿" || badgeText === "已投稿" ? "is-done"
-            : badgeText === "在读" || badgeText === "在做" ? "is-active" : "is-muted";
+            : badgeText === "已完成" || badgeText === "已读" || badgeText === "已成稿" || badgeText === "已投稿" ? "is-done"
+            : badgeText === "调研中" || badgeText === "在读" || badgeText === "在做" ? "is-active" : "is-muted";
           infoEl.createSpan({ cls: `pnx-pill-status ${tone}` }).setText(badgeText);
         }
         if (entry.kind === "paper" && entry.fm.venue) infoEl.createSpan({ cls: "pnx-venue" }).setText(entry.fm.venue);
@@ -358,18 +453,40 @@ function createLibraryView({ ItemView, Notice, Modal, debounce, setIcon, LIBRARY
           if (evidence.label) row.createDiv({ cls: "pnx-library-info pnx-library-evidence" }).setText("命中" + evidence.label);
           if (evidence.excerpt || entry.fm.summary) row.createEl("p").setText(evidence.excerpt || entry.fm.summary);
         } else if (entry.fm.summary) row.createEl("p").setText(entry.fm.summary);
-        if (entry.kind === "paper") {
-          const more = row.createEl("button", { cls: "pnx-library-row-more", attr: { "aria-label": "论文操作", title: "论文操作" } });
-          setIcon(more, "ellipsis");
-          more.addEventListener("click", event => this.plugin.openPaperMenu(event, entry.path, more));
-        }
-      }
-      if (entries.length > this.pageSize) {
-        this.list.createEl("button", { cls: "pnx-library-next-page", text: `再显示 ${Math.min(60, entries.length - this.pageSize)} 篇` })
+        const actionsLabel = entry.kind === "paper" ? "论文操作" : entry.kind === "topic" ? "专题操作" : "想法操作";
+        const more = row.createEl("button", { cls: "pnx-library-row-more", attr: { "aria-label": actionsLabel, title: actionsLabel } });
+        setIcon(more, "ellipsis");
+        const openMenu = (event, anchor) => {
+          if (entry.kind === "paper") return this.plugin.openPaperMenu(event, entry.path, anchor);
+          this.plugin.showMenu(event, [
+            ["编辑", "pencil", () => this.plugin.openResearchAction(entry, "edit")],
+            ["打开原文", "file-text", () => this.openFile(entry.path)],
+            [entry.kind === "topic" ? "新建子专题" : "新建子想法", "plus", () => this.plugin.openResearchNoteForm(entry.kind, entry.path)],
+            [entry.fm.archived ? "取消归档" : "归档", entry.fm.archived ? "archive-restore" : "archive",
+              () => this.run(() => this.plugin.openResearchAction(entry, "archive"))],
+            ["删除", "trash-2", () => this.plugin.openResearchAction(entry, "delete")],
+          ], anchor);
+        };
+        more.addEventListener("click", event => openMenu(event, more));
+        row.addEventListener("contextmenu", event => {
+          event.preventDefault();
+          openMenu(event);
+        });
+      };
+      for (const entry of active.slice(0, this.pageSize)) renderRow(this.list, entry);
+      if (active.length > this.pageSize) {
+        this.list.createEl("button", { cls: "pnx-library-next-page", text: `再显示 ${Math.min(60, active.length - this.pageSize)} 篇` })
           .addEventListener("click", () => {
             const top = this.list.scrollTop;
             this.pageSize += 60; this.renderResults(); this.list.scrollTop = top;
           });
+      }
+      if (archived.length) {
+        const group = this.list.createEl("details", { cls: "pnx-research-archive" });
+        group.createEl("summary", { text: `已归档 · ${archived.length}` });
+        group.open = !!this.archiveOpen;
+        group.addEventListener("toggle", () => { this.archiveOpen = group.open; });
+        for (const entry of archived) renderRow(group, entry);
       }
     }
 
@@ -428,7 +545,7 @@ function createLibraryView({ ItemView, Notice, Modal, debounce, setIcon, LIBRARY
         modal.open();
       });
     }
-    onClose() { this.closed = true; ++this.version; this.contentEl.empty(); }
+    onClose() { this.closed = true; ++this.version; this.setDocRenderer(null); this.contentEl.empty(); }
   };
 }
 

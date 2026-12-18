@@ -50,7 +50,7 @@ SCHEMA: dict | None = None
 UNKNOWN_FIELD_USES: dict[str, int] = {}
 # 这些 kind 的语义稳定、可从路径可靠推断，不强制写 `kind` 字段。
 LEGACY_KINDS = {"paper", "direction", "domain", "library",
-                "topic_library", "topic", "idea_library", "idea_package", "idea"}
+                "topic_library", "topic_package", "topic", "idea_library", "idea_package", "idea"}
 
 
 def _load_schema(root: Path) -> dict | None:
@@ -104,7 +104,7 @@ INVERSE_FIELDS = {spec["inverse"] for spec in RELATIONS.values()
                   if not spec.get("symmetric")}
 KNOWN_FIELDS = set(REQUIRED_FIELDS + RECOMMENDED_FIELDS) | set(RELATIONS) | {
     "organization", "arxiv", "venue", "reading", "importance", "direction", "sub_directions",
-    "stage", "doc_type"}
+    "stage", "doc_type", "research_status", "archived"}
 
 # 文献类型(与**方向**正交的第二个维度,2026-10-13 加):方向答"讲什么",doc_type 答"什么体裁"。
 # 综述不立成方向 —— arXiv 无子类、ACM CCS 没有 surveys 节点,学科分类按方法/对象切;
@@ -483,6 +483,8 @@ def lint(root: Path) -> list[dict]:
     # _dashboards (Dataview queries) — neither holds literal relative links.
     for path in root.rglob("*.md"):
         rel = path.relative_to(root)
+        if any(part.startswith(".") for part in rel.parts):
+            continue
         # 进度轴由 schema 的 status_field 驱动(idea→stage / paper→reading):
         # kind 声明了 stage 轴的笔记,进度写 `stage`(不是 reading);缺了或取值不在档位里都提醒
         if SCHEMA and path.stem.startswith("【索引】") is False:

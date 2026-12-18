@@ -89,10 +89,18 @@ kinds:
     member_kind: topic
     root_dir: deep-research
 
+  topic_package:
+    description: 深度调研专题分组/专题包（deep-research/.../【索引】<名字>.md）
+    rep: "^【索引】"
+    children_section: null
+    default_depth: full
+    member_kind: topic
+    root_dir: deep-research
+
   topic:
     description: 深度调研专题页（【Deep Research】<topic>.md）
     leaf: true
-    default_depth: self
+    default_depth: full
     root_dir: deep-research
 
   idea_library:
@@ -114,7 +122,7 @@ kinds:
   idea:
     description: 想法/方案稿（【idea】<名字>.md）
     leaf: true
-    default_depth: self
+    default_depth: full
     root_dir: ideas
     status_field: stage
 
@@ -135,6 +143,8 @@ detect:
     path_regex: '^papers/[^/]+/【\d{4}】[^/]+/【\d{4}】[^/]+\.md$'
   - kind: topic_library
     path_regex: '^deep-research/【索引】[^/]+\.md$'
+  - kind: topic_package
+    path_regex: '^deep-research/.+/【索引】[^/]+\.md$'
   - kind: topic
     path_regex: '^deep-research/.+/【Deep Research】[^/]+\.md$'
   - kind: skill_library
@@ -142,7 +152,7 @@ detect:
   - kind: idea_library
     path_regex: '^ideas/【索引】[^/]+\.md$'
   - kind: idea_package
-    path_regex: '^ideas/[^/]+/【索引】[^/]+\.md$'
+    path_regex: '^ideas/.+/【索引】[^/]+\.md$'
   - kind: idea
     path_regex: '^ideas/【idea】[^/]+\.md$'   # 单文档想法:一个想法一个 md,不建方案包目录
   - kind: idea

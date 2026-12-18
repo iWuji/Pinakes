@@ -32,7 +32,9 @@ function entityLabel(node) {
   const stock = Object.hasOwn(STOCK_LABELS, kind) ? STOCK_LABELS[kind] : null;
   const key = title.toLowerCase();
   if (stock && Object.hasOwn(stock, key)) return stock[key];
-  if (kind === "idea_package" && INDEX_PREFIX.test(original)) return title.replace(/\s+方案包$/u, "") || title;
+  if (kind === "idea_package" || kind === "topic_package") {
+    return (INDEX_PREFIX.test(original) ? title.replace(/\s+(?:方案包|专题包)$/u, "") : title) || title;
+  }
   // Plain titles are user-authored names. Only unpack the order and legacy wording of an index title.
   if (kind !== "direction" || !INDEX_PREFIX.test(original)) return title;
 

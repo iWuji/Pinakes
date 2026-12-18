@@ -295,6 +295,8 @@ function isPortableVaultPath(relPath, { includeBinary = true } = {}) {
   return /^(?:papers|deep-research|ideas|assets)\//.test(clean);
 }
 
+const RESEARCH_SCOPE = "Deep Research（deep-research/）只写公开文献、通用分析和开放问题。专题正文、摘要、图表、附件和总览均不提及或链接自己或团队的工作。业务背景、内部数据、已有结果、原创方案与实验计划只放在 ideas/。混合材料分开写，由想法笔记链接上游专题。";
+
 const SELF_CONTAINED_AI_GUIDE = `# Pinakes 论文知识库协作指南（自包含副本）
 
 本文件随 Pinakes 研究库一起打包，供任意具有本地文件读写能力的 AI agent 直接在本目录开展论文录入、整理与调研，无需额外依赖 Pinakes 源码仓库。
@@ -338,6 +340,7 @@ contradicts: []        # 可选：可比条件下相反结论
 3. \`## 阅读随记\`：仅存放用户个人理解、疑问与启发；**AI 录入时保留用户已有随记，不擅自杜撰个人判断**
 
 ## 3. 协作原则
+- ${RESEARCH_SCOPE}
 - 录入新论文前先查重，避免重复建档。
 - 关系边（\`extends\` / \`uses\` / \`competes\` / \`contradicts\`）必须基于论文明确依据，不凭猜测乱连。
 - 修改已有笔记时，务必保留用户设置的 \`reading\`、\`importance\` 与 \`## 阅读随记\` 内容。
@@ -359,6 +362,7 @@ module.exports = {
   createZipWriter,
   openZipReader,
   isPortableVaultPath,
+  RESEARCH_SCOPE,
   SELF_CONTAINED_AI_GUIDE,
   formatBytes,
 };

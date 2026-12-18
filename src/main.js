@@ -26,6 +26,7 @@ const { openBundleModal } = require("./modals/bundle-modal.js");
 const { openAiGuide } = require("./modals/ai-guide-modal.js");
 const { openLibraryCheck } = require("./modals/library-check-modal.js");
 const { openManagementDialog } = require("./modals/management-dialog.js");
+const { openResearchAction } = require("./modals/research-note-modal.js");
 const { createHomeView } = require("./views/home-view.js");
 const { createLibraryView } = require("./views/library-view.js");
 const { createPaperCardModal } = require("./modals/paper-card-modal.js");
@@ -349,10 +350,11 @@ const DEFAULT_SCHEMA = {
     partition: { children_section: "## 论文", default_depth: "full", root_dir: "papers", member_kind: "paper" },
     paper: { default_depth: "full", leaf: true, root_dir: "papers", status_field: "reading" },
     topic_library: { children_section: null, default_depth: "full", root_dir: "deep-research", member_kind: "topic" },
-    topic: { default_depth: "self", leaf: true, root_dir: "deep-research" },
+    topic_package: { children_section: null, default_depth: "full", root_dir: "deep-research", member_kind: "topic" },
+    topic: { default_depth: "full", leaf: true, root_dir: "deep-research" },
     idea_library: { children_section: null, default_depth: "full", root_dir: "ideas", member_kind: "idea" },
     idea_package: { children_section: null, default_depth: "full", root_dir: "ideas", member_kind: "idea" },
-    idea: { default_depth: "self", leaf: true, root_dir: "ideas", status_field: "stage" },
+    idea: { default_depth: "full", leaf: true, root_dir: "ideas", status_field: "stage" },
   },
   detect: [
     { kind: "root", path_regex: "^【索引】[^/]+\\.md$" },
@@ -362,9 +364,10 @@ const DEFAULT_SCHEMA = {
     { kind: "direction", path_regex: "^papers/[^/]+/【索引】[^/]+\\.md$" },
     { kind: "paper", path_regex: "^papers/[^/]+/【\\d{4}】[^/]+/【\\d{4}】[^/]+\\.md$" },
     { kind: "topic_library", path_regex: "^deep-research/【索引】[^/]+\\.md$" },
+    { kind: "topic_package", path_regex: "^deep-research/.+/【索引】[^/]+\\.md$" },
     { kind: "topic", path_regex: "^deep-research/.+/【Deep Research】[^/]+\\.md$" },
     { kind: "idea_library", path_regex: "^ideas/【索引】[^/]+\\.md$" },
-    { kind: "idea_package", path_regex: "^ideas/[^/]+/【索引】[^/]+\\.md$" },
+    { kind: "idea_package", path_regex: "^ideas/.+/【索引】[^/]+\\.md$" },
     { kind: "idea", path_regex: "^ideas/【idea】[^/]+\\.md$" },
     { kind: "idea", path_regex: "^ideas/.+/【idea】[^/]+\\.md$" },
   ],
@@ -387,8 +390,9 @@ function kindOfPath(schema, path) {
 /** 某个 kind 用哪几节列子节点（一个容器可以有多节，如 `## 大类别` + `## 待归档`）。 */
 function isContainerNode(node, schema = DEFAULT_SCHEMA) {
   if (!node) return false;
+  if ((node.children || []).length > 0) return true;
   const spec = schema.kinds && schema.kinds[node.kind];
-  return spec ? spec.leaf !== true : (node.children || []).length > 0;
+  return spec ? spec.leaf !== true : false;
 }
 
 function isPaperContainer(node, schema = DEFAULT_SCHEMA) {
@@ -865,7 +869,7 @@ function parseFrontmatter(text) {
   if (rd) out.reading = unquote(rd);
   const yr = grab("year");
   if (yr) out.year = unquote(yr);
-  for (const key of ["pdf", "slug"]) { const value = grab(key); if (value) out[key] = unquote(value); }
+  for (const key of ["pdf", "slug", "research_status"]) { const value = grab(key); if (value) out[key] = unquote(value); }
   const vn = grab("venue");
   if (vn) out.venue = unquote(vn);
   const im = grab("importance");
@@ -884,6 +888,8 @@ function parseFrontmatter(text) {
     const v = grab(key);
     if (v) out[key] = v;
   }
+  const archived = grab("archived");
+  if (/^(true|false)$/i.test(archived || "")) out.archived = archived.toLowerCase() === "true";
   const stg = grab(STAGE_FIELD);
   if (stg) out[STAGE_FIELD] = unquote(stg);
   const sd = grab(SUB_DIRS_FIELD);
@@ -897,6 +903,8 @@ function parseFrontmatter(text) {
   if (dp) out.depth = unquote(dp);
   const lc = grab("locator");
   if (lc) out.locator = unquote(lc);
+  const pr = grab("parent");
+  if (pr) out.parent = unquote(pr);
   return out;
 }
 
@@ -1101,7 +1109,7 @@ function pickBrowsePaper(papers, previousPath = null, random = Math.random) {
 }
 
 /** 解析 Markdown 正文章节，跳过围栏代码；章节包含低一级的小节。 */
-function browseNoteSnapshot(text) {
+function browseNoteSnapshot(text, research = false) {
   const parts = splitFrontmatter(text);
   const body = parts ? parts.tail : text;
   const offset = text.length - body.length;
@@ -1121,13 +1129,15 @@ function browseNoteSnapshot(text) {
     if (!heading) continue;
     const title = heading[2].replace(/[ \t]+#+[ \t]*$/, "");
     const name = title.replace(/\*\*|__/g, "").replace(/^(?:\d+[.、．)]|[一二三四五六七八九十]+[、.．])[ \t]*/, "").trim().toLowerCase();
-    const key = /^(整体综述|整体概括|论文概览|overview)$/.test(name) ? "overview"
+    const key = research ? (heading[1] === "##" && /^(我的批注|批注)$/.test(name) ? "notes"
+      : heading[1] === "##" && /^(概览|整体综述|摘要|overview)$/.test(name) ? "overview" : null)
+      : /^(整体综述|整体概括|论文概览|overview)$/.test(name) ? "overview"
       : /^(阅读随记|个人理解|notes?|笔记|个人笔记|我的笔记|阅读笔记|我的批注(?:与\s*open debates)?)$/.test(name) ? "notes" : null;
     headings.push({ key, name, title, level: heading[1].length,
       start: offset + line.index, contentStart: offset + line.index + line[0].length });
   }
   for (const section of headings) {
-    const next = headings.find((h) => h.start > section.start && (h.key || h.level <= section.level));
+    const next = headings.find((h) => h.start > section.start && ((!research && h.key) || h.level <= section.level));
     section.end = next ? next.start : text.length;
     section.content = text.slice(section.contentStart, section.end);
   }
@@ -1160,14 +1170,14 @@ function browseNoteSnapshot(text) {
 function hasReadableSection(content) { return !!String(content || "").replace(/<!--[\s\S]*?-->/g, "").trim(); }
 
 /** 仅替换编辑过的章节，允许其他章节、属性和关系同时被外部修改。 */
-function patchBrowseNote(text, base, draft) {
-  const latest = browseNoteSnapshot(text);
+function patchBrowseNote(text, base, draft, research = false) {
+  const latest = browseNoteSnapshot(text, research);
   const changes = [];
   const appended = [];
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   for (const key of ["overview", "notes"]) {
     if (draft[key] === base[key]) continue;
-    const label = key === "overview" ? "整体综述" : "阅读随记";
+    const label = research ? "我的批注" : key === "overview" ? "整体综述" : "阅读随记";
     const section = latest[key + "Section"];
     if ((base[key + "Section"] && base[key + "Section"].ambiguous) || (section && section.ambiguous))
       throw new Error(`找到多个“${label}”章节，请打开完整笔记确认要修改哪一处。`);
@@ -1176,7 +1186,7 @@ function patchBrowseNote(text, base, draft) {
     const content = draft[key].replace(/\r?\n/g, eol).replace(/(?:\r?\n)*$/, "");
     if (section) changes.push({ start: section.contentStart, end: section.end, value: eol + content + eol + eol });
     else if (content.trim()) {
-      const navigation = text.search(/^##[ \t]+路径[ \t]*\r?$/m);
+      const navigation = research ? -1 : text.search(/^##[ \t]+路径[ \t]*\r?$/m);
       if (navigation >= 0) changes.push({ start: navigation, end: navigation, value: "## " + label + eol + eol + content + eol + eol });
       else appended.push("## " + label + eol + eol + content + eol);
     }
@@ -1230,6 +1240,7 @@ function buildWikiIndex(records, opts = {}) {
       summary: fm.summary || "",
       rels: {},
       subDirLinks: fm[SUB_DIRS_FIELD] ? extractWikilinks(fm[SUB_DIRS_FIELD]) : [],
+      declaredParent: fm.parent ? (extractWikilinks(fm.parent)[0] || String(fm.parent).replace(/^["']|["']$/g, "").trim()) : "",
       mainDir: fm.direction ? extractWikilinks(fm.direction)[0] || "" : "",
       bodyLinks: bodyNoteLinks(rec.content, rec.basename),
       // 实体类型（schema.detect 推断；显式 frontmatter kind 优先）
@@ -1391,6 +1402,45 @@ function buildWikiIndex(records, opts = {}) {
         // 免得某天有个节点谁都没链接,直接从树上消失。
         pn.children = [...kids, ...pn.children.filter((c) => !kids.includes(c))];
       }
+      (function assign(p) {
+        const n = nodes.get(p);
+        let count = 0;
+        for (const c of n.children) {
+          const cn = nodes.get(c);
+          if (!cn) continue;
+          cn.parent = p;
+          count += 1 + assign(c);
+        }
+        n.descCount = count;
+        return count;
+      })(root.path);
+    }
+
+    // ── parent 显式父节点（fields.yml: 优先于小节链接与目录推导）───────────
+    const isAncestor = (maybeAncPath, startPath) => {
+      const seen = new Set();
+      for (let cur = nodes.get(startPath); cur && !seen.has(cur.path); cur = cur.parent ? nodes.get(cur.parent) : null) {
+        seen.add(cur.path);
+        if (cur.path === maybeAncPath) return true;
+      }
+      return false;
+    };
+    let reparented = false;
+    for (const path of [...nodes.keys()].sort()) {
+      const node = nodes.get(path);
+      if (!node.declaredParent || node.path === root.path) continue;
+      const target = byBasename.get(node.declaredParent) || nodes.get(node.declaredParent);
+      if (!target || target.path === node.path || target.path === node.parent) continue;
+      if (isAncestor(node.path, target.path)) continue; // 防止成环
+      if (node.parent && nodes.get(node.parent)) {
+        const oldParent = nodes.get(node.parent);
+        oldParent.children = oldParent.children.filter((c) => c !== node.path);
+      }
+      if (!target.children.includes(node.path)) target.children.push(node.path);
+      node.parent = target.path;
+      reparented = true;
+    }
+    if (reparented) {
       (function assign(p) {
         const n = nodes.get(p);
         let count = 0;
@@ -4498,7 +4548,7 @@ function createPlugin(obsidian) {
     readOverview: text => browseNoteSnapshot(text).overview });
 
   /** Native collection view. Works without templates, Dataview, or pre-created index notes. */
-  const LibraryView = createLibraryView({ ItemView, Notice, Modal, debounce, setIcon, LIBRARY_VIEW_TYPE, PINAKES_ICON_ID, READING_UNREAD, DEFAULT_SCHEMA, LibraryActions, libraryService, parseFrontmatter, kindOfPath, mkBtn, styleModal, viewDirectionCatalog, animateContent });
+  const LibraryView = createLibraryView({ ItemView, Notice, Modal, debounce, setIcon, LIBRARY_VIEW_TYPE, PINAKES_ICON_ID, READING_UNREAD, DEFAULT_SCHEMA, LibraryActions, libraryService, parseFrontmatter, kindOfPath, mkBtn, styleModal, viewDirectionCatalog, animateContent, Component, MarkdownRenderer, splitFrontmatter, patchScalarField, hasReadableSection, IDEA_STAGES });
 
   /** 选择题弹窗:列出候选,回车/点击即选中(Obsidian 的原生属性面板没有下拉类型,用它补) */
   class PickModal extends SuggestModal {
@@ -4986,10 +5036,27 @@ function createPlugin(obsidian) {
       return result;
     }
 
-    openResearchNoteForm(kind) {
+    openResearchAction(entry, action) {
+      return openResearchAction(this, { ...managementDeps, Component, MarkdownRenderer, animateContent, hasReadableSection,
+        splitFrontmatter, patchScalarField, browseNoteSnapshot, patchBrowseNote, stages: IDEA_STAGES },
+        libraryService(this), entry, action);
+    }
+
+    openResearchNoteForm(kind, parentPath = "") {
       const modal = new Modal(this.app); styleModal(modal);
       modal.setTitle(kind === "topic" ? "新建专题" : "记录想法");
       const input = modal.contentEl.createEl("input", { type: "text", cls: "pnx-prompt-input", attr: { "aria-label": "名称", placeholder: kind === "topic" ? "想研究的问题" : "想法名称" } });
+      const parentRow = modal.contentEl.createDiv({ cls: "pnx-form-row" });
+      parentRow.createSpan({ cls: "pnx-form-key" }).setText("所属上级");
+      const parentSelect = parentRow.createEl("select", { attr: { "aria-label": "所属上级" } });
+      parentSelect.createEl("option", { text: "顶层", attr: { value: "" } });
+      if (parentPath) {
+        parentSelect.createEl("option", { text: parentPath.split("/").pop().replace(/\.md$/i, ""), attr: { value: parentPath } });
+        parentSelect.value = parentPath;
+      }
+      const pkgRow = modal.contentEl.createEl("label", { cls: "pnx-form-row" });
+      const pkgCheck = pkgRow.createEl("input", { type: "checkbox" });
+      pkgRow.createSpan({ text: kind === "topic" ? "作为专题分组（索引目录）创建" : "作为方案包（索引目录）创建" });
       const error = modal.contentEl.createDiv({ cls: "pnx-form-error", attr: { role: "status" } });
       const actions = modal.contentEl.createDiv({ cls: "pnx-form-actions" });
       const cancel = actions.createEl("button"); cancel.setText("取消"); cancel.addEventListener("click", () => modal.close());
@@ -4997,12 +5064,37 @@ function createPlugin(obsidian) {
       let saving = false;
       const close = modal.close.bind(modal);
       modal.close = () => { if (!saving) close(); };
+      libraryService(this).snapshot().then(state => {
+        const allowed = kind === "topic" ? ["topic_package", "topic"] : ["idea_package", "idea"];
+        const libKind = kind === "topic" ? "topic_library" : "idea_library";
+        const libNode = [...state.index.nodes.values()].find(n => n.kind === libKind);
+        const current = parentSelect.value;
+        parentSelect.empty();
+        parentSelect.createEl("option", { text: "顶层", attr: { value: "" } });
+        const added = new Set();
+        const walk = (node, depth) => {
+          if (!node || added.has(node.path) || !allowed.includes(node.kind)) return;
+          added.add(node.path);
+          const prefix = depth > 0 ? "　".repeat(depth) + "└ " : "";
+          parentSelect.createEl("option", { text: prefix + entityLabel(node), attr: { value: node.path } });
+          for (const childPath of node.children || []) walk(state.index.nodes.get(childPath), depth + 1);
+        };
+        if (libNode) {
+          for (const childPath of libNode.children || []) walk(state.index.nodes.get(childPath), 0);
+        } else {
+          for (const node of state.index.nodes.values()) if (allowed.includes(node.kind)) walk(node, 0);
+        }
+        if (current && added.has(current)) parentSelect.value = current;
+      }).catch(() => {});
       const submit = async () => {
         if (saving) return;
         saving = create.disabled = cancel.disabled = true;
         let path;
         try {
-          path = await libraryService(this).createResearchNote(kind, input.value);
+          path = await libraryService(this).createResearchNote(kind, input.value, {
+            parentPath: parentSelect.value,
+            asPackage: pkgCheck.checked,
+          });
         } catch (e) {
           error.setText(e.message);
           saving = create.disabled = cancel.disabled = false;

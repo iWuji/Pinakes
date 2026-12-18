@@ -141,13 +141,28 @@
       "status_field": null,
       "root_dir": "deep-research"
     },
+    "topic_package": {
+      "id": "topic_package",
+      "description": "深度调研专题分组/专题包（deep-research/.../【索引】<名字>.md）",
+      "rep": "^【索引】",
+      "children_section": null,
+      "children_sections": [],
+      "default_depth": "full",
+      "leaf": false,
+      "naming": null,
+      "naming_fields": [],
+      "member_kind": "topic",
+      "index_columns": [],
+      "status_field": null,
+      "root_dir": "deep-research"
+    },
     "topic": {
       "id": "topic",
       "description": "深度调研专题页（【Deep Research】<topic>.md）",
       "rep": null,
       "children_section": null,
       "children_sections": [],
-      "default_depth": "self",
+      "default_depth": "full",
       "leaf": true,
       "naming": null,
       "naming_fields": [],
@@ -192,7 +207,7 @@
       "rep": null,
       "children_section": null,
       "children_sections": [],
-      "default_depth": "self",
+      "default_depth": "full",
       "leaf": true,
       "naming": null,
       "naming_fields": [],
@@ -232,6 +247,10 @@
       "path_regex": "^deep-research/【索引】[^/]+\\.md$"
     },
     {
+      "kind": "topic_package",
+      "path_regex": "^deep-research/.+/【索引】[^/]+\\.md$"
+    },
+    {
       "kind": "topic",
       "path_regex": "^deep-research/.+/【Deep Research】[^/]+\\.md$"
     },
@@ -245,7 +264,7 @@
     },
     {
       "kind": "idea_package",
-      "path_regex": "^ideas/[^/]+/【索引】[^/]+\\.md$"
+      "path_regex": "^ideas/.+/【索引】[^/]+\\.md$"
     },
     {
       "kind": "idea",
@@ -568,6 +587,43 @@
       "role": null,
       "required": false,
       "description": "文献体裁（与方向正交）"
+    },
+    {
+      "id": "archived",
+      "type": "boolean",
+      "values": null,
+      "source": null,
+      "min": null,
+      "max": null,
+      "default": false,
+      "applies_to": [
+        "idea",
+        "topic"
+      ],
+      "encode": null,
+      "role": null,
+      "required": false,
+      "description": "收入列表的已归档分组，保留当前进度"
+    },
+    {
+      "id": "research_status",
+      "type": "enum",
+      "values": [
+        "待调研",
+        "调研中",
+        "已完成"
+      ],
+      "source": null,
+      "min": null,
+      "max": null,
+      "default": "待调研",
+      "applies_to": [
+        "topic"
+      ],
+      "encode": null,
+      "role": null,
+      "required": false,
+      "description": ""
     },
     {
       "id": "stage",

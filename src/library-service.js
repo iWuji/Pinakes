@@ -10,6 +10,7 @@ const {
   createZipWriter,
   openZipReader,
   isPortableVaultPath,
+  RESEARCH_SCOPE,
   SELF_CONTAINED_AI_GUIDE,
 } = require("./library-bundle.js");
 const hash = (value) => createHash("sha256").update(typeof value === "string" ? value : Buffer.from(value)).digest("hex");
@@ -232,6 +233,7 @@ function createLibraryService({ app, plugin, model }) {
       `目标知识库（论文、PDF、索引和日志）：${JSON.stringify(target)}`,
       "论文：<替换为标题、链接或 PDF 路径>", "",
       "先确认以上目录可访问，并阅读源码仓库的 AGENTS.md、docs/maintenance.md、docs/wiki-conventions.md（特别是 §6.3–§6.6 和 §7），以及目标目录适用的 agent 约定。",
+      RESEARCH_SCOPE,
       "从源码仓库运行工具，并显式把目标知识库的绝对路径传给每个命令。查重、阅读原文、完成笔记，保留已有阅读随记、关系、评分与状态。",
       "用 python3 tools/research_wiki.py rebuild-index <目标库> 预览后加 --apply；对同一库执行 python3 tools/lint.py --wiki-dir <目标库>、node src/test.js <目标库> --external 和 python3 tools/research_wiki.py log <目标库> <记录>。",
       "目标库如果使用 git：开始前运行 git status 并记下当前提交；写入后把改动留在工作区，不要执行 commit、push、stash、reset、checkout 或 clean，由我用 git diff 审阅后提交。只有我明确要求时才提交。需要撤销时只还原本次写入的文件。",
@@ -551,7 +553,7 @@ function createLibraryService({ app, plugin, model }) {
       await finishOperation(id);
     });
   }
-  async function createResearchNote(kind, title) {
+  async function createResearchNote(kind, title, options = {}) {
     return serial(async () => {
       if (!vault.getMarkdownFiles().length) await ensurePaperStructure();
       const sc = await schema();
@@ -559,17 +561,73 @@ function createLibraryService({ app, plugin, model }) {
       if (!clean || /[\\/:*?"<>|#\[\]\n\r]/.test(clean)) throw new Error("请填写不含路径符号的名称。");
       const root = sc.kinds[kind]?.root_dir || (kind === "topic" ? "deep-research" : "ideas");
       const libraryPath = `${root}/【索引】${kind === "topic" ? "深度调研专题总览" : "Ideas"}.md`;
-      const notePath = kind === "topic" ? `${root}/${clean}/【Deep Research】${clean}.md` : `${root}/【idea】${clean}.md`;
+      const parentPath = String(options?.parentPath || "").trim();
+      const asPackage = !!options?.asPackage;
+      let targetDir = root;
+      let parentBasename = "";
+      let needsParentField = false;
+      if (parentPath) {
+        const parentFile = requireNote(parentPath);
+        const parentFm = model.parseFrontmatter(await vault.read(parentFile));
+        const parentKind = parentFm.kind || model.kindOfPath(sc, parentPath);
+        const libKind = kind === "topic" ? "topic_library" : "idea_library";
+        const pkgKind = kind === "topic" ? "topic_package" : "idea_package";
+        if (parentKind !== libKind) {
+          parentBasename = parentPath.split("/").pop().replace(/\.md$/i, "");
+          needsParentField = true;
+          const parentDir = dirname(parentPath);
+          if (parentDir === root || parentDir.startsWith(root + "/")) {
+            if (parentKind === pkgKind || parentKind === "topic" || (parentKind === "idea" && parentDir !== root)) {
+              targetDir = parentDir;
+            }
+          }
+        }
+      }
+      const noteKind = asPackage ? (kind === "topic" ? "topic_package" : "idea_package") : kind;
+      const notePath = asPackage
+        ? `${targetDir}/${clean}/【索引】${clean}.md`
+        : kind === "topic"
+          ? `${targetDir}/${clean}/【Deep Research】${clean}.md`
+          : `${targetDir}/【idea】${clean}.md`;
       if (fileAt(notePath)) throw new Error("同名笔记已存在，请打开它继续编辑。");
       await mkdir(dirname(libraryPath));
       if (!fileAt(libraryPath)) await vault.create(libraryPath, `---\nkind: ${kind === "topic" ? "topic_library" : "idea_library"}\ntitle: "${libraryPath.split('/').pop().slice(0, -3)}"\n---\n`);
       await mkdir(dirname(notePath));
-      const text = `---\nkind: ${kind}\ntitle: '${clean.replace(/'/g, "''")}'\n${kind === "idea" ? "stage: 待做\n" : ""}---\n\n` +
-        (kind === "topic" ? "## 研究问题\n\n## 论文与发现\n\n" : "## 想法\n\n## 下一步\n\n");
-      await vault.create(notePath, text);
+      const escapedTitle = clean.replace(/'/g, "''");
+      const fmTitle = asPackage ? `【索引】${escapedTitle}` : kind === "topic" ? `【Deep Research】${escapedTitle}` : `【idea】${escapedTitle}`;
+      const lines = [
+        "---",
+        `kind: ${noteKind}`,
+        `title: '${fmTitle}'`,
+      ];
+      if (needsParentField && parentBasename) lines.push(`parent: "[[${parentBasename}]]"`);
+      if (noteKind === "idea") lines.push("stage: 待做");
+      lines.push("---", "");
+      const body = asPackage
+        ? `# ${clean}\n\n`
+        : kind === "topic"
+          ? "## 研究问题\n\n## 论文与发现\n\n"
+          : "## 想法\n\n## 下一步\n\n";
+      await vault.create(notePath, lines.join("\n") + "\n" + body);
       return notePath;
     });
   }
+  function trashResearchNote(path, expected) {
+    return serial(async () => {
+      const file = requireNote(path);
+      const sc = await schema();
+      const kind = model.parseFrontmatter(expected).kind || model.kindOfPath(sc, path);
+      if (!["topic", "idea"].includes(kind)) throw new Error("请选择专题或想法。");
+      const backup = `${dirname(journalPath)}/backups/${randomUUID()}/${path}`;
+      await mkdir(dirname(backup), true);
+      await vault.adapter.write(backup, expected);
+      if (await vault.adapter.read(backup) !== expected) throw new Error("备份校验失败，已停止删除。");
+      if (await vault.read(file) !== expected || fileAt(path) !== file)
+        throw new Error("笔记已更改，请关闭并重新选择。");
+      await vault.trash(file, false);
+    });
+  }
+
   async function replacePdf(notePath, file) {
     return serial(async () => {
       const note = requireNote(notePath);
@@ -1169,7 +1227,7 @@ function createLibraryService({ app, plugin, model }) {
     });
   }
   return { schema, snapshot, directions, paperDomains, createPaperClassification, preflightAttachment, confirmAttachment, attachmentIngestPrompt, defaultBundlePath, previewBundleExport, exportBundle, previewBundleImport, importBundle, ensurePaperStructure, rebuildDirection, reverseRelation, importPaper,
-    pendingOperations: readJournal, recoverRelations, cancelImport, finishImport, createResearchNote,
+    pendingOperations: readJournal, recoverRelations, cancelImport, finishImport, createResearchNote, trashResearchNote,
     replacePdf, movePaper, movePapers, moveDirection, deletePaper, recoverOperation };
 }
 

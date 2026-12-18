@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises'); const os = require('node:os'); const path = require('node:path');
-const { fixture, click, openedModals, getClipboardText } = require('./test-host.cjs');
+const { fixture, click, clickMenu, openedModals, getClipboardText } = require('./test-host.cjs');
 const model = require('../src/main.js');
 const { createLibraryService } = require('../src/library-service.js');
 const createService = (f) => createLibraryService({ app: f.app, plugin: f.plugin, model });
@@ -298,6 +298,94 @@ test('Index display names stay consistent while legacy direction keys still reso
   home.onClose();
 });
 
+test('Topic and idea list actions preserve attachments, verify backups and guard concurrent edits', async () => {
+  for (const [kind, trigger] of [['idea', '想法操作'], ['topic', '专题操作']]) {
+    const f = fixture(true);
+    await f.plugin.onload();
+    const path = await createService(f).createResearchNote(kind, '原题');
+    const attachment = path.replace(/[^/]+$/, '图.png');
+    await f.app.vault.createBinary(attachment, await pdf.arrayBuffer());
+    const view = await f.plugin.activateLibrary(kind);
+    const open = async label => {
+      await clickMenu(view, trigger, label);
+      const modal = openedModals.at(-1);
+      await modal.opened;
+      return modal;
+    };
+    const edit = await open('编辑');
+    edit.contentEl.querySelectorAll('input')[0].value = "Lab's idea";
+    const body = '## 记录\n[[原始材料]]\n\n背景\n\n问题\n\n详细实验结果';
+    edit.contentEl.querySelectorAll('textarea')[0].value = body;
+    if (kind === 'idea') edit.contentEl.querySelectorAll('select')[0].value = '在做';
+    await click(edit, '保存');
+    assert.equal(view.entries[0].title, "Lab's idea");
+    assert.ok(f.contents.get(path).endsWith(body));
+    if (kind === 'idea') assert.equal(view.entries[0].fm.stage, '在做');
+    await click({ contentEl: view.list }, "Lab's idea");
+    await click({ contentEl: view.list }, '批注');
+    const card = openedModals.at(-1);
+    await card.opened;
+    const status = kind === 'idea' ? '已成稿' : '调研中';
+    const stageControl = card.contentEl.querySelectorAll('select')[0];
+    const notesEditor = card.contentEl.querySelectorAll('textarea')[0];
+    const renders = () => card.contentEl.querySelectorAll('div').filter(el => el.rendered);
+    assert.ok(renders().some(el => el.rendered.includes('[[原始材料]]') && el.sourcePath === path));
+    assert.ok(renders().every(el => !el.rendered.includes('详细实验结果')));
+    assert.equal(notesEditor.visible, false);
+    await click(card, '编辑批注');
+    assert.equal(notesEditor.visible, true);
+    stageControl.value = status;
+    notesEditor.value = '下次核对';
+    notesEditor.events.input();
+    await click(card, '保存');
+    assert.ok(renders().some(el => el.rendered.trim() === '下次核对'));
+    assert.equal(notesEditor.visible, false);
+    await click(card, '打开原文');
+    const annotated = f.contents.get(path);
+    assert.ok(annotated.includes('[[原始材料]]') && annotated.includes('## 我的批注') && annotated.includes(status));
+    await click({ contentEl: view.tree }, kind === 'idea' ? '全部想法' : '全部专题');
+    await clickMenu(view, trigger, '归档');
+    assert.equal(view.entries[0].fm.archived, true);
+    assert.equal(view.list.querySelectorAll('details')[0].open, false);
+    await clickMenu(view, trigger, '取消归档');
+    assert.equal(f.contents.get(path), annotated);
+    const stale = await open('编辑');
+    stale.contentEl.querySelectorAll('textarea')[0].value = '旧稿';
+    f.contents.set(path, f.contents.get(path) + '外部修改');
+    await click(stale, '保存');
+    assert.ok(f.contents.get(path).endsWith('外部修改'));
+    await click(stale, '关闭');
+    await view.refresh();
+    await click(await open('删除'), '关闭');
+    const saved = f.contents.get(path);
+    const remove = await open('删除');
+    const adapter = f.app.vault.adapter;
+    const write = adapter.write;
+    adapter.write = async () => { throw Error('disk full'); };
+    await click(remove, '移到回收站');
+    assert.equal(f.contents.get(path), saved);
+    let backup;
+    adapter.write = async (key, data) => { backup = key; await write(key, data); };
+    await click(remove, '移到回收站');
+    assert.equal(await adapter.read(backup), saved);
+    assert.ok(f.contents.has(attachment));
+    assert.ok(!f.contents.has(path));
+    assert.equal(view.entries.length, 0);
+  }
+});
+
+test('Legacy archive folders support restoring a note in place', async () => {
+  const f = fixture(true);
+  const path = 'ideas/project/archive/【idea】旧稿.md';
+  await f.app.vault.create(path, '旧稿正文');
+  await f.plugin.onload();
+  const view = await f.plugin.activateLibrary('idea');
+  assert.equal(view.entries[0].fm.archived, true);
+  await clickMenu(view, '想法操作', '取消归档');
+  assert.equal(view.entries[0].fm.archived, false);
+  assert.ok(f.contents.get(path).endsWith('旧稿正文'));
+});
+
 test('Research lists display legacy notes and package names without their storage markers', async () => {
   const f = fixture(true);
   const topicPath = 'deep-research/tokenization/【Deep Research】语义编码.md';
@@ -316,12 +404,15 @@ test('Research lists display legacy notes and package names without their storag
   assert.equal(view.visibleEntries[0].direction, '');
   assert.equal(view.filterControl.visible, false);
   assert.equal(view.selects.sort.visible, false);
-  await click(view, '语义编码：码本设计');
+  await click({ contentEl: view.list }, '语义编码：码本设计');
+  await click({ contentEl: view.list }, '打开原文');
   assert.equal(f.app.openedFile.path, topicPath);
   await f.plugin.activateLibrary('idea', { q: 'SamplePlan' });
-  assert.equal(view.visibleEntries[0].title, '离线验证【第一轮】');
-  assert.equal(view.visibleEntries[0].direction, 'SamplePlan');
-  await click(view, '离线验证【第一轮】');
+  const matchedIdea = view.visibleEntries.find(e => e.title === '离线验证【第一轮】');
+  assert.ok(matchedIdea);
+  assert.equal(matchedIdea.direction, 'SamplePlan');
+  await click({ contentEl: view.list }, '离线验证【第一轮】');
+  await click({ contentEl: view.list }, '打开原文');
   assert.equal(f.app.openedFile.path, ideaPath);
   assert.equal(f.contents.get(ideaPath), ideaText);
 });
@@ -537,6 +628,7 @@ test('Attachment preflight counts unique PDFs and broken relations without savin
   assert.equal(report.selectedRoot, '【索引】另一座库.md'); assert.equal(report.vaultName, 'Independent research');
   assert.deepEqual([...f.contents], before); assert.equal(JSON.stringify(f.plugin.settings), settings);
   const prompt = service.attachmentIngestPrompt('/Users/test/Pinakes source', report);
+  assert.match(prompt, /deep-research\/.*不提及或链接自己或团队的工作.*只放在 ideas\//);
   assert.ok(prompt.includes('"/Users/test/Research Vault"')); assert.ok(prompt.includes('"/Users/test/Pinakes source"'));
   assert.throws(() => service.attachmentIngestPrompt('relative', report), /源码仓库绝对路径/);
   f.app.vault.adapter.getBasePath = () => '/Users/test/Other';
@@ -582,6 +674,7 @@ test('Attachment from the command chooses an existing root and opens the origina
   ai.contentEl.querySelectorAll('input')[0].value = 'Sample paper';
   await click(ai, '复制 AI 指令');
   assert.match(getClipboardText(), /^ingest Sample paper/);
+  assert.match(getClipboardText(), /deep-research\/.*不提及或链接自己或团队的工作.*只放在 ideas\//);
   assert.match(getClipboardText(), /目标知识库.*"\/Users\/test\/Detached Research Vault"/);
   ai.close();
   const modal = f.plugin.openLibraryCheck(); await modal.opened;
@@ -801,6 +894,60 @@ test('ZIP entry with an incorrect declared size fails before anything is written
   const empty = fixture(true);
   await assert.rejects(createService(empty).importBundle(buffer), /导入未完成/);
   assert.ok(!empty.contents.has(source));
+});
+
+test('Topic and idea modes render document-first tree workspaces and support nested child pages', async () => {
+  const f = fixture(true);
+  await f.app.vault.create('【索引】研究总览.md', '# 研究总览\n\n## 大类别\n- [[【索引】深度调研专题总览]]\n- [[【索引】Ideas]]\n');
+  await f.app.vault.create('deep-research/【索引】深度调研专题总览.md', '---\nkind: topic_library\ntitle: "【索引】深度调研专题总览"\n---\n');
+  await f.app.vault.create('ideas/【索引】Ideas.md', '---\nkind: idea_library\ntitle: "【索引】Ideas"\n---\n');
+  await f.app.vault.create('ideas/【idea】根想法.md', '---\nkind: idea\ntitle: "【idea】根想法"\nstage: 待做\n---\n\n这是根想法正文。\n');
+  await f.app.vault.create('ideas/pkg-a/【索引】方案包A.md', '---\nkind: idea_package\ntitle: "【索引】方案包A"\nparent: "[[【idea】根想法]]"\n---\n\n方案包A 说明。\n');
+  await f.app.vault.create('ideas/pkg-a/【idea】子想法1.md', '---\nkind: idea\ntitle: "【idea】子想法1"\nparent: "[[【索引】方案包A]]"\nstage: 在做\n---\n');
+  await f.app.vault.create('ideas/【idea】独立想法.md', '---\nkind: idea\ntitle: "【idea】独立想法"\nstage: 待做\n---\n');
+  await f.plugin.onload();
+
+  const ideaView = await f.plugin.activateLibrary('idea');
+  assert.equal(ideaView.navigation.visible, true);
+  const treeTexts = el => el.querySelectorAll('button').map(b => b.children.map(c => c.textContent).join(' ') || b.textContent);
+  const ideaTreeLabels = treeTexts(ideaView.tree);
+  for (const label of ['根想法', '方案包A', '子想法1', '独立想法']) {
+    assert.ok(ideaTreeLabels.some(t => t.includes(label)), `Missing tree item: ${label}`);
+  }
+  // Root overview shows only top-level active roots (not flat sub-experiments)
+  assert.equal(ideaView.visibleEntries.length, 2);
+  assert.ok(ideaView.visibleEntries.some(e => e.path === 'ideas/【idea】根想法.md'));
+  assert.ok(!ideaView.visibleEntries.some(e => e.path === 'ideas/pkg-a/【idea】子想法1.md'));
+
+  // Clicking root idea opens its inline Document Page with child package link
+  await click({ contentEl: ideaView.list }, '根想法');
+  assert.ok(ideaView.list.querySelectorAll('button').some(b => b.textContent.includes('打开原文') || b.children.some(c => c.textContent.includes('打开原文'))));
+  assert.ok(ideaView.list.querySelectorAll('button').some(b => b.textContent.includes('方案包A') || b.children.some(c => c.textContent.includes('方案包A'))));
+  await click({ contentEl: ideaView.list }, '方案包A');
+  assert.equal(ideaView.filters.scope, 'ideas/pkg-a/【索引】方案包A.md');
+  assert.ok(ideaView.list.querySelectorAll('button').some(b => b.textContent.includes('子想法1') || b.children.some(c => c.textContent.includes('子想法1'))));
+
+  const service = createService(f);
+  const nestedPkg = await service.createResearchNote('idea', '二级包', { parentPath: 'ideas/pkg-a/【索引】方案包A.md', asPackage: true });
+  assert.equal(nestedPkg, 'ideas/pkg-a/二级包/【索引】二级包.md');
+  assert.ok(f.contents.get(nestedPkg).includes('parent: "[[【索引】方案包A]]"'));
+
+  const nestedIdea = await service.createResearchNote('idea', '三级实验', { parentPath: nestedPkg });
+  assert.equal(nestedIdea, 'ideas/pkg-a/二级包/【idea】三级实验.md');
+  assert.ok(f.contents.get(nestedIdea).includes('parent: "[[【索引】二级包]]"'));
+
+  const topicPkg = await service.createResearchNote('topic', '编码分组', { asPackage: true });
+  assert.equal(topicPkg, 'deep-research/编码分组/【索引】编码分组.md');
+  const nestedTopic = await service.createResearchNote('topic', '子专题', { parentPath: topicPkg });
+  assert.equal(nestedTopic, 'deep-research/编码分组/子专题/【Deep Research】子专题.md');
+  assert.ok(f.contents.get(nestedTopic).includes('parent: "[[【索引】编码分组]]"'));
+
+  const topicView = await f.plugin.activateLibrary('topic', { scope: topicPkg });
+  assert.equal(topicView.navigation.visible, true);
+  const topicTreeLabels = treeTexts(topicView.tree);
+  assert.ok(topicTreeLabels.some(t => t.includes('编码分组')));
+  assert.ok(topicTreeLabels.some(t => t.includes('子专题')));
+  assert.ok(topicView.list.querySelectorAll('button').some(b => b.textContent.includes('子专题') || b.children.some(c => c.textContent.includes('子专题'))));
 });
 
 (async () => {

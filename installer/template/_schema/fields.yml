@@ -104,6 +104,16 @@ fields:
     description: 文献体裁（与方向正交）
 
   # ---------- 想法（idea）----------
+  - id: archived
+    type: boolean
+    applies_to: [idea, topic]
+    default: false
+    description: 收入列表的已归档分组，保留当前进度
+  - id: research_status
+    type: enum
+    values: [待调研, 调研中, 已完成]
+    applies_to: [topic]
+    default: 待调研
   - id: stage
     type: enum
     values: [待做, 在做, 已成稿, 已投稿, 已发表, 废弃]
