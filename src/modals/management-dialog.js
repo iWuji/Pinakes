@@ -6,9 +6,17 @@ function openManagementDialog(app, { Modal, setIcon, styleModal }, title, render
   modal.setTitle(title);
   let open = true;
   let busy = false;
+  const cleanups = [];
+  const onClose = (fn) => { if (typeof fn === "function") cleanups.push(fn); };
   const nativeClose = modal.close.bind(modal);
   modal.close = () => { if (!busy) nativeClose(); };
-  modal.onClose = () => { open = false; modal.contentEl.empty(); };
+  modal.onClose = () => {
+    open = false;
+    while (cleanups.length) {
+      try { cleanups.pop()(); } catch (_) { /* 清理失败不阻断弹窗关闭 */ }
+    }
+    modal.contentEl.empty();
+  };
   modal.onOpen = async () => {
     const body = modal.contentEl;
     body.addClass("pnx-attach");
@@ -30,7 +38,7 @@ function openManagementDialog(app, { Modal, setIcon, styleModal }, title, render
       if (tone) status.addClass(tone);
       status.setText(text || "");
     };
-    const button = (parent, text, action, { primary = false, title = "", cls = "" } = {}) => {
+    const button = (parent, text, action, { primary = false, title = "", cls = "", enabled = () => true } = {}) => {
       const classes = [primary ? "mod-cta" : "", cls].filter(Boolean).join(" ");
       const node = parent.createEl("button", { cls: classes, attr: { type: "button", ...(title ? { title } : {}) } });
       node.setText(text);
@@ -40,7 +48,7 @@ function openManagementDialog(app, { Modal, setIcon, styleModal }, title, render
         node.disabled = true;
         try { await action(); }
         catch (error) { setStatus(error.message, "is-error"); }
-        finally { busy = false; if (open) node.disabled = false; }
+        finally { busy = false; if (open) node.disabled = !enabled(); }
       });
       return node;
     };
@@ -51,7 +59,7 @@ function openManagementDialog(app, { Modal, setIcon, styleModal }, title, render
       return node;
     };
     try {
-      await render({ content, footerActions, el, icon, button, closeButton, setStatus, close: nativeClose, isOpen: () => open, isBusy: () => busy });
+      await render({ content, footerActions, el, icon, button, closeButton, setStatus, onClose, close: nativeClose, isOpen: () => open, isBusy: () => busy });
     } catch (error) { setStatus(error.message, "is-error"); closeButton(); }
   };
   modal.open();

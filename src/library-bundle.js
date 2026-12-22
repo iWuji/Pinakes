@@ -5,6 +5,7 @@ const fs = require("fs/promises");
 const { promisify } = require("util");
 const zlib = require("zlib");
 const inflateRaw = promisify(zlib.inflateRaw);
+const deflateRaw = promisify(zlib.deflateRaw);
 
 const STORE_EXTS = /\.(?:pdf|png|jpe?g|webp|gif|avif|zip|gz|bz2|xz|7z|mp4|mov|mp3|woff2?)$/i;
 const MAX_ZIP32 = 0xffffffff;
@@ -61,26 +62,41 @@ function sanitizeZipPath(raw) {
  * Streaming ZIP writer (PKZIP 2.0, UTF-8 names, STORE for binaries / DEFLATE for text).
  * Writes directly to a file handle when outputPath is given so multi-GB vaults stay low-memory.
  */
-async function createZipWriter(outputPath = null) {
+function checkBundleLimits(entries) {
+  if (entries.length >= 0xffff) throw new Error("文件数量超过当前 ZIP 格式的上限，请缩小导出范围。");
+  let minimum = 22;
+  for (const { path, size } of entries) {
+    if (size >= MAX_ZIP32) throw new Error(`文件超过当前 ZIP 格式上限：${path}`);
+    minimum += 76 + 2 * Buffer.byteLength(path);
+    if (STORE_EXTS.test(path)) minimum += size || 0;
+    if (minimum >= MAX_ZIP32) throw new Error("仅无需压缩的文件已达到 ZIP 格式的 4 GiB 上限。可排除 PDF 或按方向分批导出。");
+  }
+}
+
+async function createZipWriter(outputPath = null, { signal } = {}) {
   const fh = outputPath ? await fs.open(outputPath, "w") : null;
   const chunks = fh ? null : [];
   const entries = [];
   let offset = 0;
   let closed = false;
 
+  async function writeAt(buf, at) {
+    let written = 0;
+    while (written < buf.length) {
+      signal?.throwIfAborted();
+      const { bytesWritten } = await fh.write(buf, written, buf.length - written, at + written);
+      if (!bytesWritten) throw new Error("写入压缩包失败。");
+      written += bytesWritten;
+    }
+  }
+
   async function writeBuf(buf) {
+    signal?.throwIfAborted();
     if (offset + buf.length > MAX_ZIP32) {
       throw new Error("导出包体积超过 4GB（标准 ZIP 上限），请使用「轻量笔记包」或分批迁移 PDF。");
     }
-    if (fh) {
-      let written = 0;
-      while (written < buf.length) {
-        const res = await fh.write(buf, written, buf.length - written, offset + written);
-        written += res.bytesWritten;
-      }
-    } else {
-      chunks.push(buf);
-    }
+    if (fh) await writeAt(buf, offset);
+    else chunks.push(buf);
     offset += buf.length;
   }
 
@@ -89,9 +105,10 @@ async function createZipWriter(outputPath = null) {
     if (!clean) throw new Error(`无效的打包路径：${relPath}`);
     const data = Buffer.isBuffer(rawData) ? rawData : Buffer.from(rawData);
     const nameBuf = Buffer.from(clean, "utf8");
-    const crc = crc32(data);
+    const crc = await crc32ForImport(data);
+    signal?.throwIfAborted();
     const compress = data.length > 64 && !STORE_EXTS.test(clean);
-    const body = compress ? zlib.deflateRawSync(data, { level: 6 }) : data;
+    const body = compress ? await deflateRaw(data, { level: 6 }) : data;
     const method = compress && body.length < data.length ? 8 : 0;
     const payload = method === 8 ? body : data;
     const { dosTime, dosDate } = dosDateTime(mtime);
@@ -115,6 +132,51 @@ async function createZipWriter(outputPath = null) {
     await writeBuf(payload);
 
     entries.push({ nameBuf, crc, method, compressedSize: payload.length, uncompressedSize: data.length, dosTime, dosDate, localOffset });
+  }
+
+  async function addStoredFile(relPath, absolutePath, onBytes) {
+    if (!fh) throw new Error("流式导出需要本地输出文件。");
+    const clean = sanitizeZipPath(relPath);
+    if (!clean) throw new Error(`无效的打包路径：${relPath}`);
+    const input = await fs.open(absolutePath, "r");
+    try {
+      const start = await input.stat();
+      if (!start.isFile() || start.size >= MAX_ZIP32) throw new Error(`文件无法打包：${relPath}`);
+      const nameBuf = Buffer.from(clean, "utf8");
+      const localOffset = offset;
+      const { dosTime, dosDate } = dosDateTime(start.mtime);
+      const header = Buffer.alloc(30);
+      header.writeUInt32LE(0x04034b50, 0);
+      header.writeUInt16LE(20, 4);
+      header.writeUInt16LE(0x0800, 6);
+      header.writeUInt16LE(dosTime, 10);
+      header.writeUInt16LE(dosDate, 12);
+      header.writeUInt32LE(start.size, 18);
+      header.writeUInt32LE(start.size, 22);
+      header.writeUInt16LE(nameBuf.length, 26);
+      await writeBuf(header);
+      await writeBuf(nameBuf);
+      let crc = 0xffffffff;
+      let size = 0;
+      const digest = createHash("sha256");
+      for await (const chunk of input.createReadStream({ autoClose: false, highWaterMark: 1024 * 1024 })) {
+        if (size + chunk.length > start.size) throw new Error(`文件在导出时增长：${relPath}`);
+        for (const byte of chunk) crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+        digest.update(chunk);
+        await writeBuf(chunk);
+        size += chunk.length;
+        onBytes?.(size);
+      }
+      const latest = await input.stat();
+      if (size !== start.size || latest.size !== size || latest.mtimeMs !== start.mtimeMs || latest.ctimeMs !== start.ctimeMs)
+        throw new Error(`文件在导出时发生变化：${relPath}`);
+      crc = (crc ^ 0xffffffff) >>> 0;
+      const value = Buffer.alloc(4);
+      value.writeUInt32LE(crc);
+      await writeAt(value, localOffset + 14);
+      entries.push({ nameBuf, crc, method: 0, compressedSize: size, uncompressedSize: size, dosTime, dosDate, localOffset });
+      return { size, sha256: digest.digest("hex") };
+    } finally { await input.close(); }
   }
 
   async function finish() {
@@ -171,7 +233,7 @@ async function createZipWriter(outputPath = null) {
     }
   }
 
-  return { addFile, finish, abort };
+  return { addFile, addStoredFile, finish, abort };
 }
 
 /**
@@ -295,57 +357,8 @@ function isPortableVaultPath(relPath, { includeBinary = true } = {}) {
   return /^(?:papers|deep-research|ideas|assets)\//.test(clean);
 }
 
-const RESEARCH_SCOPE = "Deep Research（deep-research/）只写公开文献、通用分析和开放问题。专题正文、摘要、图表、附件和总览均不提及或链接自己或团队的工作。业务背景、内部数据、已有结果、原创方案与实验计划只放在 ideas/。混合材料分开写，由想法笔记链接上游专题。";
-
-const SELF_CONTAINED_AI_GUIDE = `# Pinakes 论文知识库协作指南（自包含副本）
-
-本文件随 Pinakes 研究库一起打包，供任意具有本地文件读写能力的 AI agent 直接在本目录开展论文录入、整理与调研，无需额外依赖 Pinakes 源码仓库。
-
-## 1. 目录结构
-
-- \`【索引】研究总览.md\`：总入口
-- \`papers/【索引】papers.md\`：论文库入口，包含各域索引与 \`_unfiled/\`（待归档）
-- \`papers/<方向名>/【索引】<方向名>.md\`：方向索引（\`## 论文\` 表格列出该方向全部论文）
-- \`papers/<方向名>/【年份】<slug>/【年份】<slug>.md\`：单篇论文笔记，与同名 PDF 放在同一文件夹
-- \`deep-research/\`：多论文深度调研专题（\`【Deep Research】<专题>.md\`）
-- \`ideas/\`：个人研究想法与方案（\`【idea】<名字>.md\`）
-- \`_schema/\`：实体与字段定义真源
-
-## 2. 论文笔记规范
-
-### Frontmatter 必需字段
-\`\`\`yaml
----
-title: "论文完整英文标题"
-year: 2026
-slug: short-kebab-slug
-authors: ["First Author", "Second Author"]
-direction: "[[【索引】<方向名>]]"
-tags: ["tag-a", "tag-b"]
-reading: 未读          # 未读 | 在读 | 已读 | 精读
-importance: 3          # 1-5
-pdf: "【2026】short-kebab-slug.pdf"
-summary: "一句话核心问题与方法"
-table_summary: "方向索引表用的简短一句话"
-extends: []            # 可选：在某篇技术路线上继续改进
-uses: []               # 可选：复用具体模块/损失/数据
-competes: []           # 可选：同问题另一路线/对比基线
-contradicts: []        # 可选：可比条件下相反结论
----
-\`\`\`
-
-### 正文三段结构
-1. \`## 整体综述\`：背景动机、核心机制与主要结论（供论文卡片快速阅读）
-2. \`## 论文细节\`：方法推导、公式、架构与关键实验（在完整笔记中精读）
-3. \`## 阅读随记\`：仅存放用户个人理解、疑问与启发；**AI 录入时保留用户已有随记，不擅自杜撰个人判断**
-
-## 3. 协作原则
-- ${RESEARCH_SCOPE}
-- 录入新论文前先查重，避免重复建档。
-- 关系边（\`extends\` / \`uses\` / \`competes\` / \`contradicts\`）必须基于论文明确依据，不凭猜测乱连。
-- 修改已有笔记时，务必保留用户设置的 \`reading\`、\`importance\` 与 \`## 阅读随记\` 内容。
-- 新增或移动论文后，同步更新对应方向的 \`【索引】<方向名>.md\` 中的论文表格。
-`;
+const { RESEARCH_SCOPE, buildAiGuide } = require("./ai-instructions.js");
+const SELF_CONTAINED_AI_GUIDE = buildAiGuide();
 
 function formatBytes(bytes) {
   const n = Number(bytes) || 0;
@@ -360,6 +373,8 @@ module.exports = {
   sha256,
   sanitizeZipPath,
   createZipWriter,
+  checkBundleLimits,
+  canStreamBundleFile: path => STORE_EXTS.test(path),
   openZipReader,
   isPortableVaultPath,
   RESEARCH_SCOPE,

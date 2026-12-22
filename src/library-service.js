@@ -4,21 +4,48 @@ const { constants: bufferLimits } = require("buffer");
 const { createHash, randomUUID } = require("crypto");
 const fs = require("fs/promises");
 const os = require("os");
-const { isAbsolute, dirname: parentDirectory, join: joinPath } = require("path");
+const { isAbsolute, dirname: parentDirectory, join: joinPath, relative, sep } = require("path");
 const {
   sha256,
   createZipWriter,
+  checkBundleLimits,
+  canStreamBundleFile,
   openZipReader,
   isPortableVaultPath,
   RESEARCH_SCOPE,
   SELF_CONTAINED_AI_GUIDE,
 } = require("./library-bundle.js");
 const hash = (value) => createHash("sha256").update(typeof value === "string" ? value : Buffer.from(value)).digest("hex");
+const { identityOf, paperIdentityMatches, linkedPdfPath } = require("./paper-identity.js");
+const { sharePaperNote, safeBody } = require("./share-bundle.js");
+const { markdownHeadings } = require("./markdown-headings.js");
+const { isSkillPath } = require("./ai/skills.js");
+const AI_GUIDE_PATHS = ["AGENTS.md", "_pinakes/AI-GUIDE.md"];
 const dirname = (path) => path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
 function createLibraryService({ app, plugin, model }) {
   const vault = app.vault;
   const journalPath = `${vault.configDir || ".obsidian"}/plugins/pinakes-explorer/operations.json`;
   let queue = Promise.resolve();
+  const recordCache = new Map();
+  const inFlightSnapshots = new Map();
+  let cachedSchema = null;
+  let recordRevision = 0;
+  function invalidateRecord(file, oldPath) {
+    recordRevision++;
+    if (file?.path === "_schema/.compiled.json" || oldPath === "_schema/.compiled.json") cachedSchema = null;
+    for (const path of [file?.path, oldPath].filter(Boolean)) {
+      recordCache.delete(path);
+      if (file?.children) {
+        for (const cachedPath of recordCache.keys()) if (cachedPath.startsWith(path + "/")) recordCache.delete(cachedPath);
+      }
+    }
+  }
+  function clear() {
+    recordCache.clear();
+    cachedSchema = null;
+    inFlightSnapshots.clear();
+    recordRevision++;
+  }
   const serial = (task) => {
     const result = queue.then(task);
     queue = result.catch(() => {});
@@ -85,32 +112,70 @@ function createLibraryService({ app, plugin, model }) {
     await storeJournal((await readJournal()).filter((o) => o.id !== id));
   }
   async function schema() {
-    if (!(await vault.adapter.exists("_schema/.compiled.json"))) return model.DEFAULT_SCHEMA;
-    try { return JSON.parse(await vault.adapter.read("_schema/.compiled.json")); }
-    catch (error) { throw new Error("实体配置无法读取，请检查 _schema/.compiled.json。" ); }
+    const schemaPath = "_schema/.compiled.json";
+    if (!(await vault.adapter.exists(schemaPath))) { cachedSchema = null; return model.DEFAULT_SCHEMA; }
+    let stamp = null;
+    if (typeof vault.adapter.stat === "function") {
+      try {
+        const st = await vault.adapter.stat(schemaPath);
+        if (st && Number.isFinite(st.mtime) && Number.isFinite(st.size)) stamp = `${st.mtime}:${st.size}`;
+      } catch (_) { stamp = null; }
+      if (stamp && cachedSchema && cachedSchema.stamp === stamp) return cachedSchema.value;
+    }
+    try {
+      const value = JSON.parse(await vault.adapter.read(schemaPath));
+      cachedSchema = stamp ? { stamp, value } : null;
+      return value;
+    }
+    catch (error) { cachedSchema = null; throw new Error("实体配置无法读取，请检查 _schema/.compiled.json。" ); }
   }
-  async function snapshot({ hierarchy = true } = {}) {
-    const sc = await schema();
-    const scan = sc.scan || model.DEFAULT_SCHEMA.scan;
-    const files = vault.getMarkdownFiles().filter((f) =>
-      !f.path.split("/").some((s) => (scan.skip_dirs || []).includes(s)) &&
-      !(scan.skip_files || []).includes(f.basename));
-    const readNote = typeof vault.cachedRead === "function" ? (f) => vault.cachedRead(f) : (f) => vault.read(f);
-    const records = [];
-    const BATCH = 32;
-    for (let i = 0; i < files.length; i += BATCH) {
-      const chunk = await Promise.all(files.slice(i, i + BATCH).map(async (f) => ({
-        path: f.path, basename: f.basename, content: await readNote(f),
-      })));
-      for (const rec of chunk) records.push(rec);
-    }
-    let rootNote = plugin.settings.rootNote || "【索引】研究总览.md";
-    if (!records.some((r) => r.path === rootNote)) {
-      const root = records.find((r) => !r.path.includes("/") && /^【索引】/.test(r.basename));
-      if (root) rootNote = root.path;
-    }
-    const index = model.buildWikiIndex(records, { schema: sc, rootNote: hierarchy ? rootNote : "\0" });
-    return { schema: sc, records, index };
+  async function snapshot({ hierarchy = true, reuseRecords = false, rootPath } = {}) {
+    const inFlightKey = reuseRecords ? `${recordRevision}:${hierarchy ? 1 : 0}:${rootPath || plugin.settings.rootNote || ""}` : null;
+    if (inFlightKey && inFlightSnapshots.has(inFlightKey)) return inFlightSnapshots.get(inFlightKey);
+    const build = (async () => {
+      const sc = await schema();
+      const scan = sc.scan || model.DEFAULT_SCHEMA.scan;
+      const skipDirs = new Set(scan.skip_dirs || []);
+      const skipFiles = new Set(scan.skip_files || []);
+      const files = vault.getMarkdownFiles().filter((f) =>
+        !isSkillPath(f.path) && !f.path.split("/").some((s) => skipDirs.has(s)) &&
+        !skipFiles.has(f.basename));
+      const readNote = typeof vault.cachedRead === "function" ? (f) => vault.cachedRead(f) : (f) => vault.read(f);
+      const records = [];
+      const BATCH = 32;
+      const revision = recordRevision;
+      const paths = new Set(files.map(file => file.path));
+      for (const path of recordCache.keys()) if (!paths.has(path)) recordCache.delete(path);
+      for (let i = 0; i < files.length; i += BATCH) {
+        const chunk = await Promise.all(files.slice(i, i + BATCH).map(async file => {
+          const { path, basename } = file;
+          const stat = file.stat;
+          const stamp = stat && Number.isFinite(stat.mtime) && Number.isFinite(stat.size)
+            ? `${stat.mtime}:${stat.ctime}:${stat.size}` : null;
+          const cached = recordCache.get(path);
+          if (reuseRecords && stamp && cached?.file === file && cached.stamp === stamp) return cached.record;
+          let content;
+          try { content = await readNote(file); }
+          catch (error) { if (fileAt(path) !== file) return null; throw error; }
+          if (file.path !== path || fileAt(path) !== file) return null;
+          const record = { path, basename, content };
+          if (stamp && reuseRecords && revision === recordRevision) recordCache.set(path, { file, stamp, record });
+          return record;
+        }));
+        records.push(...chunk.filter(Boolean));
+      }
+      let rootNote = rootPath || plugin.settings.rootNote || "【索引】研究总览.md";
+      if (!records.some((r) => r.path === rootNote)) {
+        const root = records.find((r) => !r.path.includes("/") && /^【索引】/.test(r.basename));
+        if (root) rootNote = root.path;
+      }
+      const index = model.buildWikiIndex(records, { schema: sc, rootNote: hierarchy ? rootNote : "\0" });
+      return { schema: sc, records, index };
+    })();
+    if (!inFlightKey) return build;
+    inFlightSnapshots.set(inFlightKey, build);
+    try { return await build; }
+    finally { if (inFlightSnapshots.get(inFlightKey) === build) inFlightSnapshots.delete(inFlightKey); }
   }
   const paperRoot = (sc) => Object.values(sc.kinds || {}).find((s) => s.member_kind === "paper" && s.root_dir)?.root_dir || "papers";
   const indexName = (name) => `【索引】${name}`;
@@ -255,7 +320,8 @@ function createLibraryService({ app, plugin, model }) {
       }
     }
     await mkdir(`${root}/_unfiled`);
-    if (!fileAt(unfiledPath)) await vault.create(unfiledPath, '---\nkind: partition\ntitle: "【索引】_unfiled"\n---\n\n## 论文\n');
+    if (!fileAt(unfiledPath)) await vault.create(unfiledPath, indexNote("partition", indexName("_unfiled"),
+      model.buildIndexSection({ children: [] }, new Map(), sc.kinds.partition?.index_columns || sc.kinds.direction?.index_columns)));
     return snapshot();
   }
   function directions(state) {
@@ -277,52 +343,67 @@ function createLibraryService({ app, plugin, model }) {
       throw new Error("分类名称请使用文字、数字、空格、连字符或下划线，最多 50 个字符。");
     return { label, name: label.replace(/ +/g, "-") };
   }
-  async function addIndexLink(path, heading, basename) {
-    await vault.process(requireNote(path), (text) => {
-      if (model.sectionNoteLinks(text, [heading]).includes(basename)) return text;
-      const eol = text.includes("\r\n") ? "\r\n" : "\n";
-      const lines = text.split(/\r?\n/);
-      const at = lines.findIndex((line) => line.trimEnd() === heading);
-      const link = `- [[${basename}]]`;
-      if (at < 0) return [text.trimEnd(), "", heading, "", link, ""].join(eol);
-      let end = lines.findIndex((line, index) => index > at && /^#{1,2}\s/.test(line));
-      if (end < 0) end = lines.length;
-      while (end > at + 1 && !lines[end - 1].trim()) end--;
-      lines.splice(end, 0, ...(end === at + 1 ? [""] : []), link);
-      return lines.join(eol);
-    });
+  function withIndexLink(text, heading, basename) {
+    if (model.sectionNoteLinks(text, [heading]).includes(basename)) return text;
+    const eol = text.includes("\r\n") ? "\r\n" : "\n";
+    const lines = text.split(/\r?\n/);
+    const at = lines.findIndex(line => line.trimEnd() === heading);
+    const link = `- [[${basename}]]`;
+    if (at < 0) return [text.trimEnd(), "", heading, "", link, ""].join(eol);
+    let end = lines.findIndex((line, index) => index > at && /^#{1,2}\s/.test(line));
+    if (end < 0) end = lines.length;
+    while (end > at + 1 && !lines[end - 1].trim()) end--;
+    lines.splice(end, 0, ...(end === at + 1 ? [""] : []), link);
+    return lines.join(eol);
   }
-  async function createPaperClassification({ domainPath, domain, direction }) {
+  async function addIndexLink(path, heading, basename) {
+    let added = false;
+    await vault.process(requireNote(path), text => {
+      const next = withIndexLink(text, heading, basename);
+      added = next !== text;
+      return next;
+    });
+    return added;
+  }
+  function planClassification({ domainPath, domain, direction }, state) {
+    const namedDirection = classificationName(direction);
+    const namedDomain = domainPath ? null : classificationName(domain);
+    const root = paperRoot(state.schema);
+    const libraryPath = `${root}/${indexName(root)}.md`;
+    const domains = paperDomains(state);
+    if (domainPath && !domains.some((d) => d.path === domainPath))
+      throw new Error("所选大类别已不存在，请重新选择。");
+    const domainBase = domainPath ? state.index.nodes.get(domainPath).basename : indexName(namedDomain.name);
+    if (domainBase === indexName(root)) throw new Error("请为大类别选择另一个名称。");
+    const targetDomain = domainPath || `${root}/${domainBase}.md`;
+    const dirName = `${domainBase.slice("【索引】".length)}-${namedDirection.name}`;
+    const dir = `${root}/${dirName}`;
+    const directionBase = indexName(dirName);
+    const directionPath = `${dir}/${directionBase}.md`;
+    for (const [path, base, kind] of [[targetDomain, domainBase, "domain"], [directionPath, directionBase, "direction"]]) {
+      const existing = state.index.byBasename.get(base);
+      if (existing && existing.path !== path) throw new Error(`已存在同名索引：${base}`);
+      if (fileAt(path) && state.index.nodes.get(path)?.kind !== kind) throw new Error(`索引路径已被占用：${path}`);
+    }
+    const owner = domains.find((d) => d.path !== targetDomain && state.index.nodes.get(d.path).hierarchyLinks.includes(directionBase));
+    if (owner) throw new Error(`该方向已归入「${owner.label}」。`);
+    return { namedDirection, namedDomain, libraryPath, domainBase, targetDomain, dirName, dir, directionBase, directionPath };
+  }
+  async function createClassification(plan, state) {
+    const { namedDirection, namedDomain, libraryPath, domainBase, targetDomain, dirName, dir, directionBase, directionPath } = plan;
+    await ensurePaperStructure({ withIndexes: true });
+    if (!fileAt(targetDomain)) await vault.create(targetDomain, indexNote("domain", namedDomain.label, "## 方向\n"));
+    await mkdir(dir);
+    if (!fileAt(directionPath)) await vault.create(directionPath, indexNote("direction", namedDirection.label,
+      model.buildIndexSection({ children: [] }, state.index.nodes, state.schema.kinds.direction?.index_columns)));
+    await addIndexLink(libraryPath, "## 大类别", domainBase);
+    await addIndexLink(targetDomain, "## 方向", directionBase);
+    return { dirName, path: directionPath, libraryPath };
+  }
+  function createPaperClassification(category) {
     return serial(async () => {
-      const namedDirection = classificationName(direction);
-      const namedDomain = domainPath ? null : classificationName(domain);
-      const state = await ensurePaperStructure({ withIndexes: true });
-      const root = paperRoot(state.schema);
-      const libraryPath = `${root}/${indexName(root)}.md`;
-      const domains = paperDomains(state);
-      if (domainPath && !domains.some((d) => d.path === domainPath))
-        throw new Error("所选大类别已不存在，请重新选择。");
-      const domainBase = domainPath ? state.index.nodes.get(domainPath).basename : indexName(namedDomain.name);
-      if (domainBase === indexName(root)) throw new Error("请为大类别选择另一个名称。");
-      const targetDomain = domainPath || `${root}/${domainBase}.md`;
-      const dirName = `${domainBase.slice("【索引】".length)}-${namedDirection.name}`;
-      const dir = `${root}/${dirName}`;
-      const directionBase = indexName(dirName);
-      const directionPath = `${dir}/${directionBase}.md`;
-      for (const [path, base, kind] of [[targetDomain, domainBase, "domain"], [directionPath, directionBase, "direction"]]) {
-        const existing = state.index.byBasename.get(base);
-        if (existing && existing.path !== path) throw new Error(`已存在同名索引：${base}`);
-        if (fileAt(path) && state.index.nodes.get(path)?.kind !== kind) throw new Error(`索引路径已被占用：${path}`);
-      }
-      const owner = domains.find((d) => d.path !== targetDomain && state.index.nodes.get(d.path).hierarchyLinks.includes(directionBase));
-      if (owner) throw new Error(`该方向已归入「${owner.label}」。`);
-      if (!fileAt(targetDomain)) await vault.create(targetDomain, indexNote("domain", namedDomain.label, "## 方向\n"));
-      await mkdir(dir);
-      if (!fileAt(directionPath)) await vault.create(directionPath, indexNote("direction", namedDirection.label,
-        model.buildIndexSection({ children: [] }, state.index.nodes, state.schema.kinds.direction?.index_columns)));
-      await addIndexLink(libraryPath, "## 大类别", domainBase);
-      await addIndexLink(targetDomain, "## 方向", directionBase);
-      return { dirName, path: directionPath, libraryPath };
+      const state = await snapshot();
+      return createClassification(planClassification(category, state), state);
     });
   }
   function unlinkDirection(text, basename) {
@@ -354,7 +435,49 @@ function createLibraryService({ app, plugin, model }) {
     await finishOperation(operation.id);
   }
 
-  async function moveDirection(notePath, targetDomain) {
+  function reorderDirections(domainPath, fromPath, toPath) {
+    return serial(async () => {
+      if (fromPath === toPath) return null;
+      const state = await snapshot();
+      const domain = state.index.nodes.get(domainPath);
+      const from = state.index.nodes.get(fromPath)?.basename;
+      const to = state.index.nodes.get(toPath)?.basename;
+      if (domain?.kind !== "domain" || !from || !to) throw new Error("研究方向已变更，请刷新后重试。");
+      const file = requireNote(domainPath);
+      let before;
+      const saved = await vault.process(file, text => {
+        before = text;
+        const eol = text.includes("\r\n") ? "\r\n" : "\n";
+        const lines = text.split(/\r?\n/);
+        const start = lines.findIndex(line => line.trimEnd() === "## 方向");
+        if (start < 0) throw new Error("大类别缺少方向索引。");
+        let end = lines.findIndex((line, index) => index > start && /^#{1,2}\s/.test(line));
+        if (end < 0) end = lines.length;
+        const slots = [];
+        for (let index = start + 1; index < end; index++) {
+          if (!/^\s*[-*+]\s+\[\[[^\]]+\]\]\s*$/.test(lines[index])) continue;
+          const [basename] = model.sectionNoteLinks("## 方向\n" + lines[index], ["## 方向"]);
+          if (domain.hierarchyLinks.includes(basename)) slots.push({ index, basename, line: lines[index] });
+        }
+        const original = slots.findIndex(item => item.basename === from);
+        const target = slots.findIndex(item => item.basename === to);
+        if (original < 0 || target < 0) throw new Error("请先将方向链接整理成单独的列表项。");
+        const ordered = slots.map(item => item.line);
+        ordered.splice(target, 0, ...ordered.splice(original, 1));
+        slots.forEach((item, index) => { lines[item.index] = ordered[index]; });
+        return lines.join(eol);
+      });
+      return () => serial(async () => {
+        if (fileAt(domainPath) !== file) throw new Error("大类别已移动或替换，无法撤销。");
+        await vault.process(file, text => {
+          if (text !== saved) throw new Error("大类别索引已更新，无法安全撤销排序。");
+          return before;
+        });
+      });
+    });
+  }
+
+  async function moveDirection(notePath, targetDomain, expectedSource) {
     return serial(async () => {
       const pending = (await readJournal()).find(op => op.kind === "direction-move" && op.notePath === notePath);
       if (pending) {
@@ -369,6 +492,7 @@ function createLibraryService({ app, plugin, model }) {
       const owners = domains.filter(domain => state.index.nodes.get(domain.path).hierarchyLinks.includes(direction.basename));
       if (owners.length > 1) throw new Error("多个大类别引用了此方向，请先检查方向索引。");
       const sourceDomain = owners[0]?.path;
+      if (expectedSource && sourceDomain !== expectedSource) throw new Error("方向的所属领域已改变，无法撤销。");
       if (sourceDomain === targetDomain) return;
       if (sourceDomain) unlinkDirection(await vault.read(requireNote(sourceDomain)), direction.basename);
       const operation = { id: randomUUID(), kind: "direction-move", stage: "pending", createdAt: new Date().toISOString(),
@@ -382,11 +506,16 @@ function createLibraryService({ app, plugin, model }) {
     const node = [...state.index.nodes.values()].find((n) => dirname(n.path) === dir && model.isPaperContainer(n, state.schema));
     if (!node && allowMissing) return false;
     if (!node) throw new Error(`找不到方向索引：${dir}`);
-    const columns = state.schema.kinds[node.kind]?.index_columns;
+    const columns = state.schema.kinds[node.kind]?.index_columns || state.schema.kinds.direction?.index_columns;
     const section = model.buildIndexSection(node, state.index.nodes, columns);
     await vault.process(requireNote(node.path), (text) => {
-      const at = text.search(/^## 论文[ \t]*$/m);
-      return (at >= 0 ? text.slice(0, at) : text.replace(/\s*$/, "") + "\n\n") + section;
+      const headings = markdownHeadings(text);
+      const at = headings.findIndex(heading => heading.level === 2 && heading.name === "论文");
+      if (at < 0) return text.trimEnd() + "\n\n" + section;
+      const next = headings.slice(at + 1).find(heading => heading.level <= 2);
+      const suffix = next ? "\n" + text.slice(next.start) : "";
+      const rebuilt = text.slice(0, headings[at].start) + section + suffix;
+      return text.includes("\r\n") ? rebuilt.replace(/\r?\n/g, "\r\n") : rebuilt;
     });
     return true;
   }
@@ -442,26 +571,88 @@ function createLibraryService({ app, plugin, model }) {
       return { warning: null };
     });
   }
+  function duplicateError(duplicates) {
+    const error = new Error("发现可能重复的论文，请先核对已有笔记。");
+    error.duplicates = duplicates;
+    return error;
+  }
+
+  async function findPaperIdentityMatches(state, { title, doi, arxiv, authors, bytes, pdfHash, ignore }) {
+    const incoming = identityOf({ title, doi, arxiv, authors });
+    const matches = [];
+    for (const record of state.records) {
+      const node = state.index.nodes.get(record.path);
+      if (node?.kind !== "paper" || ignore.has(record.path)) continue;
+      const fm = model.parseFrontmatter(record.content);
+      const reasons = paperIdentityMatches(incoming, identityOf({ ...fm, title: node.title }));
+      if (bytes) {
+        const linked = linkedPdfPath(record.path, fm.pdf == null ? record.basename + ".pdf" : fm.pdf);
+        const pdf = linked && fileAt(linked);
+        // Identical bytes imply equal size. Use metadata to avoid reading the whole PDF library.
+        if (pdf && !pdf.children && (pdf.stat?.size == null || pdf.stat.size === bytes.byteLength)) {
+          try {
+            if (hash(await vault.readBinary(pdf)) === pdfHash) reasons.push("PDF 内容相同");
+          } catch (error) {
+            if (fileAt(linked) === pdf) throw error;
+          }
+        }
+      }
+      if (reasons.length) matches.push({ path: record.path, title: node.title, year: node.year, reasons, hasPdf: !!fileAt(linkedPdfPath(record.path, fm.pdf) || "") });
+    }
+    return matches;
+  }
+
+  async function checkPaperIdentity({ title, doi, arxiv, authors, bytes } = {}) {
+    return findPaperIdentityMatches(await snapshot({ hierarchy: false }), {
+      title, doi, arxiv, authors, bytes, pdfHash: bytes ? hash(bytes) : null, ignore: new Set(),
+    });
+  }
+
+  const withLegacyDefaultImportance = text => text.replace(/^---\nreading:/, "---\nimportance: 1\nreading:");
+  const matchesImportHash = (text, expected) => hash(text) === expected || hash(withLegacyDefaultImportance(text)) === expected;
   async function importPaper(payload) {
     return serial(async () => {
-      const state = await ensurePaperStructure();
-      const { file, dirName, year, slug: baseSlug, autoSlug } = payload;
+      const { file, year, slug: baseSlug, autoSlug, newDirection } = payload;
       if (!/^\d{4}$/.test(String(year)) || !/^[a-z0-9][a-z0-9-]*$/.test(baseSlug || "")) throw new Error("请填写四位年份和英文文件名，例如 2026、my-paper。");
-      const direction = directions(state).find((d) => d.name === dirName);
-      if (!direction) throw new Error("这个研究方向已不存在，请重新选择。");
-      // Read the source before making a directory. A source-read failure leaves nothing behind.
+      const state = await snapshot();
+      const classification = newDirection ? planClassification(newDirection, state) : null;
+      let direction = directions(state).find(d => d.name === (classification?.dirName || payload.dirName));
+      if (!direction && !newDirection && payload.dirName !== "_unfiled") throw new Error("这个研究方向已不存在，请重新选择。");
       const bytes = file ? await file.arrayBuffer() : null;
-      const dir = dirname(direction.path);
+      const pdfHash = bytes ? hash(bytes) : null;
       const operations = await readJournal();
       const pending = new Map(operations.filter(o => o.kind === "import").map(o => [o.notePath, o]));
+      const identity = identityOf(payload);
+      const ignore = new Set(payload.confirmedDuplicates || []);
+      if (direction) {
+        for (const record of state.records) {
+          const retry = pending.get(record.path);
+          if (!retry || retry.direction !== dirname(direction.path) || retry.pdfHash !== pdfHash) continue;
+          const { slug } = model.parseFrontmatter(record.content);
+          if (!slug || (slug !== baseSlug && !autoSlug)) continue;
+          const note = model.buildPaperNote({ ...payload, doi: identity.doi, arxiv: identity.arxiv,
+            dirName: direction.name, slug, pdfName: retry.pdfPath?.split("/").pop() });
+          if (matchesImportHash(note.text, retry.noteHash)) ignore.add(record.path);
+        }
+      }
+      const duplicates = await findPaperIdentityMatches(state, {
+        title: payload.title || baseSlug, doi: identity.doi, arxiv: identity.arxiv, authors: payload.authors, bytes, pdfHash, ignore,
+      });
+      if (duplicates.length) throw duplicateError(duplicates);
+
+      if (classification)
+        direction = { name: classification.dirName, path: classification.directionPath, label: classification.namedDirection.label };
+      else if (!direction) {
+        direction = { name: "_unfiled", path: `${paperRoot(state.schema)}/_unfiled/【索引】_unfiled.md`, label: "待归档" };
+      }
+      const dir = dirname(direction.path);
       const reservedNames = new Set([...pending.keys()].map(path => path.split("/").pop().slice(0, -3)));
-      const pdfHash = bytes ? hash(bytes) : null;
       let folderPath, notePath, pdfPath, text, noteHash, operation;
       for (let attempt = 1; ; attempt++) {
         const suffix = attempt === 1 ? "" : "-" + attempt;
         const slug = suffix ? baseSlug.slice(0, 80 - suffix.length).replace(/-+$/, "") + suffix : baseSlug;
         const pdfName = file ? `【${year}】${slug}.pdf` : "";
-        const note = model.buildPaperNote({ ...payload, slug, pdfName });
+        const note = model.buildPaperNote({ ...payload, doi: identity.doi, arxiv: identity.arxiv, dirName: direction.name, slug, pdfName });
         text = note.text;
         noteHash = hash(text);
         folderPath = `${dir}/${note.folderName}`;
@@ -472,12 +663,20 @@ function createLibraryService({ app, plugin, model }) {
         if (!reservedNames.has(note.folderName) && !state.index.byBasename.has(note.folderName) && !fileAt(folderPath) && !await vault.adapter.exists(folderPath)) break;
       }
       if (operation) {
+        if (operation.classification && classification && (operation.classification.targetDomain !== classification.targetDomain ||
+          operation.classification.directionPath !== classification.directionPath))
+          throw new Error("导入的分类与上次不同，请先完成或撤销上次导入。");
+        if (operation.noteHash !== noteHash && matchesImportHash(text, operation.noteHash)) {
+          text = withLegacyDefaultImportance(text);
+          noteHash = hash(text);
+        }
         if (operation.noteHash !== noteHash || operation.pdfHash !== pdfHash)
           throw new Error("这个位置有未完成的导入，请用原来的内容继续，或在“恢复未完成操作”中撤销后重新导入。");
       } else {
         if (fileAt(folderPath) || fileAt(notePath)) throw new Error("这篇笔记的文件夹已存在，请打开已有笔记或换一个文件名。");
         operation = { id: randomUUID(), kind: "import", createdAt: new Date().toISOString(), stage: "pending",
-          folderPath, notePath, pdfPath, noteHash, pdfHash, direction: dir };
+          folderPath, notePath, pdfPath, noteHash, pdfHash, direction: dir,
+          classification, initializeUnfiled: !classification && direction.name === "_unfiled" && !fileAt(direction.path) };
         await saveOperation(operation);
       }
       const releaseActivity = plugin.guardActivity ? await plugin.guardActivity([notePath]) : async () => {};
@@ -493,10 +692,10 @@ function createLibraryService({ app, plugin, model }) {
         if (!note) await vault.create(notePath, text);
         else if (hash(await vault.read(note)) !== operation.noteHash)
           throw new Error("这篇笔记已被修改，内容已保留，请打开已有笔记。" );
-        await rebuildDirection(dir);
+        await finishImportedIndexes(operation);
         if (plugin.recordActivity) await plugin.recordActivity("added", "import:" + operation.id);
         await finishOperation(operation.id);
-        return { notePath, pdfPath, folderPath };
+        return { notePath, pdfPath, folderPath, direction };
       } catch (error) {
         const err = new Error(`导入未完成，表单内容已保留。可点击“重试导入”继续，或在首页恢复未完成操作。详情：${error.message}`);
         err.operationId = operation.id;
@@ -522,6 +721,7 @@ function createLibraryService({ app, plugin, model }) {
         if (app.fileManager?.trashFile) await app.fileManager.trashFile(folder);
         else await vault.trash(folder, true);
       }
+      await rebuildDirection(operation.direction, { allowMissing: true });
       await finishOperation(id);
     });
   }
@@ -539,6 +739,22 @@ function createLibraryService({ app, plugin, model }) {
       return results;
     });
   }
+  async function finishImportedIndexes(operation) {
+    if (operation.classification) {
+      const plan = operation.classification;
+      const latest = await snapshot();
+      const validated = planClassification({
+        domainPath: plan.namedDomain ? "" : plan.targetDomain,
+        domain: plan.namedDomain?.label,
+        direction: plan.namedDirection.label,
+      }, latest);
+      if (validated.directionPath !== plan.directionPath || validated.targetDomain !== plan.targetDomain)
+        throw new Error("分类路径已变化，请核对已写入的笔记。");
+      await createClassification(validated, latest);
+    } else if (operation.initializeUnfiled) await ensurePaperStructure({ withIndexes: true });
+    await rebuildDirection(operation.direction);
+  }
+
   async function finishImport(id) {
     return serial(async () => {
       const operation = (await readJournal()).find((o) => o.id === id && o.kind === "import");
@@ -548,17 +764,18 @@ function createLibraryService({ app, plugin, model }) {
       if (hash(await vault.read(requireNote(operation.notePath))) !== operation.noteHash ||
         (operation.pdfPath && hash(await vault.readBinary(fileAt(operation.pdfPath))) !== operation.pdfHash))
         throw new Error("文件已改变，已保留内容，请打开笔记检查。" );
-      await rebuildDirection(operation.direction);
+      await finishImportedIndexes(operation);
       if (plugin.recordActivity) await plugin.recordActivity("added", "import:" + operation.id);
       await finishOperation(id);
     });
   }
   async function createResearchNote(kind, title, options = {}) {
     return serial(async () => {
-      if (!vault.getMarkdownFiles().length) await ensurePaperStructure();
       const sc = await schema();
       const clean = String(title || "").trim();
       if (!clean || /[\\/:*?"<>|#\[\]\n\r]/.test(clean)) throw new Error("请填写不含路径符号的名称。");
+      const links = await researchPaperLinks(options.paperPaths, sc);
+      if (!vault.getMarkdownFiles().length) await ensurePaperStructure();
       const root = sc.kinds[kind]?.root_dir || (kind === "topic" ? "deep-research" : "ideas");
       const libraryPath = `${root}/【索引】${kind === "topic" ? "深度调研专题总览" : "Ideas"}.md`;
       const parentPath = String(options?.parentPath || "").trim();
@@ -603,15 +820,57 @@ function createLibraryService({ app, plugin, model }) {
       if (needsParentField && parentBasename) lines.push(`parent: "[[${parentBasename}]]"`);
       if (noteKind === "idea") lines.push("stage: 待做");
       lines.push("---", "");
-      const body = asPackage
-        ? `# ${clean}\n\n`
-        : kind === "topic"
-          ? "## 研究问题\n\n## 论文与发现\n\n"
-          : "## 想法\n\n## 下一步\n\n";
+      const linksSection = links.length ? "## 参考论文\n\n" + links.map(name => `- [[${name}]]`).join("\n") + "\n\n" : "";
+      const originalNotes = kind === "idea" ? String(options.readingNotes || "").trim() : "";
+      const notesSection = originalNotes ? "## 来自阅读随记\n\n" + originalNotes + "\n\n" : "";
+      const body = (asPackage ? `# ${clean}\n\n` : kind === "topic"
+        ? "## 研究问题\n\n## 论文与发现\n\n"
+        : "## 想法\n\n## 下一步\n\n") + linksSection + notesSection;
       await vault.create(notePath, lines.join("\n") + "\n" + body);
       return notePath;
     });
   }
+  async function researchPaperLinks(paths, sc) {
+    const links = [];
+    for (const path of new Set(paths || [])) {
+      const file = requireNote(path);
+      const fm = model.parseFrontmatter(await vault.read(file));
+      if ((fm.kind || model.kindOfPath(sc, path)) !== "paper" || /[|#\[\]\r\n]/.test(path))
+        throw new Error("所选引用包含无法使用的论文路径。");
+      links.push(path.slice(0, -3));
+    }
+    return links;
+  }
+
+  function addTopicPapers(path, paperPaths) {
+    return serial(async () => {
+      const sc = await schema();
+      const file = requireNote(path);
+      const links = await researchPaperLinks(paperPaths, sc);
+      let before;
+      let added = 0;
+      const saved = await vault.process(file, text => {
+        const fm = model.parseFrontmatter(text);
+        if ((fm.kind || model.kindOfPath(sc, path)) !== "topic" || fm.archived) throw new Error("该专题不可添加论文。");
+        before = text;
+        let next = text;
+        for (const target of links) {
+          const updated = withIndexLink(next, "## 参考论文", target);
+          if (updated !== next) added++;
+          next = updated;
+        }
+        return next;
+      });
+      return { added, undo: added ? () => serial(async () => {
+        if (fileAt(file.path) !== file) throw new Error("专题已删除或替换，无法撤销。");
+        await vault.process(file, text => {
+          if (text !== saved) throw new Error("专题已更新，无法安全撤销本次关联。");
+          return before;
+        });
+      }) : null };
+    });
+  }
+
   function trashResearchNote(path, expected) {
     return serial(async () => {
       const file = requireNote(path);
@@ -628,7 +887,7 @@ function createLibraryService({ app, plugin, model }) {
     });
   }
 
-  async function replacePdf(notePath, file) {
+  async function replacePdf(notePath, file, { confirmedDuplicates = [] } = {}) {
     return serial(async () => {
       const note = requireNote(notePath);
       const before = await vault.read(note);
@@ -647,6 +906,11 @@ function createLibraryService({ app, plugin, model }) {
       const pending = await readJournal();
       if (pending.some((o) => o.notePath === notePath || o.newNotePath === notePath || o.src === notePath || o.dst === notePath))
         throw new Error("这篇论文有未完成操作，请先恢复，再替换 PDF。");
+      const newHash = hash(bytes);
+      const duplicates = await findPaperIdentityMatches(await snapshot({ hierarchy: false }), {
+        bytes, pdfHash: newHash, ignore: new Set([notePath, ...confirmedDuplicates]),
+      });
+      if (duplicates.length) throw duplicateError(duplicates);
       const id = randomUUID();
       const backupDir = `${dirname(journalPath)}/backups/${id}`;
       await mkdir(backupDir, true);
@@ -655,7 +919,7 @@ function createLibraryService({ app, plugin, model }) {
       if (oldBytes) await vault.adapter.writeBinary(`${backupDir}/original.pdf`, oldBytes);
       await vault.adapter.write(`${backupDir}/note.md`, before);
       const operation = { id, kind: "pdf", createdAt: new Date().toISOString(), notePath, pdfPath, oldPdf, pdfName,
-        beforeHash: hash(before), oldHash: oldBytes ? hash(oldBytes) : null, newHash: hash(bytes), backupDir,
+        beforeHash: hash(before), oldHash: oldBytes ? hash(oldBytes) : null, newHash, backupDir,
         calloutBefore: (before.match(/^> \[!note\][^\r\n]*原文 PDF[^\r\n]*(?:\r?\n)?/m) || [""])[0], stage: "pending" };
       await saveOperation(operation);
       try {
@@ -701,7 +965,13 @@ function createLibraryService({ app, plugin, model }) {
     } else if ((fm.pdf || "") !== operation.oldPdf) throw new Error("PDF 属性已被修改，现有笔记已保留。");
     await finishOperation(operation.id);
   }
-  async function movePaperInternal(notePath, targetIndexPath) {
+  const moveFields = text => {
+    const fm = model.parseFrontmatter(text);
+    return [fm.direction || "", fm.sub_directions || ""];
+  };
+  const matchesMoveFields = (text, expected) => moveFields(text).every((value, index) => value === expected[index]);
+
+  async function movePaperInternal(notePath, targetIndexPath, { requireUndo = false, undo } = {}) {
     const state = await snapshot();
     const node = state.index.nodes.get(notePath);
     const target = state.index.nodes.get(targetIndexPath);
@@ -720,19 +990,25 @@ function createLibraryService({ app, plugin, model }) {
     if ((await readJournal()).some((o) => o.notePath === notePath || o.newNotePath === notePath || o.src === notePath || o.dst === notePath))
       throw new Error("这篇论文有未完成操作，请先恢复。");
     if (!app.fileManager?.renameFile) throw new Error("当前环境不支持更新文件引用，请在 Obsidian 中归档。");
-    const before = await vault.read(requireNote(notePath));
+    const file = requireNote(notePath);
+    const before = await vault.read(file);
+    const sourceIndexPath = directions(state).find(dir => dirname(dir.path) === oldDir)?.path;
+    if (requireUndo && !sourceIndexPath) throw new Error("原方向缺少索引，暂时无法撤销。可从论文菜单手动移动。");
+    if (undo && (file !== undo.file || !matchesMoveFields(before, undo.expected)))
+      throw new Error("论文的方向或文件已变更，无法安全撤销。");
     const id = randomUUID();
     const backupDir = `${dirname(journalPath)}/backups/${id}`;
     await mkdir(backupDir, true);
     await vault.adapter.write(`${backupDir}/note.md`, before);
     const operation = { id, kind: "move", createdAt: new Date().toISOString(), notePath, newNotePath, oldFolder, newFolder,
       oldDir, newDir, targetIndexPath, targetBase: target.basename, beforeTitle: model.parseFrontmatter(before).title || "",
-      backupDir, stage: "pending" };
+      backupDir, stage: "pending", restoreMoveFields: undo?.before };
     await saveOperation(operation);
     try {
       await app.fileManager.renameFile(fileAt(oldFolder), newFolder);
-      await finishMove(operation);
-      return { notePath: newNotePath, oldFolder, newFolder, skipped: false };
+      const expected = await finishMove(operation);
+      return { notePath: newNotePath, oldFolder, newFolder, skipped: false,
+        undo: sourceIndexPath && { notePath: newNotePath, sourceIndexPath, file, before: moveFields(before), expected } };
     } catch (error) {
       const moved = !!fileAt(newNotePath) && !fileAt(notePath);
       throw Object.assign(new Error(`${moved ? "文件已移到目标方向，但归属或索引更新未完成" : "归档未完成"}，请从首页恢复操作。详情：${error.message}`),
@@ -751,7 +1027,12 @@ function createLibraryService({ app, plugin, model }) {
     const state = await snapshot();
     const target = state.index.nodes.get(operation.targetIndexPath);
     if (!model.isPaperContainer(target, state.schema)) throw new Error("目标方向不再是论文容器，请手动确认。");
-    await vault.process(requireNote(operation.newNotePath), (text) => {
+    const saved = await vault.process(requireNote(operation.newNotePath), (text) => {
+      if (operation.restoreMoveFields) {
+        const [direction, related] = operation.restoreMoveFields;
+        const restored = model.patchScalarField(text, "direction", direction ? JSON.stringify(direction) : null);
+        return model.patchScalarField(restored, "sub_directions", related);
+      }
       let updated = model.patchScalarField(text, "direction", `"[[${operation.targetBase}]]"`);
       const dirs = model.readRelation(updated, "sub_directions");
       for (const base of dirs) {
@@ -766,17 +1047,24 @@ function createLibraryService({ app, plugin, model }) {
     }
     plugin.settings.readingHistory = (plugin.settings.readingHistory || []).map((entry) => entry.path.startsWith(operation.oldFolder + "/")
       ? { ...entry, path: operation.newFolder + entry.path.slice(operation.oldFolder.length) } : entry);
+    plugin.chatSessions?.rename(operation.oldFolder, operation.newFolder);
+    await plugin.paperDrafts?.rename(operation.oldFolder, operation.newFolder);
+    await plugin.discovery?.rekey(operation.oldFolder, operation.newFolder);
     await plugin.saveData(plugin.settings);
     await rebuildDirection(operation.oldDir);
     await rebuildDirection(operation.newDir);
     await finishOperation(operation.id);
+    return moveFields(saved);
   }
-  async function movePaper(notePath, targetIndexPath) { return serial(() => movePaperInternal(notePath, targetIndexPath)); }
-  async function movePapers(notePaths, targetIndexPath) {
+  async function movePaper(notePath, targetIndexPath, options) { return serial(() => movePaperInternal(notePath, targetIndexPath, options)); }
+  async function undoPaperMove(undo) {
+    return serial(() => movePaperInternal(undo.notePath, undo.sourceIndexPath, { undo }));
+  }
+  async function movePapers(notePaths, targetIndexPath, options) {
     return serial(async () => {
       const results = [];
       for (const path of [...new Set(notePaths)]) {
-        try { results.push({ path, ok: true, ...await movePaperInternal(path, targetIndexPath) }); }
+        try { results.push({ path, ok: true, ...await movePaperInternal(path, targetIndexPath, options) }); }
         catch (error) { results.push({ path, ok: false, moved: !!error.moved, notePath: error.notePath || path, error: error.message }); }
       }
       return results;
@@ -867,12 +1155,12 @@ function createLibraryService({ app, plugin, model }) {
     }
     throw new Error("请选择有效的 .pinakes.zip 或 .zip 文件。");
   }
-  async function defaultBundlePath(mode = "notes") {
+  async function defaultBundlePath(mode = "notes", purpose = "backup") {
     const safeName = (vault.getName?.() || "Pinakes").replace(/[\\/:*?"<>|\s]+/g, "-").replace(/^-+|-+$/g, "") || "Pinakes";
     const now = new Date();
     const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
     const time = [now.getHours(), now.getMinutes(), now.getSeconds()].map(value => String(value).padStart(2, "0")).join("");
-    const fileName = `Pinakes-${safeName}-${stamp}-${time}-${mode === "full" ? "full" : "notes"}-${randomUUID().slice(0, 8)}.pinakes.zip`;
+    const fileName = `Pinakes-${purpose === "share" ? "share" : safeName}-${stamp}-${time}-${mode === "full" ? "full" : "notes"}-${randomUUID().slice(0, 8)}.pinakes.zip`;
     const home = os.homedir?.() || "";
     const downloads = home ? joinPath(home, "Downloads") : "";
     if (downloads && await fs.access(downloads).then(() => true, () => false)) return joinPath(downloads, fileName);
@@ -903,9 +1191,12 @@ function createLibraryService({ app, plugin, model }) {
     }
     return null;
   }
-  async function collectPortablePaths(includeBinary) {
+  async function collectPortablePaths(includeBinary, includeAiGuide) {
     const found = new Set();
-    const include = path => !path.split("/").includes(".gitignore") && isPortableVaultPath(path, { includeBinary });
+    const include = path => {
+      if (!includeAiGuide && /(?:^|\/)agents\.md$|^_pinakes\/ai-guide\.md$/i.test(path)) return false;
+      return !path.split("/").includes(".gitignore") && isPortableVaultPath(path, { includeBinary });
+    };
     const listed = typeof vault.getFiles === "function" ? vault.getFiles() : vault.getMarkdownFiles();
     for (const f of listed) {
       if (include(f.path)) found.add(f.path);
@@ -937,54 +1228,196 @@ function createLibraryService({ app, plugin, model }) {
     }
     return [...found].sort();
   }
-  async function previewBundleExport({ mode = "full", includeAiGuide = true } = {}) {
-    const paths = await collectPortablePaths(mode === "full");
-    const files = [...paths];
-    if (includeAiGuide) for (const path of ["AGENTS.md", "_pinakes/AI-GUIDE.md"]) if (!files.includes(path)) files.push(path);
-    let bytes = 0;
-    let identified = 0;
-    const guideBytes = Buffer.byteLength(SELF_CONTAINED_AI_GUIDE);
-    const sizes = async (path) => {
-      const stored = fileAt(path)?.stat?.size;
-      if (Number.isFinite(stored)) return stored;
-      const stat = await vault.adapter.stat?.(path);
-      return stat?.size;
-    };
-    for (let i = 0; i < paths.length; i += 32) {
-      for (const size of await Promise.all(paths.slice(i, i + 32).map(sizes))) {
-        if (Number.isFinite(size)) { bytes += size; identified++; }
-      }
+  async function shareDirections(state) {
+    state ||= await snapshot();
+    const byFolder = new Map();
+    for (const node of state.index.nodes.values()) {
+      if (node.kind !== "paper") continue;
+      const folder = dirname(dirname(node.path));
+      if (!byFolder.has(folder)) byFolder.set(folder, []);
+      byFolder.get(folder).push({ path: node.path, title: node.title });
     }
-    return { paths, files: files.sort(), bytes: bytes + (files.length - paths.length) * guideBytes, complete: identified === paths.length };
+    return directions(state).filter(dir => state.index.nodes.get(dir.path)?.kind === "direction" && byFolder.has(dirname(dir.path)))
+      .map(dir => ({ ...dir, papers: byFolder.get(dirname(dir.path)).sort((a, b) => a.title.localeCompare(b.title)) }));
   }
 
-  async function exportBundle({ mode = "notes", includeAiGuide = true, outputPath = undefined, onProgress = null, expectedPaths = null } = {}) {
+  async function sharePdfStat(path, file) {
+    const base = localVaultPath();
+    if (!base) return file.stat || await vault.adapter.stat?.(path) || {};
+    const root = await fs.realpath(base);
+    const absolute = joinPath(root, path);
+    const real = await fs.realpath(absolute);
+    const location = relative(root, real);
+    if (location === ".." || location.startsWith(".." + sep) || isAbsolute(location))
+      throw new Error(`PDF 指向研究库外的文件，请核对后再分享：${path}`);
+    const stat = await fs.stat(real);
+    if (!stat.isFile()) throw new Error(`PDF 文件无法读取：${path}`);
+    return { size: stat.size, mtime: stat.mtimeMs, ctime: stat.ctimeMs, real };
+  }
+
+  async function buildSharePlan(directionPath, includePdf, paperPath) {
+    const state = await snapshot();
+    const direction = state.index.nodes.get(directionPath);
+    if (direction?.kind !== "direction" || !isPortableVaultPath(directionPath))
+      throw new Error("请选择要分享的论文方向。");
+    const folder = dirname(directionPath);
+    const records = state.records.filter(record => dirname(dirname(record.path)) === folder &&
+      state.index.nodes.get(record.path)?.kind === "paper" && isPortableVaultPath(record.path) &&
+      (!paperPath || record.path === paperPath));
+    if (!records.length) throw new Error("这个方向还没有可分享的论文。");
+    const sharedNames = new Set(records.map(record => record.basename));
+    const notes = new Map(), pdfs = new Map(), nodes = new Map();
+    const pdfStamp = ({ size, mtime, ctime }) => [size ?? null, mtime ?? null, ctime ?? null];
+    for (const record of records) {
+      const fm = model.parseFrontmatter(record.content);
+      const naming = record.basename.match(/^【(\d{4})】(.+)$/);
+      if (!naming || dirname(record.path).split("/").pop() !== record.basename)
+        throw new Error(`论文路径不符合论文库结构：${record.path}`);
+      const node = { ...state.index.nodes.get(record.path), year: naming[1], slug: naming[2],
+        summary: safeBody(fm.summary || "", sharedNames) };
+      nodes.set(record.path, node);
+      const path = includePdf && linkedPdfPath(record.path, fm.pdf);
+      const pdf = path && isPortableVaultPath(path) && fileAt(path);
+      if (pdf && !pdf.children) {
+        const stat = await sharePdfStat(path, pdf);
+        pdfs.set(path, { stat, stamp: pdfStamp(stat) });
+      }
+      notes.set(record.path, sharePaperNote(record.content, fm, node, direction, pdfs.has(path) ? fm.pdf : "", sharedNames));
+    }
+    const root = paperRoot(state.schema);
+    const library = indexName(root);
+    let domain = state.index.nodes.get(direction.parent);
+    if (domain?.kind !== "domain" || !isPortableVaultPath(domain.path)) {
+      const basename = indexName("分享资料");
+      domain = { path: `${root}/${basename}.md`, basename, title: "分享资料" };
+      // Keep the generated domain separate from any existing domain or the library entry.
+      for (let n = 2; state.index.byBasename.has(domain.basename); n++) {
+        domain.basename = indexName("分享资料 " + n);
+        domain.path = `${root}/${domain.basename}.md`;
+      }
+    }
+    notes.set(overviewPath, indexNote("root", indexName("研究总览"), `## 大类别
+
+- [[${library}]]
+`));
+    notes.set(`${root}/${library}.md`, indexNote("library", library, `## 大类别
+
+- [[${domain.basename}]]
+`));
+    notes.set(domain.path, indexNote("domain", domain.title, `## 方向
+
+- [[${direction.basename}]]
+`));
+    notes.set(direction.path, indexNote("direction", direction.title, model.buildIndexSection(
+      { children: records.map(record => record.path) }, nodes, state.schema.kinds.direction?.index_columns)));
+    const paths = [...notes.keys(), ...pdfs.keys()].sort();
+    const planKey = hash(JSON.stringify(paths.map(path => [path, notes.has(path) ? hash(notes.get(path)) : pdfs.get(path).stamp])));
+    const bytes = [...notes.values()].reduce((sum, note) => sum + Buffer.byteLength(note), 0) +
+      [...pdfs.values()].reduce((sum, item) => sum + (item.stat.size || 0), 0);
+    return { paths, files: paths, planKey, bytes, complete: [...pdfs.values()].every(item => Number.isFinite(item.stat.size)),
+      paperCount: records.length, pdfCount: pdfs.size,
+      async read(path) {
+        if (notes.has(path)) return Buffer.from(notes.get(path), "utf8");
+        const file = fileAt(path);
+        const expected = JSON.stringify(pdfs.get(path).stamp);
+        if (!file) throw new Error("PDF 已移动或删除，请重新核对分享范围。");
+        const stat = await sharePdfStat(path, file);
+        if (JSON.stringify(pdfStamp(stat)) !== expected)
+          throw new Error("PDF 已变化，请重新核对分享范围。");
+        const data = stat.real ? await fs.readFile(stat.real) : await readVaultBytes(path);
+        const current = await sharePdfStat(path, file);
+        if (current.real !== stat.real || JSON.stringify(pdfStamp(current)) !== expected)
+          throw new Error("PDF 在导出时发生变化，请重新核对分享范围。");
+        return data;
+      },
+    };
+  }
+
+  async function bundleSizes(paths) {
+    const entries = [];
+    for (let i = 0; i < paths.length; i += 32) {
+      entries.push(...await Promise.all(paths.slice(i, i + 32).map(async path => {
+        const cached = fileAt(path)?.stat?.size;
+        const size = Number.isFinite(cached) ? cached : (await vault.adapter.stat?.(path))?.size;
+        return { path, size };
+      })));
+    }
+    return entries;
+  }
+
+  async function previewBundleExport({ mode = "full", includeAiGuide = true, purpose = "backup", directionPath, paperPath } = {}) {
+    if (purpose === "share") {
+      const { read, ...preview } = await buildSharePlan(directionPath, mode === "full", paperPath);
+      checkBundleLimits(await bundleSizes([...preview.paths, "pinakes-manifest.json"]));
+      return preview;
+    }
+    const paths = await collectPortablePaths(mode === "full", includeAiGuide);
+    const files = [...paths];
+    if (includeAiGuide) for (const path of AI_GUIDE_PATHS) if (!files.includes(path)) files.push(path);
+    const entries = await bundleSizes(paths);
+    checkBundleLimits([...entries, ...files.filter(path => !paths.includes(path)).map(path => ({ path })), { path: "pinakes-manifest.json" }]);
+    const bytes = entries.reduce((total, entry) => total + (entry.size || 0), 0);
+    return { paths, files: files.sort(), bytes: bytes + (files.length - paths.length) * Buffer.byteLength(SELF_CONTAINED_AI_GUIDE),
+      complete: entries.every(entry => Number.isFinite(entry.size)) };
+  }
+
+  async function exportBundle({ mode = "notes", includeAiGuide = true, outputPath = undefined, onProgress = null,
+    expectedPaths = null, purpose = "backup", directionPath, paperPath, expectedSharePlan = null, signal } = {}) {
     return serial(async () => {
       const includeBinary = mode === "full";
-      const targetPath = outputPath === undefined ? await defaultBundlePath(mode) : outputPath;
+      signal?.throwIfAborted();
+      const share = purpose === "share";
+      const guide = !share && includeAiGuide;
+      const plan = share ? await buildSharePlan(directionPath, includeBinary, paperPath) : null;
+      if (expectedSharePlan && plan?.planKey !== expectedSharePlan)
+        throw new Error("分享内容已变化，请核对更新后的清单再导出。");
+      const targetPath = outputPath === undefined ? await defaultBundlePath(mode, purpose) : outputPath;
       if (outputPath === undefined && !targetPath) throw new Error("找不到压缩包保存目录。");
       const tmpPath = targetPath ? `${targetPath}.tmp-${process.pid}-${Date.now()}` : null;
-      const paths = await collectPortablePaths(includeBinary);
+      const paths = plan?.paths || await collectPortablePaths(includeBinary, guide);
       if (expectedPaths && (expectedPaths.length !== paths.length || paths.some((path, i) => path !== expectedPaths[i])))
         throw new Error("文件范围已变化，请核对更新后的清单再导出。");
-      const writer = await createZipWriter(tmpPath);
+      const entries = await bundleSizes(paths);
+      const extra = guide ? AI_GUIDE_PATHS.filter(path => !paths.includes(path)).map(path => ({ path })) : [];
+      checkBundleLimits([...entries, ...extra, { path: "pinakes-manifest.json" }]);
+      signal?.throwIfAborted();
+      const writer = await createZipWriter(tmpPath, { signal });
       const manifestFiles = [];
       let paperCount = 0;
       let pdfCount = 0;
       try {
-        const total = paths.length + (includeAiGuide ? 1 : 0);
+        const total = paths.length + (guide ? 1 : 0);
         let done = 0;
+        let bytesDone = 0;
         for (const relPath of paths) {
-          const buf = await readVaultBytes(relPath);
-          if (!buf) throw new Error(`文件已移动或删除，请重新核对清单：${relPath}`);
-          await writer.addFile(relPath, buf);
-          manifestFiles.push({ path: relPath, size: buf.length, sha256: sha256(buf) });
+          signal?.throwIfAborted();
+          let item;
+          if (tmpPath && !plan && canStreamBundleFile(relPath) && localVaultPath()) {
+            const base = await fs.realpath(localVaultPath());
+            const real = await fs.realpath(joinPath(base, relPath));
+            const location = relative(base, real);
+            if (location === ".." || location.startsWith(".." + sep) || isAbsolute(location))
+              throw new Error(`附件指向知识库外部：${relPath}`);
+            let reported = 0;
+            item = await writer.addStoredFile(relPath, real, (position) => {
+              if (position - reported < 4 * 1024 * 1024) return;
+              reported = position;
+              onProgress?.({ done, total, current: relPath, bytesDone: bytesDone + position });
+            });
+          } else {
+            const buf = await (plan ? plan.read(relPath) : readVaultBytes(relPath));
+            if (!buf) throw new Error(`文件已移动或删除，请重新核对清单：${relPath}`);
+            await writer.addFile(relPath, buf);
+            item = { size: buf.length, sha256: sha256(buf) };
+          }
+          manifestFiles.push({ path: relPath, ...item });
           if (/^papers\/[^/]+\/【\d{4}】[^/]+\/【\d{4}】[^/]+\.md$/.test(relPath)) paperCount++;
           if (/\.pdf$/i.test(relPath)) pdfCount++;
           done++;
-          if (onProgress && (done === total || done % 8 === 0)) onProgress({ done, total, current: relPath });
+          bytesDone += item.size;
+          if (onProgress) onProgress({ done, total, current: relPath, bytesDone });
         }
-        if (includeAiGuide) {
+        if (guide) {
           const guideBuf = Buffer.from(SELF_CONTAINED_AI_GUIDE, "utf8");
           if (!paths.includes("_pinakes/AI-GUIDE.md")) {
             await writer.addFile("_pinakes/AI-GUIDE.md", guideBuf);
@@ -995,20 +1428,22 @@ function createLibraryService({ app, plugin, model }) {
             manifestFiles.push({ path: "AGENTS.md", size: guideBuf.length, sha256: sha256(guideBuf) });
           }
           done++;
-          if (onProgress) onProgress({ done, total, current: "_pinakes/AI-GUIDE.md" });
+          if (onProgress) onProgress({ done, total, current: "_pinakes/AI-GUIDE.md", bytesDone });
         }
         const manifest = {
           format: "pinakes-bundle",
           version: 1,
           mode: includeBinary ? "full" : "notes",
-          includeAiGuide: !!includeAiGuide,
+          includeAiGuide: !!guide,
+          purpose: share ? "share" : "backup",
           createdAt: new Date().toISOString(),
-          sourceVault: vault.getName?.() || "Pinakes",
+          sourceVault: share ? "Pinakes 分享" : vault.getName?.() || "Pinakes",
           stats: { papers: paperCount, pdfs: pdfCount, files: manifestFiles.length },
           files: manifestFiles,
         };
         await writer.addFile("pinakes-manifest.json", Buffer.from(JSON.stringify(manifest, null, 2) + "\n", "utf8"));
         const result = await writer.finish();
+        signal?.throwIfAborted();
         if (tmpPath && targetPath) await fs.rename(tmpPath, targetPath);
         return {
           outputPath: targetPath,
@@ -1023,6 +1458,7 @@ function createLibraryService({ app, plugin, model }) {
       } catch (error) {
         await writer.abort();
         if (tmpPath) await fs.unlink(tmpPath).catch(() => {});
+        if (signal?.aborted) throw new Error("导出已取消。", { cause: error });
         throw new Error(`打包导出失败：${error.message}`);
       }
     });
@@ -1038,6 +1474,120 @@ function createLibraryService({ app, plugin, model }) {
       await reader.close();
     }
   }
+  async function inspectBundleIdentities(reader, added, manifestHash) {
+    const state = await snapshot({ hierarchy: false, reuseRecords: true });
+    const incoming = added.filter(entry => entry.path.endsWith(".md") && model.kindOfPath(state.schema, entry.path) === "paper");
+    if (!incoming.length) return [];
+    const local = state.records.filter(record => state.index.nodes.get(record.path)?.kind === "paper");
+    if (!local.length) return [];
+    const candidatesByKey = new Map(), localPdfs = new Map();
+    const identityKeys = identity => [["doi", identity.doi], ["arxiv", identity.arxiv], ["title", identity.title]]
+      .filter(([, value]) => value).map(([field, value]) => `${field}:${value}`);
+    for (const record of local) {
+      const fm = model.parseFrontmatter(record.content);
+      const identity = identityOf(fm);
+      const pdf = linkedPdfPath(record.path, fm.pdf);
+      const item = { path: record.path, title: fm.title || record.basename, identity };
+      for (const key of identityKeys(identity)) {
+        if (!candidatesByKey.has(key)) candidatesByKey.set(key, []);
+        candidatesByKey.get(key).push(item);
+      }
+      const file = pdf && fileAt(pdf);
+      if (file && !file.children) localPdfs.set(item, file);
+    }
+    const pdfDigests = new Map();
+    const duplicates = [];
+    for (const incomingItem of incoming) {
+      const fm = model.parseFrontmatter(await reader.readText(reader.get(incomingItem.path)));
+      const identity = identityOf(fm);
+      const candidates = new Map();
+      for (const key of identityKeys(identity))
+        for (const candidate of candidatesByKey.get(key) || []) candidates.set(candidate, paperIdentityMatches(identity, candidate.identity));
+      const pdf = linkedPdfPath(incomingItem.path, fm.pdf);
+      const expected = pdf && manifestHash.get(pdf);
+      const archivePdf = expected && reader.get(pdf);
+      if (archivePdf) {
+        for (const [item, file] of localPdfs) {
+          if (file.stat?.size != null && file.stat.size !== archivePdf.uncompressedSize) continue;
+          if (!pdfDigests.has(file)) {
+            try { pdfDigests.set(file, hash(await vault.readBinary(file))); }
+            catch (error) { if (fileAt(file.path) === file) throw error; }
+          }
+          if (pdfDigests.get(file) === expected) candidates.set(item, [...(candidates.get(item) || []), "PDF 内容相同"]);
+        }
+      }
+      if (candidates.size) duplicates.push({ path: incomingItem.path, title: fm.title || incomingItem.path,
+        matches: [...candidates].map(([item, reasons]) => ({ path: item.path, title: item.title, reasons })) });
+    }
+    return duplicates;
+  }
+
+  async function readSharedDirections(reader, state) {
+    const root = paperRoot(state.schema);
+    const archiveLibrary = `${root}/${indexName(root)}.md`;
+    const index = reader.get(archiveLibrary);
+    if (!index) throw new Error("分享包缺少论文库索引。");
+    const domains = model.sectionNoteLinks(await reader.readText(index), ["## 大类别"]);
+    const ownership = new Map();
+    for (const domain of domains) {
+      if (!/^【索引】[^/\\\[\]#|]+$/u.test(domain) || domain === indexName(root)) continue;
+      const domainPath = `${root}/${domain}.md`;
+      const entry = reader.get(domainPath);
+      if (!entry) continue;
+      for (const direction of model.sectionNoteLinks(await reader.readText(entry), ["## 方向"])) {
+        if (!/^【索引】[^/\\\[\]#|]+$/u.test(direction)) continue;
+        const dir = `${root}/${direction.slice("【索引】".length)}`;
+        const path = `${dir}/${direction}.md`;
+        if (!reader.get(path)) continue;
+        if (ownership.has(dir)) throw new Error(`分享包为同一个方向声明了多个大类别：${dir}`);
+        ownership.set(dir, { dir, path, domainPath });
+      }
+    }
+    const dirs = new Set(reader.entries.flatMap(({ path }) => {
+      const parts = path.split("/");
+      return parts.length === 4 && parts[0] === root && /^【\d{4}】.+$/.test(parts[2]) && parts[3] === parts[2] + ".md"
+        ? [parts.slice(0, 2).join("/")] : [];
+    }));
+    if (!dirs.size || [...dirs].some(dir => !ownership.has(dir))) throw new Error("分享包缺少论文所属的大类别或方向索引。");
+    return [...dirs].map(dir => ownership.get(dir));
+  }
+
+  function sharedDirectionLinks(state, item) {
+    const root = paperRoot(state.schema);
+    const libraryPath = `${root}/${indexName(root)}.md`;
+    const overview = state.index.root?.kind === "root" ? state.index.root.path : overviewPath;
+    const directionBase = item.path.split("/").pop().slice(0, -3);
+    const direction = state.index.nodes.get(item.path);
+    const domains = paperDomains(state).map(({ path }) => state.index.nodes.get(path));
+    const declared = direction?.declaredParent && state.index.byBasename.get(direction.declaredParent);
+    const existing = domains.find(domain => domain.path === direction?.parent) ||
+      domains.find(domain => domain.path === declared?.path) ||
+      domains.find(domain => domain.hierarchyLinks.includes(directionBase));
+    const domainPath = existing?.path || item.domainPath;
+    return [
+      { parent: overview, child: libraryPath, heading: "## 大类别", kind: "library" },
+      { parent: libraryPath, child: domainPath, heading: "## 大类别", kind: "domain" },
+      { parent: domainPath, child: item.path, heading: "## 方向", kind: "direction" },
+    ];
+  }
+
+  async function finishSharedDirection(item) {
+    const state = await snapshot();
+    const links = sharedDirectionLinks(state, item);
+    for (const { child, kind } of links) {
+      const node = state.index.nodes.get(child);
+      if (node?.kind !== kind || state.index.byBasename.get(node.basename)?.path !== child)
+        throw new Error(`无法确认分享包的分类索引：${child}`);
+    }
+    for (const { parent, child, heading } of links)
+      await addIndexLink(parent, heading, state.index.nodes.get(child).basename);
+    const verified = await snapshot({ rootPath: links[0].parent });
+    for (const { parent, child } of links) {
+      if (verified.index.nodes.get(child)?.parent !== parent)
+        throw new Error(`方向归属与本地声明冲突，请检查：${child}`);
+    }
+  }
+
   async function inspectBundle(reader) {
     let manifest = null;
     const manifestEntry = reader.get("pinakes-manifest.json");
@@ -1078,12 +1628,22 @@ function createLibraryService({ app, plugin, model }) {
         else conflicts.push(item);
       }
     }
+    const duplicates = await inspectBundleIdentities(reader, added, manifestHash);
+    const purpose = manifest?.purpose === "share" ? "share" : "backup";
+    const shareState = purpose === "share" ? await snapshot() : null;
+    const sharedDirections = shareState ? await readSharedDirections(reader, shareState) : [];
+    const hierarchyRepairs = sharedDirections.filter(item => sharedDirectionLinks(shareState, item).some(({ parent, child }) => {
+      const node = shareState.index.nodes.get(child);
+      return node?.parent !== parent || !shareState.index.nodes.get(parent)?.hierarchyLinks.includes(node.basename);
+    })).map(item => item.path);
     return {
       fingerprint: reader.fingerprint,
       planKey: hash(JSON.stringify([reader.fingerprint, added.map(file => file.path),
-        conflicts.map(file => [file.path, file.beforeHash]), identical.map(file => file.path)])),
+        conflicts.map(file => [file.path, file.beforeHash]), identical.map(file => file.path), duplicates, hierarchyRepairs])),
+      duplicates,
       format: manifest?.format || "zip",
       mode: manifest?.mode || (pdfCount > 0 ? "full" : "notes"),
+      purpose, sharedDirections, hierarchyRepairs,
       createdAt: manifest?.createdAt || "",
       sourceVault: manifest?.sourceVault || "",
       includeAiGuide: !!manifest?.includeAiGuide,
@@ -1160,10 +1720,11 @@ function createLibraryService({ app, plugin, model }) {
     }
     return beforeHash === null ? "added" : "updated";
   }
-  async function importBundle(source, { conflictPolicy = "keep-local", onProgress = null, expectedPreview = null } = {}) {
+  async function importBundle(source, { conflictPolicy = "keep-local", onProgress = null, expectedPreview = null, allowIdentityDuplicates = false, signal } = {}) {
     return serial(async () => {
       if (!["keep-local", "backup-and-replace"].includes(conflictPolicy))
         throw new Error("不支持的冲突处理策略。");
+      signal?.throwIfAborted();
       const reader = await openZipReader(await resolveBundleSource(source));
       let operation;
       try {
@@ -1171,34 +1732,54 @@ function createLibraryService({ app, plugin, model }) {
         if (!operation) {
           const preview = await inspectBundle(reader);
           if (expectedPreview && preview.planKey !== expectedPreview) throw new Error("本地文件已变化，请核对更新后的预览。");
-          const replace = conflictPolicy === "backup-and-replace";
+          if (preview.duplicates.length && !allowIdentityDuplicates)
+            throw new Error("导入包有可能重复的论文，请核对预览后确认再继续。");
+          const replace = preview.purpose !== "share" && conflictPolicy === "backup-and-replace";
           const files = [...preview.added, ...(replace ? preview.conflicts : [])];
           await checkBundleDiskSpace(files);
           const directions = [...new Set(files
             .map(({ path }) => /^(papers\/[^/]+)\/【\d{4}】[^/]+\/【\d{4}】[^/]+\.md$/.exec(path)?.[1])
             .filter(Boolean))];
+          const shared = preview.sharedDirections.filter(item => directions.includes(item.dir) || preview.hierarchyRepairs.includes(item.path));
+          for (const { dir } of shared) if (!directions.includes(dir)) directions.push(dir);
           const id = randomUUID();
           const backupDir = replace && preview.conflicts.length ? `${dirname(journalPath)}/backups/bundle-${id}` : "";
           const result = { added: 0, updated: 0, skipped: replace ? 0 : preview.conflicts.length,
             identical: preview.identical.length, backupDir, directionsRebuilt: 0, missingDirections: [] };
-          if (!files.length) return result;
+          if (!files.length && !shared.length) return result;
           operation = { id, kind: "bundle", createdAt: new Date().toISOString(), fingerprint: reader.fingerprint,
-            label: preview.sourceVault, files, directions, nextFile: 0, nextDirection: 0, result };
+            label: preview.sourceVault, files, directions, shared, nextFile: 0, nextDirection: 0, result };
+          await saveOperation(operation);
+        } else if (!operation.shared) {
+          const manifest = reader.get("pinakes-manifest.json");
+          operation.shared = manifest && JSON.parse(await reader.readText(manifest)).purpose === "share"
+            ? await readSharedDirections(reader, await snapshot()) : [];
+          if (operation.shared.length) {
+            operation.nextDirection = 0;
+            operation.result.directionsRebuilt = 0;
+            operation.result.missingDirections = [];
+            for (const { dir } of operation.shared) if (!operation.directions.includes(dir)) operation.directions.push(dir);
+          }
           await saveOperation(operation);
         }
         const { files, directions, result } = operation;
         // The original plan survives preview changes. If a write completed before its
         // checkpoint, the imported hash makes retry safe without replacing the backup.
+        let bytesDone = files.slice(0, operation.nextFile).reduce((total, item) => total + item.size, 0);
         for (let i = operation.nextFile; i < files.length; i++) {
+          signal?.throwIfAborted();
           const item = files[i];
           result[await applyBundleFile(reader, item, result.backupDir)]++;
           operation.nextFile = i + 1;
           await saveOperation(operation);
-          if (onProgress && (operation.nextFile === files.length || operation.nextFile % 8 === 0))
-            onProgress({ done: operation.nextFile, total: files.length, current: item.path });
+          bytesDone += item.size;
+          if (onProgress) onProgress({ done: operation.nextFile, total: files.length, current: item.path, bytesDone });
         }
         for (let i = operation.nextDirection; i < directions.length; i++) {
+          signal?.throwIfAborted();
           const dir = directions[i];
+          const shared = operation.shared.find(item => item.dir === dir);
+          if (shared) await finishSharedDirection(shared);
           if (await rebuildDirection(dir, { allowMissing: true })) result.directionsRebuilt++;
           else result.missingDirections.push(dir);
           operation.nextDirection = i + 1;
@@ -1207,6 +1788,7 @@ function createLibraryService({ app, plugin, model }) {
         await finishOperation(operation.id);
         return result;
       } catch (error) {
+        if (signal?.aborted) throw new Error(operation ? "导入已暂停，重新选择原迁移包可继续。" : "导入已取消。", { cause: error });
         if (!operation) throw error;
         throw new Error(`导入未完成：${error.message}。请重新选择原迁移包继续导入。`, { cause: error });
       } finally {
@@ -1226,9 +1808,9 @@ function createLibraryService({ app, plugin, model }) {
       } else throw new Error("请使用对应类型的恢复操作。");
     });
   }
-  return { schema, snapshot, directions, paperDomains, createPaperClassification, preflightAttachment, confirmAttachment, attachmentIngestPrompt, defaultBundlePath, previewBundleExport, exportBundle, previewBundleImport, importBundle, ensurePaperStructure, rebuildDirection, reverseRelation, importPaper,
-    pendingOperations: readJournal, recoverRelations, cancelImport, finishImport, createResearchNote, trashResearchNote,
-    replacePdf, movePaper, movePapers, moveDirection, deletePaper, recoverOperation };
+  return { schema, snapshot, invalidateRecord, clear, directions, paperDomains, createPaperClassification, preflightAttachment, confirmAttachment, attachmentIngestPrompt, defaultBundlePath, shareDirections, previewBundleExport, exportBundle, previewBundleImport, importBundle, ensurePaperStructure, rebuildDirection, reverseRelation, importPaper, checkPaperIdentity,
+    pendingOperations: readJournal, recoverRelations, cancelImport, finishImport, createResearchNote, addTopicPapers, trashResearchNote,
+    replacePdf, movePaper, movePapers, undoPaperMove, reorderDirections, moveDirection, deletePaper, recoverOperation };
 }
 
 module.exports = { createLibraryService };

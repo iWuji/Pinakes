@@ -176,7 +176,7 @@ test('An idle Home rolls its calendar forward across midnight and wake without c
 });
 test('The Home refresh button updates activity, statistics and recommendations while keeping page position', async () => {
   const f = fixture(); await f.plugin.onload(); const home = await f.plugin.activateHome();
-  const previous = home.featuredPath;
+  assert.equal(home.featuredPath, a);
   await home.refreshActivity(new Date(2026, 10, 19));
   home.contentEl.scrollTop = 250; home.search.value = 'test';
   const file = f.app.vault.getAbstractFileByPath(a);
@@ -185,7 +185,7 @@ test('The Home refresh button updates activity, statistics and recommendations w
   await require('./test-host.cjs').clickMenu(home, '管理论文库', '刷新首页');
   assert.equal(home.activityDay, localDay());
   assert.equal((await f.plugin.activityLog.snapshot()).days[localDay()].status, 1);
-  assert.equal(home.featuredPath, previous);
+  assert.equal(home.featuredPath, b);
   assert.match(home.stats.textContent, /1 篇在读/);
   assert.equal(home.contentEl.scrollTop, 250); assert.equal(home.search.value, 'test');
   home.onClose();

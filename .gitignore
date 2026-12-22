@@ -33,4 +33,6 @@ dist/
 # Personal research activity history never ships with the public vault template.
 installer/template/.obsidian/plugins/*/operations.json*
 installer/template/.obsidian/plugins/*/backups/
+installer/template/.obsidian/plugins/*/paper-drafts.json*
 installer/template/.obsidian/plugins/pinakes-explorer/activity.json*
+installer/template/.obsidian/plugins/pinakes-explorer/ai-chats/

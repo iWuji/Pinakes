@@ -10,6 +10,8 @@
 - 每次发布提供同次构建的 `main.js`、`manifest.json`、`styles.css` 三个独立附件。不能只上传 ZIP，也不能要求用户另装 `adapters.js`。
 - 发布附件不包含个人数据、其他第三方插件或本机配置。可选完整库包单独命名为 `Pinakes-Installer.zip`。
 
+- 核对新增源码和测试已包含在提交范围，并排查个人索引、图谱配置、草稿、回收站和恢复日志。版本说明见 [更新记录](../CHANGELOG.md)，卸载与备份说明见 [隐私与本地数据](privacy.md)。
+
 ## 发布流程
 
 1. 更新 manifest、package 版本与版本映射；兼容要求有变化时同时更新 `minAppVersion` 和 README。

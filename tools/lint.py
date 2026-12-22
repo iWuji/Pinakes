@@ -38,7 +38,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import schema as schema_mod  # noqa: E402
 from research_wiki import (  # noqa: E402  (local helper module)
-    PAPERS_HEADING, PAPERS_HEADING_RE, _index_entry, index_header, index_note,
+    PAPERS_HEADING, PAPERS_HEADING_RE, _index_entry, index_note, replace_paper_index,
     relation_vocabulary, tag_vocabulary,
 )
 
@@ -57,6 +57,11 @@ def _load_schema(root: Path) -> dict | None:
     """加载编译产物；与 YAML 不一致时报 schema-stale（在 lint() 里）。"""
     compiled = schema_mod.load_compiled(root)
     if compiled is None:
+        # Standard three-file plugin vaults can use the conventional paths without YAML schema.
+        directory = schema_mod.schema_dir(root)
+        if not any((directory / name).exists() for name in
+                   (schema_mod.KINDS_FILE, schema_mod.FIELDS_FILE, schema_mod.COMPILED_FILE)):
+            return None
         compiled, _ = schema_mod.ensure_compiled(root, apply=False)
     return compiled
 
@@ -77,11 +82,8 @@ HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$", re.MULTILINE)
 # wiki/AGENTS.md §6.1 — fixed order, none may be dropped
 
 REQUIRED_FIELDS = ["title", "slug", "year", "pdf", "tags", "table_summary"]
-# of the required six, these four are what the tooling reads: without them resync
-# mis-names folders, the PDF callout dangles, and the index entry has no label.
-# A missing `tags`/`table_summary` only leaves the index entry thin, so it is a
-# backlog warning rather than a blocking error.
-STRUCTURAL_FIELDS = {"title", "slug", "year", "pdf"}
+# Drafts have stable titles and paths even before a PDF or descriptive metadata is available.
+STRUCTURAL_FIELDS = {"title", "slug", "year"}
 RECOMMENDED_FIELDS = ["authors"]
 # 阅读状态(2026-10 加,见 wiki/AGENTS.md §3.3):**自由标注**——内置 unread/reading/read/deep,
 # 用户可在 Explorer 里加自定义状态,所以这里只校验写法(kebab-case),不校验取值。
@@ -89,7 +91,7 @@ RECOMMENDED_FIELDS = ["authors"]
 # 取值直接用中文(未读/在读/已读/精读),也允许自定义状态,所以只挡坏值不限定取值
 READING_BUILTINS = {"未读", "在读", "已读", "精读"}
 READING_RE = re.compile(r"^[^\s\[\]|#]{1,12}$")
-# 重要性:1–5 整数(数字 → 图谱里节点半径),每篇论文笔记都应有,默认 1
+# 重要度可留空，已评分时使用 1–5 的整数。
 IMPORTANCE_MIN, IMPORTANCE_MAX = 1, 5
 # ideas/ 下的进度档(与论文的 reading 分开:论文是"读到哪了",想法是"做到哪了")。
 # 依据见 wiki/AGENTS.md §3.5:Stage-Gate 的 go/kill 闸门 → 除推进档还要有出口档。
@@ -103,7 +105,7 @@ RELATIONS = relation_vocabulary()
 INVERSE_FIELDS = {spec["inverse"] for spec in RELATIONS.values()
                   if not spec.get("symmetric")}
 KNOWN_FIELDS = set(REQUIRED_FIELDS + RECOMMENDED_FIELDS) | set(RELATIONS) | {
-    "organization", "arxiv", "venue", "reading", "importance", "direction", "sub_directions",
+    "organization", "doi", "arxiv", "venue", "reading", "importance", "direction", "sub_directions",
     "stage", "doc_type", "research_status", "archived"}
 
 # 文献类型(与**方向**正交的第二个维度,2026-10-13 加):方向答"讲什么",doc_type 答"什么体裁"。
@@ -270,9 +272,7 @@ def check_paper(note: Path, folder: Path, direction: Path, root: Path,
         add("warn", "reading-format",
             f"`reading` 要是简短状态名(如 未读 / 在读 / 已读 / 精读),当前 `{reading}`")
     importance = meta.get("importance")
-    if importance in (None, ""):
-        add("warn", "importance-missing", "缺 `importance`(1–5 的整数,默认 1)")
-    elif not (isinstance(importance, int) and not isinstance(importance, bool)
+    if importance not in (None, "") and not (isinstance(importance, int) and not isinstance(importance, bool)
               and IMPORTANCE_MIN <= importance <= IMPORTANCE_MAX):
         add("warn", "importance-range",
             f"`importance` 要是 {IMPORTANCE_MIN}–{IMPORTANCE_MAX} 的整数,当前 {importance!r}")
@@ -380,7 +380,8 @@ def check_index(direction: Path, root: Path) -> list[dict]:
                  "message": f"方向索引 `{index.name}` 缺失，跑 "
                             "`research_wiki.py scaffold wiki/ --apply` 生成"}]
     text = index.read_text(encoding="utf-8")
-    if PAPERS_HEADING not in text:
+    hit = PAPERS_HEADING_RE.search(text)
+    if not hit:
         return [{"level": "error", "category": "index-no-heading", "file": rel,
                  "message": f"索引里找不到 `{PAPERS_HEADING}` 小节，无法重建"}]
 
@@ -393,10 +394,8 @@ def check_index(direction: Path, root: Path) -> list[dict]:
             entries.append(_index_entry(folder, meta or {}))
     # 标题按行首锚定取(见 research_wiki.PAPERS_HEADING_RE):
     # 简介里被反引号包着的同名串不算标题,否则会切错位置、把两边的期望值都算歪。
-    hit = PAPERS_HEADING_RE.search(text)
     cols = ((SCHEMA or {}).get("kinds", {}).get("direction", {}) or {}).get("index_columns") or None
-    expected = (text[:hit.end()] if hit else text.split(PAPERS_HEADING, 1)[0] + PAPERS_HEADING) + \
-        "\n\n" + index_header(cols) + "\n" + "\n".join(entries) + "\n"
+    expected = replace_paper_index(text, hit, entries, cols)
     if expected != text:
         return [{"level": "error", "category": "index-stale", "file": rel,
                  "message": "索引与 frontmatter 不一致，跑 "

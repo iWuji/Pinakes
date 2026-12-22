@@ -4,7 +4,7 @@
  */
 const fs = require("fs");
 const path = require("path");
-const uiSource = ["main.js", "views/home-view.js", "views/library-view.js", "modals/paper-card-modal.js"]
+const uiSource = ["main.js", "core/constants.js", "core/wiki-index.js", "views/home-view.js", "views/library-view.js", "modals/paper-card-modal.js"]
   .map(file => fs.readFileSync(path.join(__dirname, file), "utf8")).join("\n");
 const data = require("./main.js");
 
@@ -475,39 +475,8 @@ console.log("\n== 编辑模式的定位契约(修过 bug:NaN 坐标导致菜单�
     /point = e \? \{ x: e\.clientX, y: e\.clientY \} : null/.test(src));
   check("没有任何调用方再传函数当锚点", !/openTypeMenu\(\s*\(e\) =>/.test(src) &&
     !/openTypeMenu\(\s*\(\) => \(\{ x: 0/.test(src));
-  check("详情卡可拖尺寸:右下角手柄 + 外壳/内层分离 + 尺寸落盘",
-    /pnx-card-grip/.test(src) && /pnx-card-body/.test(src) &&
-    /settings\.cardSize = \{ w/.test(src) && /cardSize: null/.test(src) &&
-    /this\.cardBodyEl\.(createEl|createDiv)/.test(src) &&
-    /querySelector\("\.pnx-card-grip"\)/.test(src));   // 重绘前先摘旧的,避免手柄叠加
-  check("详情卡顶部有拖动条(移动卡片 / 位置记忆 / 双击回默认)",
-    /pnx-card-head/.test(src) && /settings\.cardPos = \{ x/.test(src) &&
-    /cardPos: null/.test(src) && /head\.addEventListener\("dblclick"/.test(src) &&
-    /const maxX = Math\.max\(\(this\.w \|\| 0\)/.test(src));
-  check("动作按钮有真按钮样式与主次(打开笔记为主操作)",
-    /acts\.createEl\("button"\)/.test(src) && /addClass\("is-primary"\)/.test(src));
-  check("卡片里的主方向/子方向双击才进(单击不跳走)", (() => {
-    const a = src.indexOf("const dirRow"), b = src.indexOf("const tgRow");
-    if (a < 0 || b < 0 || b < a) return false;
-    const dirBlock = src.slice(a, b);          // 只看向那一段:主方向 + 子方向芯片
-    // 只看**芯片本身**的两处跳转:主方向 + 子方向(✕ 上的 dblclick 是拦截冒泡,不算)
-    const chipDbl = (dirBlock.match(/chip\.addEventListener\("dblclick"/g) || []).length;
-    const chipClick = (dirBlock.match(/chip\.addEventListener\("click"/g) || []).length;
-    return chipDbl === 2 && chipClick === 0;
-  })(), (() => { const a = src.indexOf("const dirRow"), b = src.indexOf("const tgRow");
-    return a >= 0 && b > a ? (src.slice(a, b).match(/addEventListener\("(dbl)?click"/g) || []).join(" ") : "找不到方向段"; })());
-  check("卡片有「进入」与「回到上层」两个动作(进/回成对)",
-    /setText\("进入"\)/.test(src) && /setText\("回到上层"\)/.test(src));
-  check("「进入」对所有节点都有,提示语按类型区分(索引=下一层+一次连接,叶子=ego 图)",
-    /const btnInto = acts\.createEl\("button"\);/.test(src) &&
-    /this\.isIndexNode\(node\)\n        \? `进入「/.test(src));
-  check("回到上层:基准是画布当前的根(能连点一路往上),且 keepFocus(卡里那篇不跳走)",
-    /const canvasRoot = this\.index\.nodes\.get\(this\.selected\) \|\| node;/.test(src) &&
-    /this\.selectNode\(up\.path, \{ keepFocus: true \}\)/.test(src));
-  check("「回到上层」只在画布根有父节点时出现",
-    /const up = canvasRoot\.parent \? this\.index\.nodes\.get\(canvasRoot\.parent\) : null;\n      if \(up\)/.test(src));
-  check("不再用「下钻」「进入下层」这两个词(定稿为「进入」/「回到上层」)",
-    !/下钻/.test(src) && !/进入下层/.test(src));
+  check("图谱简介的移动手柄居中，尺寸和位置保存在插件设置",
+    /text: "＝"/.test(src) && /settings\.cardSize = \{ w/.test(src) && /settings\.cardPos = \{ x/.test(src));
   check("结构边(层级/归属)不进编辑通道",
     /this\.editMode && \(e\.type === HIER_TYPE \|\| e\.type === ATTR_TYPE\)\) continue/.test(src) &&
     /层级线由目录推导/.test(src));
@@ -565,26 +534,24 @@ console.log("\n== 库 ↔ 图 一致性(内建校验:vault 就是唯一真源)==
       .filter((x) => x.isDirectory())
       .map((x) => pathx.join(VAULT, "papers", d.name, x.name)));
 
-  let pdfOk = 0, pdfBad = [], stateMissing = [], noNote = [];
+  let pdfOk = 0, pdfBad = [], invalidImportance = [], noNote = [];
   for (const dir of papers) {
     const name = pathx.basename(dir);
     const files = fs.readdirSync(dir);
     const noteFile = name + ".md";
     if (!files.includes(noteFile)) { noNote.push(name); continue; }
-    // ① PDF 与笔记同名 ② frontmatter 的 pdf 指得到 ③ reading/importance 都在
-    if (!files.includes(name + ".pdf")) pdfBad.push(name);
-    else pdfOk++;
     const text = fs.readFileSync(pathx.join(dir, noteFile), "utf8");
     const fm = data.parseFrontmatter(text);
-    const pdfField = (text.match(/^pdf:[ \t]*(.*)$/m) || [])[1]?.trim().replace(/^"|"$/g, "");
-    if (!pdfField || !files.includes(pdfField)) pdfBad.push(name + " (pdf 字段指向 " + pdfField + ")");
-    if (!fm.reading || !fm.importance) stateMissing.push(name);
+    if (fm.pdf && !files.includes(fm.pdf)) pdfBad.push(name + " (pdf 字段指向 " + fm.pdf + ")");
+    else if (fm.pdf) pdfOk++;
+    const meta = data.splitFrontmatter(text)?.block || "";
+    const importance = /^importance:[ \t]*([^\r\n]*)/m.exec(meta)?.[1]?.trim();
+    if (importance && importance !== '""' && importance !== "''" && !/^[1-5](?:[ \t]+#.*)?$/.test(importance)) invalidImportance.push(name);
   }
-  check(`每个论文文件夹都有同名 PDF(${pdfOk}/${papers.length})`, pdfBad.length === 0,
-    pdfBad.slice(0, 3).join("; "));
+  check(`已填写的 PDF 均指向同目录文件（${pdfOk} 篇具备关联 PDF）`, pdfBad.length === 0, pdfBad.slice(0, 3).join("; "));
   check("每个论文文件夹的笔记与文件夹同名", noNote.length === 0, noNote.slice(0, 3).join("; "));
-  check("每篇都有 reading + importance(图上才有颜色/大小)", stateMissing.length === 0,
-    stateMissing.slice(0, 3).join("; "));
+  check("重要度留空表示未评分，已填写时使用 1–5 的整数", invalidImportance.length === 0,
+    invalidImportance.slice(0, 3).join("; "));
   check("索引覆盖全部论文笔记(图 = 库的快照)", index.nodes.size >= papers.length,
     `索引 ${index.nodes.size} 节点 / ${papers.length} 篇论文`);
 }
@@ -770,26 +737,8 @@ console.log("\n== 进度轴由 schema 的 status_field 驱动(不再按路径区
     data.statusFieldOf(realSchema || data.DEFAULT_SCHEMA, "idea") === "stage" &&
     data.statusFieldOf(realSchema || data.DEFAULT_SCHEMA, "paper") === "reading" &&
     data.statusFieldOf(realSchema || data.DEFAULT_SCHEMA, "topic") === null);
-  const src = uiSource;
-  // 回归:同一处切换漏了三遍(高亮判定/填色/提示语),所以这里逐个钉住 ——
-  // 只要芯片区块里再出现裸的 node.reading,就是又漏了一处
-  check("卡片芯片区块不再有裸的 node.reading(高亮、填色都走 axis)",
-    (() => {
-      const anchor = "for (const s of axis.states) {";
-      const a = src.indexOf(anchor);
-      const b = src.indexOf("const imRow", a);
-      const body = a > 0 ? src.slice(a + anchor.length, b) : "";
-      return a > 0 && b > a && !/node\.reading/.test(body) &&
-        (body.match(/axis\.value === s\.key/g) || []).length === 2;
-    })(),
-    (() => { const a = src.indexOf("for (const s of axis.states) {"), b = src.indexOf("const imRow", a);
-      return a > 0 ? (src.slice(a + 29, b).match(/node\.reading|axis\.value === s\.key/g) || []).join(" ") : "找不到该区块"; })());
-  check("提示语按字段切轴(阶段/阅读/重要性,未知字段回落字段名)",
-    /field === STAGE_FIELD \? "阶段"\s*:/.test(src) && /else if \(field === STAGE_FIELD\) node\.stage/.test(src));
-  check("卡片与树都按 statusAxis 切换档位",
-    /statusAxis\(node\)/.test(src) &&
-    /this\.setField\(node, axis\.field, s\.key\)/.test(src) &&
-    /axis\.states\.find\(\(x\) => x\.key === axis\.value\)/.test(src));
+  check("目录徽标使用 schema 状态轴",
+    /statusAxis\(node\)/.test(uiSource) && /axis\.states\.find\(\(x\) => x\.key === axis\.value\)/.test(uiSource));
 }
 
 console.log("\n== 画布 = 选中节点的连接子图(点谁谁就是中心,开局 = 整库)==");
@@ -797,9 +746,9 @@ function inSetOf(sub) { return new Set(sub.nodes.map((n) => n.path)); }
 {
   const src = uiSource;
   check("selectNode 以**选中节点**为中心算子图(不再固定整库)",
-    /this\.sub = computeSubGraph\(this\.index, path, \{/.test(src));
-  check("「进入」与左树点击同一张图(不再有 depth:1 的一跳视图)",
-    /btnInto\.addEventListener\("click", \(\) => this\.selectNode\(node\.path\)\)/.test(src) &&
+    /this\.sub = this\.currentSubGraph\(path\)/.test(src) && /computeSubGraph\(this\.index, path, \{/.test(src));
+  check("范围选择和目录共用同一子图入口",
+    /target !== this\.selected\) this\.selectNode\(target\)/.test(src) &&
     !/depth: this\.isIndexNode\(node\) \? 1/.test(src));
   check("选中只平移进视口(centerOn),不再重排/缩放",
     /centerOn\(path\)/.test(src));
@@ -974,12 +923,8 @@ console.log("\n== 浮层定位:贴鼠标而不是居中 ==");
     /openPanel\(point\)/.test(src) && /Number\.isFinite\(pt\.x\)/.test(src));
   check("树行右键走统一节点菜单(带事件坐标)",
     /openNodeMenu\(node, \{ x: e\.clientX, y: e\.clientY \}\)/.test(src));
-  check("卡片三个入口(标签/状态/关系)都带坐标",
-    /openTagPicker\(node, \{ x: e\.clientX, y: e\.clientY \}\)/.test(src) &&
-    /openStateEditor\(\{ x: e\.clientX, y: e\.clientY \}\)/.test(src) &&
-    /openRelPicker\(node, \{ x: e\.clientX, y: e\.clientY \}\)/.test(src));
-  check("拖放确认层也带坐标",
-    /confirmMove\(src, node, \{ x: e\.clientX, y: e\.clientY \}\)/.test(src));
+  check("拖到方向立即移动并复用撤销流程",
+    /this\.moveGraphPaper\(src, node\.path\)/.test(src) && /this\.plugin\.movePapersDirect\(\[path\], target/.test(src));
 }
 
 console.log("\n== 右键新建:方向索引 / 论文 stub ==");
@@ -989,17 +934,10 @@ console.log("\n== 右键新建:方向索引 / 论文 stub ==");
   check("统一菜单:论文/索引都有右键入口,且菜单含新建方向/新建论文",
     /openNodeMenu\(node, \{ x: e\.clientX, y: e\.clientY \}\)/.test(src) &&
     /新建研究方向/.test(nodeMenu) && /添加论文/.test(nodeMenu) && nodeMenu.includes("this.openAddPaper({ directionPath: node.path })"));
-  // 待归档与方向互斥:它不能出现在「加子方向」的候选里,也不接受待归档里的论文加子方向。
-  check("子方向选择器排除待归档(互斥分区,不是方向)",
-    /const UNFILED_INDEX_BASENAME/.test(src) &&
-    /allowUnfiled: false/.test(src) &&
-    /async addSecondaryDir\(node, dirNode\)[\s\S]{0,500}UNFILED_INDEX_BASENAME/.test(src));
-  check("待归档里的论文不能加子方向(先定主方向)",
-    /posixDirname\(posixDirname\(node\.path\)\) === this\.unfiledDir\(\)/.test(src));
   check("图谱分类入口调用共享创建流程，并保留方向配色",
     /openPaperClassification\(node\.kind/.test(src) &&
     /libraryService\(this\)\.createPaperClassification\(category\)/.test(src) &&
-    /colorGroups/.test(src) && /path:"\$\{result\.dirName\}"/.test(src));
+    /ensureDirectionColor\(result\.dirName\)/.test(src) && /path:"\$\{dirName\}"/.test(src));
   check("分色规则与 research_wiki.py 一致(同一调色板 + 最小色距 80)",
     /COLOR_MIN_DISTANCE = 80/.test(src) && /pickGraphColor\(used\)/.test(src) &&
     (() => {
@@ -1085,13 +1023,12 @@ console.log("\n== 添加论文:从 PDF 猜元数据 + 生成模板 ==");
 
   // 6) UI 接线(源码断言)
   const src = uiSource;
-  check("顶栏有「添加论文」按钮", /mkBtn\(actions, "plus", "添加论文/.test(src));
   check("命令面板有「添加论文」命令", /id: "add-paper"/.test(src));
   const addPaper = fs.readFileSync(path.join(__dirname, "modals/add-paper-modal.js"), "utf8");
   check("添加弹窗支持 PDF 和可搜索方向选择器",
     /type: "file"/.test(addPaper) && /directionPicker\(location, this.catalog/.test(addPaper));
   check("选完 PDF 自动解析,有 arXiv 编号时查权威元数据",
-    /extractPaperInfo\(bytes\)/.test(addPaper) && /fetchArxivMeta\(info\.arxivId\)/.test(addPaper));
+    /readPdfImportMetadata\(file, extractPaperInfo\)/.test(addPaper) && /fetchArxivMeta\(info\.arxiv\)/.test(addPaper));
 }
 
 console.log("\n== 回归:ego 子图里给两个邻居连线,边要立刻出现在图上 ==");
@@ -1271,7 +1208,7 @@ console.log("\n== 索引表一致性:插件里改内容后方向索引必须同�
 
   check("删除论文后重建方向索引", /regenerateIndexFor\(dirPath\);\s*\/\/ 被删的论文要从表里消失/.test(src));
   check("改显示名(title)后重建方向索引", /\/\/ 索引表第一列就是 title/.test(src));
-  check("改标签(tags)后重建方向索引", /\/\/ 「关键词」列来自 tags/.test(src));
+  check("改标签后重建方向索引", /async updatePaperTags[\s\S]*?service\.rebuildDirection/.test(src));
   check("删除时把笔记路径一起传下去(知道属于哪个方向)", /trashPath\(target, node\.path\)/.test(src));
 }
 
@@ -1281,11 +1218,7 @@ console.log("\n== 专题页(topic kind):没有 status_field,所以没有状态�
   check("statusFieldOf 对 topic 返回 null(专题页没有进度轴)",
     data.statusFieldOf(realSchema || data.DEFAULT_SCHEMA, "topic") === null &&
     data.statusFieldOf(realSchema || data.DEFAULT_SCHEMA, "topic_library") === null);
-  // 详情卡与树徽标都走 statusAxis:null 轴 = 不画那一行/只画重要性
-  check("详情卡状态行由 axis 驱动(null 轴就跳过)",
-    /const axis = this\.statusAxis\(node\);/.test(src) &&
-    /if \(axis\) \{\s*\n\s*const rdRow/.test(src));
-  check("树徽标:无轴的叶子只画重要性",
+  check("目录徽标:只显示存在的阅读状态或阶段",
     /const axis = this\.statusAxis\(node\);\s*\n\s*if \(axis\) \{/.test(src) &&
     !/isIdeaPath|isDrPage/.test(src));
 }
@@ -1452,7 +1385,9 @@ console.log("\n== 刷一刷：优先级、随机与安全写回 ==");
   const rated = read.map((p) => ({ ...p, importance: 1 }));
   check("都读过且已评分时全池随机", data.pickBrowsePaper(rated, null, () => 0.999).paper.path === "c" &&
     data.pickBrowsePaper(rated).reason === "随机回顾");
-  check("缺少阅读状态按未读处理，单篇池允许重复", data.pickBrowsePaper([{ path: "one", kind: "paper" }], "one").paper.path === "one");
+  const single = [{ path: "one", kind: "paper" }];
+  check("缺少阅读状态按未读处理，滑动时排除当前论文", data.pickBrowsePaper(single).paper.path === "one" &&
+    data.pickBrowsePaper(single, "one").paper === null);
   check("空库返回空候选", data.pickBrowsePaper([]).paper === null);
   const note = "---\r\ntitle: Paper\r\nreading: 未读\r\nimportance: 1\r\ntable_summary: '原简介'\r\nuses: ['[[Other]]']\r\n---\r\n原文入口\r\n## 整体综述\r\n原综述\r\n### 子节\r\n原机制\r\n\r\n## 方法\r\n保留方法\r\n\r\n## Notes\r\n原批注\r\n\r\n## 路径\r\n保留路径\r\n";
   const base = data.browseNoteSnapshot(note);

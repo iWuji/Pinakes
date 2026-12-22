@@ -1,9 +1,13 @@
 "use strict";
 
 const { activityCalendar, localDay, shiftDay } = require("../activity-log.js");
-const { searchExcerpt } = require("../paper-search.js");
+const { searchExcerpt, paperOverviewExcerpt } = require("../paper-search.js");
+const { bindPdfDrop } = require("../components/direct-actions.js");
+const { directionPicker } = require("../components/directions.js");
+const { transitionDiscovery } = require("../components/discovery-motion.js");
+const { paperDisplayTitle, paperPublication } = require("../components/entity-labels.js");
 
-function createHomeView({ ItemView, Notice, TFile, setIcon, HOME_VIEW_TYPE, PINAKES_ICON_ID, READING_UNREAD, homeArtwork, LibraryActions, libraryService, paperSearch, activityLog, pickBrowsePaper, animateContent, viewDirectionCatalog, readOverview }) {
+function createHomeView({ ItemView, Notice, setIcon, HOME_VIEW_TYPE, PINAKES_ICON_ID, READING_UNREAD, homeArtwork, LibraryActions, libraryService, paperSearch, activityLog, animateContent, viewDirectionCatalog, discoveryInput, readOverview }) {
   return class HomeView extends ItemView {
     constructor(leaf, plugin) {
       super(leaf);
@@ -23,24 +27,32 @@ function createHomeView({ ItemView, Notice, TFile, setIcon, HOME_VIEW_TYPE, PINA
       this.contentEl.addClass("pnx");
       this.contentEl.addClass("pnx-home");
       this.page = this.contentEl.createDiv({ cls: "pnx-home-page" });
+      this.page.addEventListener("focusin", event => {
+        const title = event.target.matches?.(".pnx-home-title-tip") && event.target.querySelector("b");
+        if (title) event.target.toggleClass("is-truncated", title.scrollWidth > title.clientWidth);
+      });
       const header = this.page.createEl("header", { cls: "pnx-home-header" });
       const brand = header.createDiv({ cls: "pnx-home-brand" });
       setIcon(brand.createSpan({ cls: "pnx-logo-mark pnx-logo-mark-lg", attr: { "aria-hidden": "true" } }), PINAKES_ICON_ID);
       brand.createEl("h1", { text: "Pinakes" });
       const actions = header.createDiv({ cls: "pnx-home-library-actions" });
+      const ai = actions.createEl("button", { cls: "pnx-home-ai", text: "问 AI", attr: { type: "button", title: "打开 AI 对话" } });
+      ai.addEventListener("click", () => this.perform(() => this.plugin.revealAiChat()));
       const create = actions.createDiv({ cls: "pnx-home-create", attr: { role: "group", "aria-label": "新建" } });
-      for (const [kind, icon, label] of [
-        ["paper", "file-text", "新建论文"],
-        ["topic", "book-open", "新建专题"],
-        ["idea", "lightbulb", "新建想法"],
-      ]) {
-        const button = create.createEl("button", { attr: { type: "button", title: label, "aria-label": label } });
-        setIcon(button.createSpan({ attr: { "aria-hidden": "true" } }), icon);
-        setIcon(button.createSpan({ cls: "pnx-create-plus", attr: { "aria-hidden": "true" } }), "plus");
-        button.addEventListener("click", () => this.perform(() => kind === "paper"
-          ? new LibraryActions(this.app, this.plugin).openAddPaper()
-          : this.plugin.openResearchNoteForm(kind)));
-      }
+      const addPaper = options => this.perform(() => new LibraryActions(this.app, this.plugin).openAddPaper(options));
+      bindPdfDrop(this.contentEl, files => addPaper({ files }), { onError: error => new Notice(error.message) });
+      const add = create.createEl("button", { cls: "mod-cta pnx-home-add",
+        attr: { type: "button", "aria-label": "新建论文" } });
+      setIcon(add.createSpan({ attr: { "aria-hidden": "true" } }), "plus");
+      add.createSpan({ text: "添加论文" });
+      add.addEventListener("click", () => addPaper());
+      const more = create.createEl("button", { attr: { type: "button", title: "新建", "aria-label": "新建" } });
+      setIcon(more, "chevron-down");
+      more.addEventListener("click", event => this.plugin.showMenu(event, [
+        ["新建研究方向", "folder-plus", () => this.plugin.openPaperClassification()],
+        ["新建专题", "book-open", () => this.plugin.openResearchNoteForm("topic")],
+        ["新建想法", "lightbulb", () => this.plugin.openResearchNoteForm("idea")],
+      ], more));
       const management = actions.createEl("button", { cls: "pnx-home-manage", attr: { "aria-label": "管理论文库", title: "管理论文库" } });
       setIcon(management, "ellipsis");
       management.addEventListener("click", event => this.plugin.openManagementMenu(event, management, () => this.refreshHome()));
@@ -52,19 +64,32 @@ function createHomeView({ ItemView, Notice, TFile, setIcon, HOME_VIEW_TYPE, PINA
       this.search = this.searchWrap.createEl("input", { type: "search", placeholder: "搜索论文、作者、标签或研究方向", attr: {
         "aria-label": "搜索论文库", role: "combobox", "aria-autocomplete": "list", "aria-expanded": "false", "aria-controls": searchId, autocomplete: "off",
       } });
+      const clear = this.searchWrap.createEl("button", { cls: "pnx-home-search-clear", attr: { type: "button", "aria-label": "清空搜索", title: "清空搜索" } });
+      setIcon(clear, "x");
+      const find = this.searchWrap.createEl("button", { cls: "pnx-home-submit", attr: { type: "submit", "aria-label": "搜索", title: "搜索" } });
+      setIcon(find, "corner-down-left");
+      const syncSearchControls = () => {
+        const hasQuery = Boolean(this.search.value.trim());
+        clear.toggle(hasQuery);
+        find.toggle(hasQuery);
+      };
+      syncSearchControls();
+      clear.addEventListener("click", () => {
+        this.search.value = "";
+        this.closeSuggestions();
+        syncSearchControls();
+        this.search.focus();
+      });
       this.suggestions = this.searchWrap.createDiv({ cls: "pnx-search-suggestions", attr: { id: searchId, role: "listbox", "aria-label": "推荐论文" } });
       this.suggestions.hide();
       this.searchAnnouncement = this.searchWrap.createDiv({ cls: "pnx-search-announcement", attr: { role: "status", "aria-live": "polite" } });
       this.searchResults = []; this.searchActive = -1; this.searchVersion = 0; this.composing = false;
-      this.search.addEventListener("input", () => { if (!this.composing) this.scheduleSuggestions(); });
+      this.search.addEventListener("input", () => { syncSearchControls(); if (!this.composing) this.scheduleSuggestions(); });
       this.search.addEventListener("focus", () => { if (this.search.value.trim()) this.scheduleSuggestions(); });
       this.search.addEventListener("compositionstart", () => { this.composing = true; this.closeSuggestions(); });
-      this.search.addEventListener("compositionend", () => { this.composing = false; this.scheduleSuggestions(); });
-      this.search.addEventListener("blur", (event) => {
-        if (!this.suggestions.contains(event.relatedTarget)) this.closeSuggestions();
-      });
-      this.suggestions.addEventListener("focusout", (event) => {
-        if (event.relatedTarget !== this.search && !this.suggestions.contains(event.relatedTarget)) this.closeSuggestions();
+      this.search.addEventListener("compositionend", () => { this.composing = false; syncSearchControls(); this.scheduleSuggestions(); });
+      this.searchWrap.addEventListener("focusout", event => {
+        if (!this.searchWrap.contains(event.relatedTarget)) this.closeSuggestions();
       });
       this.contentEl.addEventListener("scroll", () => {
         if (this.search.getAttribute("aria-expanded") === "true") this.fitSuggestions();
@@ -81,17 +106,24 @@ function createHomeView({ ItemView, Notice, TFile, setIcon, HOME_VIEW_TYPE, PINA
           event.preventDefault(); this.openSearchResult(this.searchResults[this.searchActive]);
         }
       });
-      const find = search.createEl("button", { cls: "pnx-home-submit", attr: { type: "submit", "aria-label": "搜索", title: "搜索" } }); setIcon(find, "arrow-right");
       search.addEventListener("submit", (event) => {
         event.preventDefault(); if (this.composing) return;
         this.closeSuggestions();
         return this.perform(() => this.plugin.activateLibrary("papers", { q: this.search.value.trim() }));
       });
       this.continueEl = this.page.createDiv({ cls: "pnx-home-continue" });
+      this.featured = this.page.createEl("section", { cls: "pnx-home-featured", attr: {
+        tabindex: "0", "aria-label": "刷一刷", "aria-keyshortcuts": "Enter",
+      } });
+      this.featured.addEventListener("keydown", event => {
+        if (event.altKey || event.metaKey || event.ctrlKey || event.isComposing) return;
+        if (event.key === "Enter" && event.target === this.featured && this.featuredPath) {
+          event.preventDefault();
+          this.openDiscovery();
+        }
+      });
       this.directionEl = this.page.createEl("section", { cls: "pnx-home-directions" });
-      this.featured = this.page.createEl("section", { cls: "pnx-home-featured" });
-      this.featuredVersion = 0;
-      this.requestedFeature = null;
+      this.recentPapersEl = this.page.createEl("section", { cls: "pnx-home-recent-papers" });
       this.featuredBody = null;
       this.presentedHome = false;
       const grid = this.toolGrid = this.page.createDiv({ cls: "pnx-home-grid" });
@@ -195,7 +227,7 @@ function createHomeView({ ItemView, Notice, TFile, setIcon, HOME_VIEW_TYPE, PINA
       try { await activityLog(this.plugin).flush(); }
       catch (error) { this.plugin.reportActivityError(error); }
       paperSearch(this.plugin).invalidate();
-      await Promise.all([this.refresh(), this.refreshActivity()]);
+      await Promise.all([this.refresh(undefined, { reconsider: true }), this.refreshActivity()]);
       if (!this.closed && this.search?.getAttribute("aria-expanded") === "true") await this.refreshSuggestions();
     }
 
@@ -212,13 +244,20 @@ function createHomeView({ ItemView, Notice, TFile, setIcon, HOME_VIEW_TYPE, PINA
         const calendar = activityCalendar(data, now);
         this.activityDay = calendar.today;
         this.activityEl.empty();
-        const header = this.activityEl.createDiv({ cls: "pnx-activity-header" });
+        const details = this.activityEl.createEl("details", { cls: "pnx-activity-expand" });
+        const header = details.createEl("summary", { cls: "pnx-activity-header" });
         header.createEl("h2").setText("研究足迹");
-        const summary = header.createSpan({ cls: "pnx-activity-summary" });
+        header.createSpan({ cls: "pnx-activity-subline", text: `今天 ${calendar.todayCount} 次` +
+          (calendar.streak ? ` · 连续 ${calendar.streak} 天` : "") });
+        setIcon(header.createSpan({ cls: "pnx-activity-toggle", attr: { "aria-hidden": "true" } }), "chevron-down");
+        const summary = details.createDiv({ cls: "pnx-activity-summary" });
         summary.setText(`近一年 ${calendar.total} 次记录 · ${calendar.activeDays} 天活跃`);
-        const subline = this.activityEl.createDiv({ cls: "pnx-activity-subline" });
-        subline.createSpan().setText(`今天 ${calendar.todayCount} 次 · 连续 ${calendar.streak} 天`);
-        const scroll = this.activityEl.createDiv({ cls: "pnx-activity-scroll" });
+        details.open = this.activityExpanded ?? false;
+        details.addEventListener("toggle", () => {
+          this.activityExpanded = details.open;
+          if (details.open) scroll.scrollLeft = scroll.scrollWidth;
+        });
+        const scroll = details.createDiv({ cls: "pnx-activity-scroll" });
         const chart = scroll.createDiv({ cls: "pnx-activity-chart", attr: { role: "group", "aria-label": "最近一年每天的活跃记录" } });
         chart.style.setProperty("--pnx-activity-columns", String(calendar.weeks.length));
         const weekdays = chart.createDiv({ cls: "pnx-activity-weekdays", attr: { "aria-hidden": "true" } });
@@ -305,14 +344,14 @@ function createHomeView({ ItemView, Notice, TFile, setIcon, HOME_VIEW_TYPE, PINA
       const label = this.suggestions.createDiv({ cls: "pnx-search-heading", attr: { role: "presentation" } });
       label.setText(response.source === "omnisearch" ? "搜索结果 · Omnisearch" : "搜索结果");
       if (!this.searchResults.length) this.suggestions.createDiv({ cls: "pnx-search-empty", attr: { role: "presentation" } })
-        .setText("没有找到匹配论文，试试标题缩写或方法关键词。");
+        .setText("没有找到匹配内容，试试标题、方向或方法关键词。");
       for (let index = 0; index < this.searchResults.length; index++) {
         const entry = this.searchResults[index];
         const row = this.suggestions.createEl("button", { cls: "pnx-search-option", attr: {
           type: "button", role: "option", id: this.suggestions.id + "-" + index, "aria-selected": "false", tabindex: "-1",
         } });
-        row.createEl("b").setText(entry.title);
-        const infoLine = [entry.directionResult ? "研究方向" : "", entry.year, entry.reading, ...entry.tags.slice(0, 3), entry.evidence?.label ? "命中" + entry.evidence.label : ""].filter(Boolean).join(" · ");
+        row.createEl("b").setText(entry.kind === "paper" ? paperDisplayTitle(entry.title) : entry.title);
+        const infoLine = [entry.directionResult ? "研究方向" : entry.kind === "topic" ? "专题研究" : entry.kind === "idea" ? "研究想法" : "", entry.year, entry.reading, ...entry.tags.slice(0, 3), entry.evidence?.label ? "命中" + entry.evidence.label : ""].filter(Boolean).join(" · ");
         row.createSpan({ cls: "pnx-search-option-meta" }).setText(infoLine);
         if (entry.excerpt) row.createSpan({ cls: "pnx-search-option-excerpt" }).setText(entry.excerpt);
         row.addEventListener("pointerdown", (event) => event.preventDefault());
@@ -350,7 +389,7 @@ function createHomeView({ ItemView, Notice, TFile, setIcon, HOME_VIEW_TYPE, PINA
       this.closeSuggestions();
       if (entry.directionResult) return this.perform(() => this.plugin.activateLibrary("papers", { scope: entry.path }));
       if (!this.app.vault.getAbstractFileByPath(entry.path)) { this.message.setText("这篇论文已移动或删除，请重新搜索。"); paperSearch(this.plugin).invalidate(); return; }
-      this.plugin.openBrowse(entry.path, false, null, { mode: "search" });
+      return this.perform(() => this.plugin.openSearchMatch(entry.path, entry.evidence?.destination, {}, entry.kind));
     }
 
     closeSuggestions() {
@@ -378,32 +417,140 @@ function createHomeView({ ItemView, Notice, TFile, setIcon, HOME_VIEW_TYPE, PINA
     }
 
     renderDirections(catalog, paperCount) {
+      this.clearDomainDrag?.();
       this.directionEl.empty();
       const heading = this.directionEl.createDiv({ cls: "pnx-section-heading" });
       heading.createEl("h2", { text: "研究方向" });
-      heading.createEl("button", { text: "管理分类" }).addEventListener("click", () => this.perform(() => this.plugin.activateLibrary("papers", {})));
+      heading.createEl("button", { text: "管理分类" }).addEventListener("click", () => this.perform(async () => {
+        const library = await this.plugin.activateLibrary("papers");
+        library.focusClassification();
+      }));
       const groups = catalog.domains.map(domain => ({ ...domain }));
       if (catalog.other.length) groups.push({ label: groups.length ? "其他方向" : "", directions: catalog.other });
       const rank = new Map((this.plugin.settings.recentDirections || []).map((path, index) => [path, index]));
       const order = direction => rank.get(direction.path) ?? Infinity;
       const tiles = this.directionEl.createDiv({ cls: "pnx-home-direction-grid" });
       const groupRank = group => Math.min(...group.directions.map(order));
-      groups.sort((a, b) => groupRank(a) - groupRank(b) || (b.count || 0) - (a.count || 0));
+      const domainId = group => group.path || ":other";
+      const saved = this.plugin.settings.homeDomainOrder;
+      const domainRank = new Map((Array.isArray(saved) ? saved : []).map((id, index) => [id, index]));
+      groups.sort((a, b) => (domainRank.get(domainId(a)) ?? Infinity) - (domainRank.get(domainId(b)) ?? Infinity) ||
+        groupRank(a) - groupRank(b) || (b.count || 0) - (a.count || 0));
+      const sortable = groups.length > 1;
+      const announcement = sortable && this.directionEl.createDiv({ cls: "pnx-home-order-announcement",
+        attr: { role: "status", "aria-live": "polite" } });
+      const cards = [];
+      let gesture = null, dropTarget = null, suppressedClick = null, scrollFrame;
+      const markTarget = card => {
+        dropTarget?.tile.removeClass("is-drop-target");
+        dropTarget = card;
+        dropTarget?.tile.addClass("is-drop-target");
+      };
+      const endDrag = () => {
+        if (scrollFrame) tiles.ownerDocument.defaultView.cancelAnimationFrame(scrollFrame);
+        scrollFrame = null;
+        gesture?.card.tile.removeClass("is-dragging");
+        gesture = null;
+        markTarget(null);
+      };
+      this.clearDomainDrag = endDrag;
+      const updateTarget = ({ x, y, card }) => {
+        const tile = tiles.ownerDocument.elementFromPoint(x, y)?.closest(".pnx-home-domain");
+        const target = cards.find(item => item !== card && item.tile === tile);
+        if (dropTarget !== target) markTarget(target);
+      };
+      const scroll = () => {
+        scrollFrame = null;
+        if (!gesture?.active) return;
+        const { top, bottom, left, right } = this.contentEl.getBoundingClientRect();
+        if (gesture.x < left || gesture.x > right) return;
+        const delta = gesture.y > bottom - 36 ? 12 : gesture.y < top + 36 ? -12 : 0;
+        if (!delta) return;
+        const before = this.contentEl.scrollTop;
+        this.contentEl.scrollTop += delta;
+        updateTarget(gesture);
+        if (this.contentEl.scrollTop !== before) scrollFrame = tiles.ownerDocument.defaultView.requestAnimationFrame(scroll);
+      };
+      tiles.addEventListener("pointermove", event => {
+        if (gesture?.pointer !== event.pointerId) return;
+        gesture.x = event.clientX;
+        gesture.y = event.clientY;
+        if (!gesture.active) {
+          if (Math.hypot(gesture.x - gesture.startX, gesture.y - gesture.startY) < 6) return;
+          gesture.active = true;
+          suppressedClick = gesture.card;
+          gesture.card.tile.addClass("is-dragging");
+        }
+        event.preventDefault();
+        updateTarget(gesture);
+        if (!scrollFrame) scroll();
+      });
+      tiles.addEventListener("pointerup", event => {
+        if (gesture?.pointer !== event.pointerId) return;
+        const { card, active } = gesture;
+        if (active) updateTarget({ card, x: event.clientX, y: event.clientY });
+        const target = dropTarget;
+        endDrag();
+        if (active && target) return moveCard(card, cards.indexOf(target));
+      });
+      for (const event of ["pointercancel", "lostpointercapture"]) tiles.addEventListener(event, endDrag);
+      const moveCard = async (card, to, focus = false) => {
+        const from = cards.indexOf(card);
+        if (from === to || from < 0 || to < 0 || to >= cards.length) return;
+        tiles.insertBefore(card.tile, tiles.children[to + (from < to ? 1 : 0)] || null);
+        cards.splice(from, 1);
+        cards.splice(to, 0, card);
+        if (focus) card.handle.focus();
+        announcement.setText(`${card.label}已移到第 ${to + 1} 位`);
+        try { await this.plugin.saveHomeDomainOrder(cards.map(item => item.id)); }
+        catch (error) { new Notice("首页分类顺序暂未保存：" + error.message); }
+      };
       const previewLimit = 4;
       for (const group of groups) {
-        const tile = tiles.createEl("article", { cls: "pnx-home-domain" });
+        const tile = tiles.createEl("article", { cls: "pnx-home-domain",
+          attr: sortable ? { "data-domain-id": domainId(group) } : undefined });
+        let handle;
         if (group.path) {
-          const title = tile.createEl("button", { cls: "pnx-home-domain-title" });
+          const title = handle = tile.createEl("button", { cls: "pnx-home-domain-title", attr: { type: "button", title: group.label } });
+          if (group.color) tile.style.setProperty("--pnx-domain-color", group.color);
           const mark = title.createSpan({ cls: "pnx-home-domain-icon", attr: { "aria-hidden": "true" } });
           setIcon(mark, "layers");
           title.createSpan({ cls: "pnx-home-domain-name", text: group.label });
           title.createSpan({ cls: "pnx-direction-count", text: String(group.count), attr: { "aria-label": group.count + " 篇论文" } });
           title.addEventListener("click", () => this.plugin.activateLibrary("papers", { scope: group.path }));
-        } else if (group.label) tile.createEl("h3", { text: group.label });
+        } else if (group.label) handle = tile.createEl("h3", { cls: "pnx-home-other-title", text: group.label });
+        if (sortable && handle) {
+          const grip = handle.createSpan({ cls: "pnx-home-domain-grip", attr: { "aria-hidden": "true" } });
+          setIcon(grip, "grip-vertical");
+          if (!group.path) handle.setAttribute("tabindex", "0");
+          handle.setAttribute("title", `${group.label}（可拖动排序）`);
+          handle.setAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown");
+          const card = { id: domainId(group), label: group.label, tile, handle };
+          cards.push(card);
+          handle.addEventListener("keydown", event => {
+            if (!event.altKey || event.isComposing || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
+            event.preventDefault();
+            return moveCard(card, cards.indexOf(card) + (event.key === "ArrowUp" ? -1 : 1), true);
+          });
+          tile.addEventListener("pointerdown", event => {
+            if (event.button !== 0 || !event.isPrimary || gesture) return;
+            suppressedClick = null;
+            if (event.pointerType === "touch" && !grip.contains(event.target)) return;
+            if (event.target.closest("button") && !handle.contains(event.target)) return;
+            gesture = { card, pointer: event.pointerId, startX: event.clientX, startY: event.clientY };
+            event.target.setPointerCapture(event.pointerId);
+          });
+          tile.addEventListener("click", event => {
+            if (suppressedClick !== card || !event.detail) return;
+            suppressedClick = null;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+          }, true);
+        }
         const directions = [...group.directions].sort((a, b) => order(a) - order(b) || b.count - a.count);
         const addDirection = (parent, dir) => {
-          const link = parent.createEl("button", { cls: "pnx-home-direction-link" });
-          if (dir.color) link.style.setProperty("--pnx-direction-color", dir.color);
+          const link = parent.createEl("button", { cls: "pnx-home-direction-link", attr: { title: dir.label } });
+          if (dir.customColor) link.style.setProperty("--pnx-direction-color", dir.customColor);
           link.createSpan({ text: dir.label });
           link.createSpan({ cls: "pnx-direction-count", text: String(dir.count) });
           link.addEventListener("click", () => this.plugin.activateLibrary("papers", { scope: dir.path }));
@@ -449,16 +596,17 @@ function createHomeView({ ItemView, Notice, TFile, setIcon, HOME_VIEW_TYPE, PINA
       if (homeArtwork) this.featured.createEl("img", { cls: "pnx-home-art", attr: { src: homeArtwork, alt: "" } });
     }
 
-    async refresh() {
+    async refresh(snapshot, discoveryOptions) {
+      if (this.closed) return;
       const version = ++this.refreshVersion;
       try {
         const service = libraryService(this.plugin);
-        const [state, pending] = await Promise.all([service.snapshot(), service.pendingOperations()]);
+        const [state, pending] = await Promise.all([snapshot || service.snapshot({ reuseRecords: true }), service.pendingOperations()]);
         const catalog = await viewDirectionCatalog(this.plugin, state);
         const papers = [...state.index.nodes.values()].filter(node => node.kind === "paper");
         const byPath = new Map(papers.map(node => [node.path, node]));
         const recent = (this.plugin.settings.readingHistory || []).find(entry => byPath.has(entry.path));
-        const next = recent ? byPath.get(recent.path) : papers.find(node => node.reading === "在读");
+        const next = recent && byPath.get(recent.path);
         if (this.closed || version !== this.refreshVersion) return;
         if (papers.length && this.hasPapers === false) { this.hasPapers = true; this.refreshActivity(); }
         this.hasPapers = !!papers.length;
@@ -466,12 +614,16 @@ function createHomeView({ ItemView, Notice, TFile, setIcon, HOME_VIEW_TYPE, PINA
         this.activityEl.toggle(this.hasPapers);
         this.continueEl.empty();
         if (next) {
-          const button = this.continueEl.createEl("button", { cls: "pnx-home-continue-button" });
+          const title = paperDisplayTitle(next.title);
+          const button = this.continueEl.createEl("button", { cls: "pnx-home-continue-button pnx-home-title-tip", attr: {
+            type: "button", title, "data-full-title": title,
+          } });
           setIcon(button.createSpan({ cls: "pnx-home-continue-icon", attr: { "aria-hidden": "true" } }), "book-open");
-          button.createSpan({ cls: "pnx-home-continue-label", text: "继续阅读" });
-          button.createEl("b", { text: next.title });
-          const direction = catalog.byPaper.get(next.path);
-          button.createSpan({ cls: "pnx-home-continue-hint", text: direction ? direction.fullLabel + " →" : "继续阅读 →" });
+          const position = recent.position;
+          const resume = position?.kind === "markdown" ? position.state?.scroll > 0 : position?.top > 0;
+          button.createSpan({ cls: "pnx-home-continue-label", text: resume ? "继续阅读" : "上次阅读" });
+          button.createEl("b", { text: title });
+          setIcon(button.createSpan({ cls: "pnx-home-row-arrow", attr: { "aria-hidden": "true" } }), "chevron-right");
           button.addEventListener("click", () => this.perform(() => recent?.position?.kind === "markdown"
             ? this.plugin.openPaperNote(this.app.vault.getAbstractFileByPath(next.path), true) : this.plugin.openBrowse(next.path, true)));
         }
@@ -480,12 +632,15 @@ function createHomeView({ ItemView, Notice, TFile, setIcon, HOME_VIEW_TYPE, PINA
           .addEventListener("click", () => this.plugin.openRecovery());
         const unread = papers.filter(paper => paper.reading === READING_UNREAD).length;
         const inProgress = papers.filter(paper => paper.reading === "在读").length;
-        this.stats.setText(papers.length ? `${papers.length} 篇论文 · ${unread} 篇未读 · ${inProgress} 篇在读` : "");
+        this.stats.setText(papers.length ? [`${papers.length} 篇论文`, unread && `${unread} 篇未读`,
+          inProgress && `${inProgress} 篇在读`].filter(Boolean).join(" · ") : "");
         this.renderDirections(catalog, papers.length);
         this.directionEl.toggle(!!(catalog.domains.length || catalog.other.length || papers.length));
-        const previous = byPath.get(this.requestedFeature || this.featuredPath);
-        this.featuredPapers = papers;
-        await this.renderFeatured(previous || pickBrowsePaper(papers).paper);
+        this.renderRecentPapers(papers, next?.path, catalog);
+        this.discoveryInput = discoveryInput(state, catalog, this.app.vault);
+        const paperPaths = new Set(papers.map(paper => paper.path));
+        this.discoveryRecords = new Map(state.records.filter(record => paperPaths.has(record.path)).map(record => [record.path, record.content]));
+        this.selectDiscovery(discoveryOptions);
         if (this.closed || version !== this.refreshVersion) return;
         if (!this.presentedHome) {
           this.presentedHome = true;
@@ -497,81 +652,154 @@ function createHomeView({ ItemView, Notice, TFile, setIcon, HOME_VIEW_TYPE, PINA
       }
     }
 
-    async renderFeatured(paper) {
-      const version = ++this.featuredVersion;
-      this.requestedFeature = paper?.path || null;
-      let preview = "";
-      if (paper) {
-        const file = this.app.vault.getAbstractFileByPath(paper.path);
-        if (file instanceof TFile) {
-          try { preview = searchExcerpt({ overview: readOverview(await this.app.vault.cachedRead(file)) }, ""); }
-          catch (_) { /* A missing preview leaves the paper title available. */ }
-        }
+    renderRecentPapers(papers, readingPath, catalog) {
+      const entries = papers.filter(paper => paper.path !== readingPath)
+        .map(paper => ({ paper, created: this.app.vault.getAbstractFileByPath(paper.path)?.stat?.ctime || 0 }))
+        .filter(entry => entry.created > 0).sort((a, b) => b.created - a.created).slice(0, 3);
+      this.recentPapersEl.empty();
+      this.recentPapersEl.toggle(entries.length > 0);
+      if (!entries.length) return;
+      const header = this.recentPapersEl.createDiv({ cls: "pnx-section-heading" });
+      header.createEl("h2", { text: "最近添加" });
+      const all = header.createEl("button", { cls: "pnx-home-all-papers", text: "全部论文", attr: { type: "button" } });
+      setIcon(all.createSpan({ cls: "pnx-home-row-arrow", attr: { "aria-hidden": "true" } }), "chevron-right");
+      all.addEventListener("click", () => this.perform(() => this.plugin.activateLibrary("papers", {})));
+      const list = this.recentPapersEl.createDiv({ cls: "pnx-home-recent-list" });
+      for (const { paper } of entries) {
+        const title = paperDisplayTitle(paper.title);
+        const button = list.createEl("button", { cls: "pnx-home-title-tip", attr: { type: "button", title, "data-full-title": title } });
+        const direction = catalog.byPaper.get(paper.path);
+        const mark = button.createSpan({ cls: "pnx-home-recent-mark", attr: { "aria-hidden": "true" } });
+        if (direction?.color) mark.style.setProperty("--pnx-direction-color", direction.color);
+        setIcon(mark, "file-text");
+        button.createEl("b", { text: title });
+        if (direction) button.createSpan({ cls: "pnx-home-recent-direction", text: direction.fullLabel });
+        setIcon(button.createSpan({ cls: "pnx-home-row-arrow", attr: { "aria-hidden": "true" } }), "chevron-right");
+        button.addEventListener("click", () => this.perform(() => this.plugin.openBrowse(paper.path, false, null, { mode: "library" })));
       }
-      if (this.closed || version !== this.featuredVersion) return;
-      const changed = this.featuredPath !== (paper?.path || null);
-      const previousHeight = changed ? this.featuredBody?.getBoundingClientRect?.().height : undefined;
-      this.featuredPath = paper?.path || null;
-      this.featured.toggleClass("is-empty", !paper);
-      if (!paper) {
-        if (this.presentedHome && !changed) return;
-        this.featured.empty();
-        this.featuredBody = null;
-        this.renderEmpty();
-        animateContent(this.featured);
-        return;
-      }
-      const entering = !this.featuredBody;
-      if (entering) {
-        this.featured.empty();
-        const head = this.featured.createEl("header", { cls: "pnx-shuffle-head" });
-        const kicker = head.createEl("h2", { cls: "pnx-shuffle-kicker" });
-        setIcon(kicker.createSpan({ cls: "pnx-shuffle-emblem", attr: { "aria-hidden": "true" } }), "shuffle");
-        kicker.createSpan({ text: "刷一刷" });
-        this.shuffleButton = head.createEl("button", { cls: "pnx-home-shuffle" });
-        setIcon(this.shuffleButton.createSpan({ attr: { "aria-hidden": "true" } }), "refresh-cw");
-        this.shuffleButton.createSpan({ text: "换一篇" });
-        this.shuffleButton.addEventListener("click", () => {
-          const candidates = this.featuredPapers.filter(entry => entry.path !== this.featuredPath);
-          const { paper: next } = pickBrowsePaper(candidates);
-          if (next) return this.renderFeatured(next);
-        });
-        const open = () => this.plugin.openBrowse(this.featuredPath, false, null, { mode: "shuffle" });
-        this.featuredBody = this.featured.createDiv({ cls: "pnx-home-featured-body", attr: { "aria-live": "polite", "aria-atomic": "true" } });
-        this.featuredDirection = this.featuredBody.createDiv({ cls: "pnx-home-featured-direction" });
-        this.featuredTitle = this.featuredBody.createEl("button", { cls: "pnx-home-paper-title" });
-        this.featuredTitle.addEventListener("click", open);
-        const meta = this.featuredMeta = this.featuredBody.createDiv({ cls: "pnx-home-featured-meta" });
-        this.featuredVenue = meta.createSpan({ cls: "pnx-home-featured-source" });
-        this.featuredAuthors = meta.createSpan();
-        this.featuredSummary = this.featuredBody.createEl("p", { cls: "pnx-home-featured-excerpt" });
-        const actions = this.featured.createDiv({ cls: "pnx-shuffle-actions" });
-        const read = actions.createEl("button", { cls: "mod-cta pnx-shuffle-read" });
-        read.createSpan({ text: "读这一篇" });
-        setIcon(read.createSpan({ attr: { "aria-hidden": "true" } }), "arrow-right");
-        read.addEventListener("click", open);
-      }
-      this.shuffleButton.disabled = this.featuredPapers.length < 2;
-      const title = paper.title.replace(/^【\d{4}】\s*/, "") || paper.title;
-      if (this.featuredTitle.textContent !== title) this.featuredTitle.setText(title);
-      const direction = this.plugin.directionCatalog?.byPaper.get(paper.path);
-      const authors = paper.authors || [];
-      const byline = authors.length > 2 ? authors[0] + " 等" : authors.join("、");
-      const setLine = (el, value) => {
-        if (el.textContent !== value) el.setText(value);
-        el.toggle(!!value);
-      };
-      setLine(this.featuredDirection, direction?.fullLabel || "");
-      this.featuredDirection.style.setProperty("--pnx-direction-color", direction?.color || "var(--pnx-warm)");
-      const source = paper.venue || String(paper.year || "");
-      setLine(this.featuredVenue, source);
-      setLine(this.featuredAuthors, byline);
-      this.featuredMeta.toggle(!!(source || byline));
-      setLine(this.featuredSummary, preview);
-      if (changed || entering) animateContent(this.featuredBody, { previousHeight });
     }
 
-    onClose() { this.closed = true; this.closeSuggestions(); this.searchResults = []; ++this.refreshVersion; this.contentEl.empty(); }
+    openDiscovery() {
+      return this.plugin.openBrowse(this.featuredPath, false, null, { mode: "shuffle", scope: this.discoverySelection.scope });
+    }
+
+    stepDiscovery(step) {
+      const available = step < 0 ? this.discoverySelection?.canBack : this.discoverySelection?.canNext;
+      if (available) this.selectDiscovery({ step, skipped: step > 0 });
+    }
+
+    selectDiscovery(options = {}) {
+      if (this.closed || !this.discoveryInput) return;
+      const selection = this.plugin.discovery.select(this.discoveryInput, options);
+      this.discoverySelection = selection;
+      this.renderFeatured(selection, options.step);
+    }
+
+    updateDiscoveryScope(scope) {
+      this.discoveryScope.setCatalog(this.discoveryInput.catalog);
+      this.discoveryScope.value = scope;
+    }
+
+    buildDiscoveryCard() {
+      this.featured.empty();
+      const head = this.featured.createEl("header", { cls: "pnx-shuffle-head" });
+      const title = head.createEl("h2", { cls: "pnx-shuffle-kicker" });
+      setIcon(title.createSpan({ cls: "pnx-shuffle-emblem", attr: { "aria-hidden": "true" } }), "shuffle");
+      title.createSpan({ text: "刷一刷" });
+      this.discoveryScope = directionPicker(head, this.discoveryInput.catalog, {
+        label: "刷一刷的研究方向", includeDomains: true, emptyLabel: "全部方向", resetLabel: "全部方向", side: "left",
+        onChange: scope => this.selectDiscovery({ scope }),
+      });
+      this.discoveryScope.element.addClass("pnx-discovery-scope");
+      const card = this.featured.createDiv({ cls: "pnx-discovery-card" });
+      const viewport = card.createDiv({ cls: "pnx-discovery-viewport" });
+      const body = this.featuredBody = viewport.createDiv({ cls: "pnx-home-featured-body", attr: { "aria-live": "polite", "aria-atomic": "true" } });
+      const meta = body.createDiv({ cls: "pnx-home-featured-meta" });
+      this.featuredDirection = meta.createSpan({ cls: "pnx-home-featured-direction" });
+      this.featuredVenue = meta.createSpan({ cls: "pnx-home-featured-source" });
+      this.featuredTitle = body.createEl("button", { cls: "pnx-home-paper-title", attr: { type: "button" } });
+      this.featuredTitle.addEventListener("click", () => this.openDiscovery());
+      this.featuredLead = body.createEl("p", { cls: "pnx-discovery-lead" });
+      this.featuredSummary = body.createEl("p", { cls: "pnx-home-featured-excerpt" });
+      this.discoveryTags = body.createDiv({ cls: "pnx-discovery-tags" });
+      this.discoveryRelation = body.createEl("p", { cls: "pnx-discovery-relation" });
+      const actions = this.discoveryActions = card.createDiv({ cls: "pnx-shuffle-actions" });
+      const action = (label, icon, callback, cls = "") => {
+        const button = actions.createEl("button", { cls, attr: { type: "button" } });
+        setIcon(button.createSpan({ attr: { "aria-hidden": "true" } }), icon);
+        button.createSpan({ text: label });
+        button.addEventListener("click", callback);
+        return button;
+      };
+      this.previousDiscovery = action("上一篇", "chevron-left", () => this.stepDiscovery(-1), "pnx-home-shuffle");
+      this.shuffleButton = action("换一篇", "refresh-cw", () => this.stepDiscovery(1), "pnx-home-shuffle");
+      action("读这一篇", "arrow-right", () => this.openDiscovery(), "mod-cta pnx-shuffle-read");
+    }
+
+    renderFeatured(selection, motionDirection = 0) {
+      const { paper, scope, canBack, canNext, related } = selection;
+      const changed = this.featuredPath !== (paper?.path || null);
+      const entering = !this.featuredBody;
+      this.featuredPath = paper?.path || null;
+      const emptyLibrary = !this.discoveryInput.papers.length;
+      this.featured.toggleClass("is-empty", emptyLibrary);
+      if (emptyLibrary) {
+        if (this.featuredBody || !this.presentedHome) {
+          this.featured.empty();
+          this.featuredBody = null;
+          this.renderEmpty();
+          animateContent(this.featured);
+        }
+        return;
+      }
+      if (entering) this.buildDiscoveryCard();
+      this.updateDiscoveryScope(scope);
+      this.previousDiscovery.disabled = !canBack;
+      this.shuffleButton.disabled = !canNext;
+      const focused = this.featured.ownerDocument.activeElement;
+      if ((focused === this.previousDiscovery || focused === this.shuffleButton) && focused.disabled)
+        this.featured.focus({ preventScroll: true });
+      this.discoveryActions.toggle(!!paper);
+      const setLine = (el, value) => {
+        if (el.textContent !== value) el.setText(value);
+        el.toggle(Boolean(value));
+      };
+      const update = () => {
+        const direction = this.discoveryInput.catalog.byPaper.get(paper?.path);
+        setLine(this.featuredDirection, direction?.fullLabel || "");
+        this.featuredDirection.style.setProperty("--pnx-direction-color", direction?.color || "var(--pnx-brand)");
+        setLine(this.featuredVenue, paper ? paperPublication(paper.venue, paper.year, paper.title) : "");
+        const title = paper ? paperDisplayTitle(paper.title) : "这个方向还没有论文";
+        this.featuredTitle.setText(title);
+        this.featuredTitle.setAttribute("title", title);
+        this.featuredTitle.disabled = !paper;
+        const lead = searchExcerpt({ overview: paper?.summary || "" }, "");
+        const overview = paper ? readOverview(this.discoveryRecords.get(paper.path) || "") : "";
+        const preview = paperOverviewExcerpt(overview);
+        setLine(this.featuredLead, lead);
+        setLine(this.featuredSummary, preview === lead ? "" : preview);
+        this.discoveryTags.empty();
+        for (const tag of paper?.tags.slice(0, 3) || []) this.discoveryTags.createSpan({ text: tag, cls: "pnx-pill-tag" });
+        const source = related ? paperDisplayTitle(related.title) : "";
+        setLine(this.discoveryRelation, source ? `相关论文 · ${source}` : "");
+        this.discoveryRelation.setAttribute("title", source);
+      };
+      const transitioned = transitionDiscovery(this.featuredBody, changed ? motionDirection : 0, update);
+      if (!transitioned && (changed || entering)) animateContent(this.featuredBody,
+        motionDirection ? { distance: motionDirection * 10, axis: "X", duration: 250 } : undefined);
+    }
+
+    onClose() {
+      this.closed = true;
+      this.clearDomainDrag?.();
+      this.closeSuggestions();
+      this.searchResults = [];
+      this.discoveryRecords = null;
+      this.discoveryInput = null;
+      this.discoverySelection = null;
+      ++this.refreshVersion;
+      this.contentEl.empty();
+    }
   };
 }
 

@@ -56,12 +56,23 @@ function normalizeHome(p) {
   return p;
 }
 
+const _dirStatCache = new Map();
+const _DIR_STAT_CACHE_MAX = 256;
+
+function clearStatCache() { _dirStatCache.clear(); }
+
 /** 本地路径的资源概况：{ ok, isDir, files, dirs, error }。只读一层，封顶 5000 项。 */
 function statLocal(path) {
   if (!_fs || !path) return { ok: false, error: "no-fs" };
   try {
     const st = _fs.statSync(path);
-    if (!st.isDirectory()) return { ok: true, isDir: false, files: 1, dirs: 0 };
+    if (!st.isDirectory()) {
+      _dirStatCache.delete(path);
+      return { ok: true, isDir: false, files: 1, dirs: 0 };
+    }
+    const stamp = `${st.mtimeMs}:${st.ctimeMs}:${st.size}`;
+    const cached = _dirStatCache.get(path);
+    if (cached && cached.stamp === stamp) return { ...cached.value };
     let files = 0, dirs = 0, seen = 0;
     // withFileTypes 省掉逐项 stat（大目录快一个数量级）
     const entries = _fs.readdirSync(path, { withFileTypes: true });
@@ -70,8 +81,14 @@ function statLocal(path) {
       if (ent.isDirectory()) dirs++;
       else if (ent.isFile()) files++;
     }
-    return { ok: true, isDir: true, files, dirs, truncated: entries.length > 5000 };
+    const value = { ok: true, isDir: true, files, dirs, truncated: entries.length > 5000 };
+    if (_dirStatCache.size >= _DIR_STAT_CACHE_MAX && !_dirStatCache.has(path)) {
+      _dirStatCache.delete(_dirStatCache.keys().next().value);
+    }
+    _dirStatCache.set(path, { stamp, value });
+    return { ...value };
   } catch (e) {
+    _dirStatCache.delete(path);
     return { ok: false, error: e.code || e.message };
   }
 }
@@ -150,5 +167,5 @@ function describeStat(stat) {
 }
 
 module.exports = {
-  parseLocator, statLocal, statResource, openResource, describeStat,
+  parseLocator, statLocal, statResource, openResource, describeStat, clearStatCache,
 };
