@@ -2109,7 +2109,7 @@ var require_manifest = __commonJS({
     module2.exports = {
       id: "pinakes-explorer",
       name: "Pinakes",
-      version: "0.0.2",
+      version: "0.1.1",
       minAppVersion: "1.7.0",
       description: "Organize research papers with a hierarchical tree, an interactive relationship graph, and editable reading metadata.",
       author: "Pinakes",
@@ -12725,7 +12725,7 @@ var require_codex_chat = __commonJS({
         ready = (async () => {
           var _a;
           await request("initialize", {
-            clientInfo: { name: "pinakes", title: "Pinakes", version: "0.0.2" },
+            clientInfo: { name: "pinakes", title: "Pinakes", version: require_manifest().version },
             capabilities: { experimentalApi: true }
           });
           send({ method: "initialized" });

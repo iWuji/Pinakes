@@ -221,7 +221,7 @@ function createCodexChat({ executable = "", model = "", directory = "", stopTime
     child.stdin.on("error", () => fail(replyError(stderr, "无法向 Codex CLI 发送请求。")));
     child.on("close", () => fail(replyError(stderr, "Codex CLI 已退出，请检查版本和登录状态后重试。")));
     ready = (async () => {
-      await request("initialize", { clientInfo: { name: "pinakes", title: "Pinakes", version: "0.0.2" },
+      await request("initialize", { clientInfo: { name: "pinakes", title: "Pinakes", version: require("../manifest.json").version },
         capabilities: { experimentalApi: true } });
       send({ method: "initialized" });
       const account = await request("account/read", { refreshToken: false });

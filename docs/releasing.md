@@ -24,6 +24,10 @@
 
 完整库发布前需核对 [分发范围与许可材料](distribution.md)。工作流仍生成候选安装包用于检查，当前草稿仅上传三件标准插件附件。Pinakes 的 `minAppVersion` 只描述其自身兼容性。
 
+## 0.1.0 历史发布说明
+
+`0.1.0` 标签指向 `aa29532`，源码声明 `0.0.2`。[正式版附件](https://github.com/iWuji/Pinakes/releases/tag/0.1.0) 声明 `0.1.0`，最低支持 Obsidian `1.7.0`。历史标签保持不变。
+
 ## 0.0.2 历史发布说明
 
 `0.0.2` 标签指向 `85691b7`，该源码的 `manifest.json` 声明 `0.0.0`。GitHub Release 上传的插件附件声明 `0.0.2`。需要安装这一历史版本时，从发布页下载三个独立附件。保留历史标签，并把这段版本说明补到 [0.0.2 Release](https://github.com/iWuji/Pinakes/releases/tag/0.0.2)。

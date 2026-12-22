@@ -1,32 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
 
-- Edit paper titles, authors, publication details, tags, and reading notes in place. Move papers directly with undo, link papers to topics by dropping them, and add PDFs from the library or paper card.
+论文攒得太多，不知道从哪篇读起？在首页选一个研究方向，点「刷一刷」。看到感兴趣的论文，打开卡片就能读原文、接着上次的对话提问，再把核对过的内容写回笔记。
 
-- Put paper discovery on the first screen of Home. Browse by direction, go back to earlier recommendations, and keep the same position across Home and the reader. Reduce repeats within each round and give a modest preference to related papers and older unread entries.
+### 从选论文到做笔记
 
-- Simplify Home into a responsive research directory and flatten the paper list. Open category management directly in the research tree, and keep the AI entry in the toolbar.
-- Combine publication details on paper cards and keep reading notes alongside the overview and chapter list.
+- **一次只看一篇。** 「刷一刷」优先推荐未读论文，支持回看上一篇。首页和论文卡片共享进度，换一篇不会把论文标为已读。
+- **在卡片上直接整理。** 把 PDF 拖进研究方向，点标题、作者、标签或阅读状态就能修改。移动论文后可以撤销。
+- **对话跟着论文走。** 同一篇论文的卡片、关联 PDF 和 Markdown 笔记共用对话。切换窗口时侧栏自动跟随，点图钉可固定讨论。对话和草稿默认保存在本机。
+- **用 `/` 选技能，用 `@` 加资料。** 例如，输入 `/对比` 再选另一篇论文，就能追问两组实验能否直接比较。也可以用 `/精读` 拆解公式，或用 `/完善` 补充笔记。
+- **核对后再写入。** 在「查看本轮资料」里检查摘录和页码，在「查看修改」里对照原文。确认应用后才会写入笔记，并保留本地备份。
 
-- Propose chapter-level note edits from chat and review them in the main workspace. Apply or undo changes with a local backup and conflict checks.
-- Use the current PDF page for questions and offer one-turn permission to search the linked PDF locally. Send excerpts rather than the full document.
-- Show citation numbers, source locations, and available excerpts directly in AI chat. Remove source navigation from attachments, previews, and answers.
-- Use one responsive paper list with full titles, inline counts, on-demand selection and expandable tags. Keep Home previews short and add direct AI access and a chapter outline to paper cards.
-- Preserve reading drafts by section and restore them independently after an edit conflict.
-- Reconnect imported share packages to existing domains and directions while preserving local index text.
-- Verify AI edits against the declared direction, physical directory, resolved tree, and declared and resolved relations.
-- Use a single paper intake form for one or many PDFs and keep PDF-detected arXiv identifiers.
-- Represent every year in the timeline, show an explicit empty relationship view, and make narrow graph cards collapsible.
-- Surface recently added papers on Home and provide direct actions on empty paper cards.
-- Chat with the locally installed Codex CLI in the right sidebar. Stream replies and switch between available models within the same conversation.
-- Use the active local Codex profile. The chat composer includes model and reasoning controls, and replies render Markdown as they stream.
-- Follow the current research object with isolated chat drafts and history, pinning, temporary evidence, full-text retrieval of public passages, and source links. Preserve partial replies when a provider fails to finish a stop request.
-- Save chats and drafts locally across restarts. Keep multiple conversations per research object and archive or restore them from chat history.
-- Honor filtered reference scopes, preserve the originating chat during citation checks, restore attachments on retry, and validate citations before saving. Add temporary chats and direct comparison of selected papers.
-- Balance experiment evidence across explicitly selected papers. Ground follow-ups in the conversation, surface numerical citation mismatches, and let Codex read additional public excerpts with per-turn authorization.
-- Offer direction prompts for timelines, evaluations, and open questions. Within an authorized turn, Codex can search papers, inspect direction overviews and recorded relations, and revisit explicitly added PDF pages with numbered citations.
-- Retrieve full public sections from opened or added papers, and find matching tables and text within explicitly added PDF pages. Preserve whole rows and support source anchors for numbered excerpts. Keep progress narration out of replies and flag mismatched recommendation metrics and table cells.
-- Remove the recent research directions section from Home.
+### 安装与升级
 
-See the [review log](docs/review-progress.md) for verification and pending milestones.
+支持 **Obsidian 桌面版 1.7.0 及以上**。升级前请备份库并停用插件。从 [0.1.1 发布页](https://github.com/iWuji/Pinakes/releases/tag/0.1.1) 下载 `main.js`、`manifest.json` 和 `styles.css`，放入库内的 `.obsidian/plugins/pinakes-explorer/`，只替换这三个文件。重启 Obsidian 后启用 Pinakes。
+
+AI 功能可选，支持本机 Codex CLI 或 OpenAI 兼容 API。发送前可检查将交给模型的资料。检索关联 PDF 全文需要单次授权和本机 Poppler 的 `pdftotext`。
+
+[观看操作演示](https://github.com/iWuji/Pinakes/blob/0.1.1/docs/demo.md) · [查看全部变更](https://github.com/iWuji/Pinakes/compare/0.1.0...0.1.1)

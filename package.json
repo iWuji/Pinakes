@@ -1,6 +1,6 @@
 {
   "name": "pinakes-explorer",
-  "version": "0.0.2",
+  "version": "0.1.1",
   "private": true,
   "description": "Pinakes research library plugin for Obsidian",
   "scripts": {
