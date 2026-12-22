@@ -45,8 +45,7 @@ fields:
     max: 5
     applies_to: [paper]
     encode: radius
-    default: 1
-    description: 重要度；画布上球的大小
+    description: 重要度，缺省表示未评分；画布上球的大小
   - id: reading
     type: enum
     values: [未读, 在读, 已读, 精读]
@@ -74,7 +73,7 @@ fields:
   - id: pdf
     type: string
     applies_to: [paper]
-    required: true
+    description: 原文 PDF 文件名，原文待补时可留空
   - id: tags
     type: list<string>
     applies_to: [paper]
@@ -91,6 +90,10 @@ fields:
   - id: organization
     type: string
     applies_to: [paper]
+  - id: doi
+    type: string
+    applies_to: [paper]
+    description: 论文 DOI，用于跨方向查重
   - id: arxiv
     type: string
     applies_to: [paper]

@@ -111,7 +111,7 @@ function statusBadgeInfo(item) {
 
 function renderResearchTree(container, data, {
   currentScope, domainFold, archiveExpanded,
-  onSelect, onToggleFold, onToggleArchive, onCreate,
+  onSelect, onToggleFold, onToggleArchive, onCreate, bindTopicDrop,
   mkBtn, setIcon, animateContent,
 }) {
   const allLabel = data.isTopic ? "全部专题" : "全部想法";
@@ -168,8 +168,9 @@ function renderResearchTree(container, data, {
       btn.createSpan({ cls: "pnx-direction-count", text: String(descCount) });
     }
     btn.addEventListener("click", () => onSelect(item.path));
+    if (item.kind === "topic" && !item.fm.archived) bindTopicDrop?.(btn, row, item.path);
 
-    const add = mkBtn(row, "plus", "在" + item.title + "下新建", () => onCreate(item.path));
+    const add = mkBtn(row, "plus", "在" + item.title + "下新建", () => onCreate(item.path, row));
     add.addClass("pnx-rw-add");
 
     if (hasKids) {
@@ -410,7 +411,7 @@ async function renderResearchDocument(container, item, data, {
     const link = event.target?.closest?.("a.internal-link");
     if (!link) return;
     const href = link.getAttribute("data-href") || link.getAttribute("href") || "";
-    if (!href) return;
+    if (!href || href.includes("#")) return;
     const target = app.metadataCache?.getFirstLinkpathDest?.(href.split("#")[0], item.path);
     if (!target) return;
     event.preventDefault();
@@ -447,6 +448,7 @@ async function renderResearchDocument(container, item, data, {
 
 module.exports = {
   buildResearchData,
+  extractExcerpt,
   renderResearchTree,
   renderResearchOverview,
   renderResearchDocument,

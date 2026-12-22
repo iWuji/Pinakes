@@ -1,0 +1,155 @@
+/* Pinakes Design System — Pine Green & Warm Paper Palette
+ * Self-contained light & dark tokens (follows Obsidian host vars when available,
+ * and falls back gracefully for standalone Web / App shells).
+ */
+
+.pnx,
+.pnx-modal,
+.pnx-modal-container {
+  color-scheme: light;
+
+  /* Brand & Accent — Pine Green (original Pinakes palette) */
+  --pnx-accent: #456b55;
+  --pnx-accent-hover: #385845;
+  --pnx-accent-soft: rgba(69, 107, 85, 0.12);
+  --pnx-accent-ring: rgba(69, 107, 85, 0.24);
+  --pnx-on-accent: #ffffff;
+
+  /* Semantic aliases */
+  --pnx-brand: var(--pnx-accent);
+  --pnx-on-brand: var(--pnx-on-accent);
+  --pnx-warm: #8c6239;
+  --pnx-warm-soft: rgba(140, 98, 57, 0.1);
+
+  /* System Semantic Colors (muted academic tones) */
+  --pnx-green: #2e9e5b;
+  --pnx-green-text: #285237;
+  --pnx-success-soft: rgba(46, 158, 91, 0.13);
+  --pnx-orange: #c98624;
+  --pnx-orange-text: #7a4b18;
+  --pnx-warn-soft: rgba(217, 146, 36, 0.14);
+  --pnx-red: #c94444;
+  --pnx-red-text: #a12c2c;
+  --pnx-danger-soft: rgba(217, 68, 68, 0.12);
+  --pnx-purple: #8063a1;
+
+  /* Warm Paper Neutral Surfaces */
+  --pnx-canvas: color-mix(in srgb, var(--background-secondary, #f5f5f5) 72%, var(--background-primary, #ffffff));
+  --pnx-paper: color-mix(in srgb, var(--background-primary, #ffffff) 97%, #f6efe6);
+  --pnx-surface: color-mix(in srgb, var(--background-secondary, #f5f5f5) 90%, var(--background-primary, #ffffff));
+  --pnx-surface-alt: color-mix(in srgb, var(--background-modifier-border, #dcdcdc) 60%, var(--background-secondary, #f5f5f5));
+  --pnx-glass: color-mix(in srgb, var(--background-secondary, #f5f5f5) 86%, transparent);
+  --pnx-glass-strong: color-mix(in srgb, var(--background-primary, #ffffff) 90%, transparent);
+  --pnx-border: color-mix(in srgb, var(--background-modifier-border, #dcdcdc) 72%, transparent);
+  --pnx-border-strong: var(--background-modifier-border, #dcdcdc);
+  --pnx-row-hover: rgba(24, 18, 12, 0.045);
+  --pnx-row-active: rgba(24, 18, 12, 0.075);
+
+  /* Text Hierarchy */
+  --pnx-text: var(--text-normal, #222222);
+  --pnx-text-muted: var(--text-muted, #626262);
+  --pnx-text-faint: var(--text-faint, #747474);
+
+  /* Materials & Elevation */
+  --pnx-blur: blur(20px) saturate(120%);
+  --pnx-specular: inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  --pnx-shadow-sm: 0 1px 3px rgba(24, 18, 12, 0.045), 0 1px 2px rgba(24, 18, 12, 0.025);
+  --pnx-shadow-md: 0 4px 14px rgba(24, 18, 12, 0.065), 0 1px 3px rgba(24, 18, 12, 0.035);
+  --pnx-shadow: 0 14px 36px rgba(24, 18, 12, 0.095), 0 2px 8px rgba(24, 18, 12, 0.045), var(--pnx-specular);
+
+  /* Typography */
+  --pnx-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --pnx-font-brand: Georgia, "Times New Roman", serif;
+  --pnx-page-title: 28px;
+  --pnx-section-title: 17px;
+
+  /* Radius Scale */
+  --pnx-r-xs: 8px;
+  --pnx-r-sm: 10px;
+  --pnx-r-md: 14px;
+  --pnx-r-lg: 20px;
+  --pnx-r-pill: 999px;
+  --pnx-surface-radius: var(--pnx-r-md);
+  --pnx-control-height: 34px;
+
+  /* Apple Spring Motion */
+  --pnx-spring: cubic-bezier(0.32, 0.72, 0, 1);
+  --pnx-spring-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --pnx-ease: var(--pnx-spring);
+  --pnx-fast: 140ms;
+  --pnx-med: 260ms;
+  --pnx-press: 90ms;
+
+  /* Activity Heatmap — Original Sage/Forest Green */
+  --pnx-activity-0: var(--background-modifier-hover, #eeeeee);
+  --pnx-activity-1: #d2e7db;
+  --pnx-activity-2: #91b8a3;
+  --pnx-activity-3: #53866c;
+  --pnx-activity-4: #2c5c45;
+
+  /* Map Obsidian host semantic vars cleanly inside Pinakes surfaces */
+  --interactive-accent: var(--pnx-accent);
+  --interactive-accent-hover: var(--pnx-accent-hover);
+  --text-accent: var(--pnx-accent);
+  --text-on-accent: var(--pnx-on-accent);
+}
+
+.theme-dark .pnx,
+.theme-dark .pnx-modal,
+.theme-dark .pnx-modal-container {
+  color-scheme: dark;
+
+  --pnx-accent: #91bea2;
+  --pnx-accent-hover: #a6ccb5;
+  --pnx-accent-soft: rgba(145, 190, 162, 0.16);
+  --pnx-accent-ring: rgba(145, 190, 162, 0.28);
+  --pnx-on-accent: #14251b;
+
+  --pnx-warm: #d5b28c;
+  --pnx-warm-soft: rgba(213, 178, 140, 0.12);
+
+  --pnx-green: #77a186;
+  --pnx-green-text: #b4dfbc;
+  --pnx-success-soft: rgba(119, 161, 134, 0.18);
+  --pnx-orange: #e6a94d;
+  --pnx-orange-text: #efca88;
+  --pnx-warn-soft: rgba(230, 169, 77, 0.16);
+  --pnx-red: #e06c6c;
+  --pnx-red-text: #f09b9b;
+  --pnx-danger-soft: rgba(224, 108, 108, 0.16);
+  --pnx-purple: #b39ad1;
+
+  --pnx-canvas: color-mix(in srgb, var(--background-secondary, #272727) 82%, var(--background-primary, #202020));
+  --pnx-paper: color-mix(in srgb, var(--background-primary, #202020) 94%, #2c251d);
+  --pnx-surface: color-mix(in srgb, var(--background-secondary, #272727) 92%, var(--background-primary, #202020));
+  --pnx-surface-alt: #3a3a3c;
+  --pnx-glass: color-mix(in srgb, var(--background-secondary, #272727) 86%, transparent);
+  --pnx-glass-strong: color-mix(in srgb, var(--background-primary, #202020) 90%, transparent);
+  --pnx-border: color-mix(in srgb, var(--background-modifier-border, #414141) 76%, transparent);
+  --pnx-border-strong: var(--background-modifier-border, #414141);
+  --pnx-row-hover: rgba(255, 255, 255, 0.055);
+  --pnx-row-active: rgba(255, 255, 255, 0.09);
+
+  --pnx-text: var(--text-normal, #dddddd);
+  --pnx-text-muted: var(--text-muted, #aaaaaa);
+  --pnx-text-faint: var(--text-faint, #888888);
+
+  --pnx-specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --pnx-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.24);
+  --pnx-shadow-md: 0 6px 18px rgba(0, 0, 0, 0.3), 0 1px 4px rgba(0, 0, 0, 0.18);
+  --pnx-shadow: 0 18px 46px rgba(0, 0, 0, 0.38), 0 2px 8px rgba(0, 0, 0, 0.2), var(--pnx-specular);
+
+  --pnx-activity-0: #303832;
+  --pnx-activity-1: #385542;
+  --pnx-activity-2: #4c785c;
+  --pnx-activity-3: #77a186;
+  --pnx-activity-4: #afd1b8;
+}
+
+@supports not (backdrop-filter: blur(1px)) {
+  .pnx,
+  .pnx-modal {
+    --pnx-glass: var(--pnx-paper);
+    --pnx-glass-strong: var(--pnx-paper);
+  }
+}

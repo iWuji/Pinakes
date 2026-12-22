@@ -8,7 +8,6 @@
 #
 # 修改类型时同步 wiki/_schema/fields.yml 和插件的 REL_KEYS、REL_META；
 # 修改颜色、标签或对称性时同步 REL_META，再编译 schema、运行校验与测试。
-# sync-relations 仅更新旧的 Breadcrumbs、Extended Graph 配置，当前 Pinakes 不依赖它。
 
 relations:
   extends:

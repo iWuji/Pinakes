@@ -168,6 +168,50 @@ test('Home can search author metadata and open a matching research direction', a
   assert.equal(f.app.workspace.activeLeaf.view.visibleEntries.length, 3);
 });
 
+test('Search routes overview and notes to the card and selects details in the full Markdown editor', async () => {
+  const f = await populated();
+  const path = records[0].path;
+  const doc = '---\ntitle: Search routing\n---\n## 整体综述\nOverview needleone.\n## 论文细节\nDetails needletwo.\n## 阅读随记\nNotes needlethree.';
+  f.contents.set(path, doc);
+  const getLeaf = f.app.workspace.getLeaf;
+  let selection, scrolled;
+  f.app.workspace.getLeaf = (...args) => {
+    const leaf = getLeaf(...args);
+    const open = leaf.openFile;
+    leaf.openFile = async function(file, state) {
+      await open.call(this, file, state);
+      this.view.editor = { getValue: () => f.contents.get(file.path),
+        setSelection: (from, to) => { selection = [from, to]; },
+        scrollIntoView: range => { scrolled = range; } };
+    };
+    return leaf;
+  };
+  const topic = 'deep-research/test/【Deep Research】Search topic.md';
+  await f.app.vault.create(topic, '---\nkind: topic\ntitle: Search topic\n---\nResearch needlefour.');
+  await f.plugin.onload();
+  const home = await f.plugin.activateHome();
+  for (const [query, key] of [['needleone', 'overview'], ['needlethree', 'notes']]) {
+    home.search.value = query;
+    await home.refreshSuggestions();
+    await home.openSearchResult(home.searchResults[0]);
+    const modal = f.plugin.browseModal;
+    await modal.opened;
+    assert.ok(modal.sections[key].content.classes.has('pnx-search-target'));
+    await modal.close();
+  }
+  const library = await f.plugin.activateLibrary('papers', { q: 'needletwo' });
+  await click(library, 'Search routing');
+  assert.equal(f.app.openedFile.path, path);
+  assert.equal(f.app.openedState.state.mode, 'source');
+  assert.deepEqual(selection.map(item => [item.line, item.ch]), [[6, 0], [6, 'Details needletwo.'.length]]);
+  assert.equal(scrolled.from.line, 6);
+  home.search.value = 'needlefour';
+  await home.refreshSuggestions();
+  await home.openSearchResult(home.searchResults[0]);
+  assert.equal(f.app.openedFile.path, topic);
+  assert.equal(selection[0].line, 4);
+});
+
 test('Rapid new input and closing Home discard old asynchronous search responses', async () => {
   const f = await populated(); await f.plugin.onload(); const home = await f.plugin.activateHome();
   let release; const read = f.app.vault.cachedRead;
@@ -204,7 +248,7 @@ test('Home detects the Omnisearch global and discards late API results for an ol
     release([{ path: records[0].path, score: 500 }]); await old;
     assert.equal(home.searchResults[0].path, records[2].path);
     assert.ok(home.suggestions.children[0].textContent.includes('Omnisearch'));
-    home.search.events.blur({ relatedTarget: null });
+    home.searchWrap.events.focusout({ relatedTarget: null });
     assert.equal(home.search.getAttribute('aria-expanded'), 'false');
     home.onClose();
   } finally { setOmnisearch(null); }

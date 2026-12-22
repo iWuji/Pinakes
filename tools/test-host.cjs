@@ -17,13 +17,21 @@ class Element {
     this.disabled = false;
     this.textContent = opts.text || '';
     this.classes = new Set((opts.cls || '').split(' '));
-    this.attributes = opts.attr || {};
-    this.ownerDocument = { defaultView: { matchMedia: () => ({ matches: reducedMotion }) } };
+    this.attributes = { ...opts.attr };
+    if (opts.type) this.attributes.type = opts.type;
+    if (opts.placeholder) this.attributes.placeholder = opts.placeholder;
+    const viewEvents = new Map();
+    this.ownerDocument = { defaultView: {
+      matchMedia: () => ({ matches: reducedMotion }),
+      addEventListener: (name, callback) => viewEvents.set(name, callback),
+      removeEventListener: (name) => viewEvents.delete(name),
+      dispatchEvent: (event) => viewEvents.get(event.type)?.(event),
+    } };
     this.animations = [];
     this.style = { setProperty(name, value) { this[name] = value; } };
     this.scrollHeight = 180;
   }
-  createEl(tag, opts) { const child = new Element(tag, opts); this.children.push(child); return child; }
+  createEl(tag, opts) { const child = new Element(tag, opts); this.children.push(child); child.parentElement = this; return child; }
   createDiv(opts) { return this.createEl('div', opts); }
   createSpan(opts) { return this.createEl('span', opts); }
   get value() { return this._value || ''; }
@@ -33,21 +41,38 @@ class Element {
   removeClass(name) { this.classes.delete(name); }
   toggleClass(name, on) { if (on) this.classes.add(name); else this.classes.delete(name); }
   setAttribute(name, value) { this.attributes[name] = value; }
+  setAttr(name, value) { this.setAttribute(name, value); }
   getAttribute(name) { return this.attributes[name]; }
   removeAttribute(name) { delete this.attributes[name]; }
-  remove() { this.removed = true; }
+  remove() {
+    this.removed = true;
+    if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(child => child !== this);
+  }
   get id() { return this.attributes.id; }
   contains(target) { return target === this || this.children.some(child => child.contains(target)); }
   focus() {}
+  getContext() { return null; }
   getBoundingClientRect() { return { left: 0, right: 400, top: 0, bottom: 700 }; }
-  click() { return this.events.click?.({ target: this }); }
+  click() { return this.events.click?.({ target: this, currentTarget: this, preventDefault() {} }); }
   appendChild(child) { this.children.push(child); return child; }
+  insertBefore(child, before) {
+    const current = this.children.indexOf(child);
+    if (current >= 0) this.children.splice(current, 1);
+    const position = this.children.indexOf(before);
+    this.children.splice(position < 0 ? this.children.length : position, 0, child);
+    return child;
+  }
   animate(frames, options) { const animation = { frames, options, cancel() { this.cancelled = true; } }; this.animations.push(animation); return animation; }
   toggle(show) { this.visible = show; }
   hide() { this.visible = false; }
   show() { this.visible = true; }
   empty() { this.children = []; this.textContent = ''; }
   addEventListener(name, fn) { this.events[name] = fn; }
+  querySelector(selector) {
+    if (!selector.startsWith('.')) return this.querySelectorAll(selector)[0] || null;
+    const match = this.children.find(child => child.classes.has(selector.slice(1)));
+    return match || this.children.map(child => child.querySelector(selector)).find(Boolean) || null;
+  }
   querySelectorAll(tag) { return this.children.flatMap((c) => [ ...(tag.split(',').map(t => t.trim()).includes(c.tag) ? [c] : []), ...c.querySelectorAll(tag) ]); }
 }
 class Component {
@@ -99,8 +124,10 @@ const randomMath = Object.create(Math);
 randomMath.random = () => 0;
 const runtimeWindow = { setTimeout: (callback) => setTimeout(callback, 0), clearTimeout };
 vm.runInNewContext(source, {
-  module: moduleStub, exports: moduleStub.exports, Math: randomMath,
+  module: moduleStub, exports: moduleStub.exports, Math: randomMath, Buffer,
   setInterval, clearInterval, setTimeout, clearTimeout, window: runtimeWindow,
+  ResizeObserver: class { observe() {} disconnect() {} },
+  requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
   navigator: { clipboard: { writeText: async (text) => { clipboardText = text; } } },
   require: (name) => name === 'obsidian' ? {
     Plugin: PluginStub, ItemView, PluginSettingTab: class {}, SuggestModal: class {},
@@ -174,6 +201,7 @@ function fixture(empty = false) {
     },
     workspace: {
       getLeavesOfType: (type) => leaves.filter((leaf) => leaf.type === type),
+      getRightLeaf: () => Object.assign(app.workspace.getLeaf(), { side: 'right' }),
       on: (event, fn) => onEvent(event, fn),
       onLayoutReady: () => {},
       revealLeaf: async (leaf) => { app.workspace.activeLeaf = leaf; },
@@ -229,13 +257,26 @@ async function click(modal, label) {
 }
 async function open(plugin) { plugin.openBrowse(); const modal = plugin.browseModal; await modal.opened; return modal; }
 
+async function openGraph(plugin) {
+  const viewType = 'pinakes-explorer-view';
+  const factory = plugin.views.get(viewType);
+  plugin.views.set(viewType, leaf => {
+    const graph = factory(leaf);
+    graph.readThemeColors = () => { graph.theme = { bg: '#fff', text: '#222', accent: '#456b55' }; };
+    return graph;
+  });
+  try { await plugin.activateView(); }
+  finally { plugin.views.set(viewType, factory); }
+  return plugin.app.workspace.activeLeaf.view;
+}
+
 async function clickMenu(modal, trigger, label) {
   await click(modal, trigger);
   const item = activeMenu.items.find(item => item.title === label);
   assert.ok(item, `Missing menu item ${label}`);
   await item.click();
 }
-module.exports = { fixture, open, click, clickMenu, Element, Plugin, ItemView, notices, registeredIcons, openedModals,
+module.exports = { fixture, open, openGraph, click, clickMenu, Element, Plugin, ItemView, notices, registeredIcons, openedModals,
   getClipboardText() { return clipboardText; },
   setReducedMotion(value) { reducedMotion = value; },
   getItemViewConstructions() { return itemViewConstructions; },

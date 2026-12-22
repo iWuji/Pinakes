@@ -8,9 +8,19 @@ function openLibraryCheck(plugin, deps, service, graphViewType) {
   const { Notice } = deps;
   return openManagementDialog(plugin.app, deps, "检查论文库", async ({ content, el, icon, button, close, closeButton, isOpen }) => {
     const report = await service.preflightAttachment();
+    let unreachable = [];
+    let hasExternal = false;
+    try {
+      const state = await service.snapshot({ reuseRecords: true });
+      for (const node of state.index.nodes.values()) {
+        if (!node.locator) continue;
+        hasExternal = true;
+        if (node.resourceOk === false) unreachable.push(`${node.path}（${node.resourceError || "不可达"}）`);
+      }
+    } catch (_) { /* 资源可达性检查失败不阻塞主检查 */ }
     if (!isOpen()) return;
     const issueCount = report.missingPdf.length + report.dangling.length + report.unsupported.length
-      + report.basenameCollisions + report.plan.length + report.blockers.length;
+      + report.basenameCollisions + report.plan.length + report.blockers.length + unreachable.length;
     const advanced = el(content, "section", "pnx-attach-ai");
     const advSummary = el(advanced, "div", "pnx-attach-ai-summary");
     const advTitle = el(advSummary, "span", "pnx-attach-adv-title");
@@ -42,6 +52,11 @@ function openLibraryCheck(plugin, deps, service, graphViewType) {
     check("索引", !report.plan.length && !report.blockers.length,
       count(report.plan.length, "个缺失") + (report.plan.length && report.blockers.length ? "，" : "") + (report.blockers.length ? `${report.blockers.length} 个无法补建` : "") || "齐全",
       [...report.plan.map(item => item.path), ...report.blockers.map(path => `${path}（已有同名或同路径的文件，已跳过）`)], true);
+    if (hasExternal || unreachable.length) {
+      check("外部资源", !unreachable.length,
+        unreachable.length ? count(unreachable.length, "处不可达") : "全部可达",
+        unreachable);
+    }
     let rootSelect;
     if (report.roots.length) {
       const row = el(advanced, "div", "pnx-attach-row");

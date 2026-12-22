@@ -146,6 +146,76 @@ test('Undo only trashes unchanged files created by this import', async () => {
   assert.equal(f.app.vault.getAbstractFileByPath(op.folderPath), undefined);
   assert.ok(f.contents.has(source)); assert.ok(f.contents.has(target));
 });
+test('First-paper import records its classification before writing, and recovery completes unfinished indexes', async () => {
+  const f = fixture(true);
+  const service = createService(f);
+  const category = { domain: 'Methods', direction: 'Retrieval' };
+  const create = f.app.vault.create;
+  f.app.vault.create = async (path, text) => {
+    if (path.endsWith('【索引】Methods-Retrieval.md')) throw new Error('index unavailable');
+    return create(path, text);
+  };
+  await assert.rejects(service.importPaper({ ...payload, newDirection: category }), /导入未完成/);
+  const [pending] = await service.pendingOperations();
+  assert.equal(pending.classification.dirName, 'Methods-Retrieval');
+  assert.ok(f.contents.has(pending.notePath));
+  f.app.vault.create = create;
+  await createService(f).finishImport(pending.id);
+  const snapshot = await service.snapshot();
+  assert.equal(snapshot.index.nodes.get(pending.notePath).parent, pending.classification.directionPath);
+  assert.deepEqual(await service.pendingOperations(), []);
+});
+
+test('A 500-paper refresh rereads changed Markdown and graph perspectives preserve authored edges', async () => {
+  const { graphPerspective, timelineLayout } = require('../src/graph-views.js');
+  const f = await ready();
+  const service = createService(f);
+  const paths = [];
+  for (let i = 0; i < 500; i++) {
+    const year = 2020 + (i % 6);
+    const base = `【${year}】sample-${i}`;
+    const notePath = `papers/test/${base}/${base}.md`;
+    await f.app.vault.create(notePath, `---\ntitle: Paper ${i}\nyear: ${year}\n---\n`);
+    paths.push(notePath);
+  }
+  f.contents.set(paths[0], model.patchRelation(f.contents.get(paths[0]), {
+    add: { field: 'extends', target: '【2021】sample-1' },
+  }));
+  for (const file of f.app.vault.getMarkdownFiles()) file.stat = { mtime: 1, ctime: 1, size: f.contents.get(file.path).length };
+  let reads = 0;
+  const read = f.app.vault.cachedRead;
+  f.app.vault.cachedRead = async file => { reads++; return read(file); };
+  await service.snapshot({ reuseRecords: true });
+  assert.ok(reads >= 500);
+  const changed = f.app.vault.getAbstractFileByPath(paths[13]);
+  f.contents.set(changed.path, f.contents.get(changed.path).replace('Paper 13', 'New title'));
+  service.invalidateRecord(changed);
+  reads = 0;
+  const state = await service.snapshot({ reuseRecords: true });
+  assert.equal(reads, 1);
+  assert.equal(state.index.nodes.get(changed.path).title, 'New title');
+  const graph = model.computeSubGraph(state.index, directionIndex);
+  const structure = graphPerspective(state.index, graph, 'structure', ['extends']);
+  assert.equal(structure, graph);
+  assert.ok(structure.nodes.some(node => node.path === changed.path));
+  assert.ok(structure.edges.some(edge => edge.type === 'extends' && edge.src === paths[0] && edge.dst === paths[1]));
+  assert.ok(structure.edges.some(edge => edge.type === 'hier'));
+  const view = graphPerspective(state.index, graph, 'relations', ['extends']);
+  assert.deepEqual(view.edges.map(edge => edge.type), ['extends']);
+  const timeline = graphPerspective(state.index, graph, 'timeline', ['extends']);
+  assert.equal(timeline.nodes.length, 26);
+  assert.ok(timeline.omitted > 0);
+  assert.equal(timeline.years.reduce((sum, group) => sum + group.count, 0), 502);
+  const items = timeline.nodes.map(node => ({ id: node.path, node }));
+  assert.deepEqual(timelineLayout(items).map(item => item.year), ['2020', '2021', '2022', '2023', '2024', '2025', '2026']);
+  const expanded = graphPerspective(state.index, graph, 'timeline', ['extends'], 220, '2020');
+  assert.equal(expanded.nodes.filter(node => node.year === '2020').length, 36);
+  assert.deepEqual(expanded.years, timeline.years);
+  const empty = graphPerspective(state.index, { ...graph, edges: [] }, 'relations', ['extends']);
+  assert.equal(empty.noRelations, true);
+  assert.equal(empty.nodes.length, 0);
+});
+
 test('A newly created empty direction is a valid drop target and subtree', async () => {
   const f = await ready(); await f.plugin.onload();
   await f.app.vault.createFolder('papers/empty');
@@ -160,25 +230,20 @@ test('A newly created empty direction is a valid drop target and subtree', async
   assert.equal(model.computeSubGraph(state.index, node.path).mode, 'subtree');
   const sourcePdf = source.replace(/\.md$/, '.pdf');
   await f.app.vault.createBinary(sourcePdf, await pdf.arrayBuffer());
-  f.app.fileManager = { renameFile: async (folder, newPath) => {
-    const files = [...folder.children];
-    const root = folder.path;
-    await f.app.vault.createFolder(newPath);
-    for (const file of files) {
-      const newFilePath = newPath + file.path.slice(root.length);
-      const text = f.contents.get(file.path);
-      if (file.extension === 'pdf') await f.app.vault.createBinary(newFilePath, text);
-      else await f.app.vault.create(newFilePath, text);
-    }
-    await f.app.vault.trash(folder);
-  } };
-  view.reindexAndRender = async () => view.reindex();
-  await view.moveNote(source, node);
+  let undo;
+  f.plugin.offerUndo = (_message, callback) => { undo = callback; };
+  await view.moveGraphPaper(source, node.path);
   const movedPath = 'papers/empty/【2026】a/【2026】a.md';
   assert.ok(f.contents.has(movedPath)); assert.equal(f.contents.has(source), false);
   assert.ok(f.contents.has(movedPath.replace(/\.md$/, '.pdf'))); assert.equal(f.contents.has(sourcePdf), false);
   assert.ok(f.contents.get(movedPath).includes('[[【索引】empty]]'));
   assert.ok(f.contents.get(node.path).includes('【2026】a'));
+  assert.equal(typeof undo, 'function');
+  await undo();
+  assert.ok(f.contents.has(source));
+  assert.ok(f.contents.has(sourcePdf));
+  assert.equal(f.contents.has(movedPath), false);
+
 });
 test('Standalone empty-vault Home opens all four native content pages and can create research notes', async () => {
   const f = fixture(true); await f.plugin.onload(); const home = await f.plugin.activateHome();
@@ -192,7 +257,7 @@ test('Standalone empty-vault Home opens all four native content pages and can cr
   await service.importPaper({ ...payload, file: null, dirName: '_unfiled' });
   await click(home, '阅读队列');
   const queue = f.app.workspace.activeLeaf.view; assert.equal(queue.entries.length, 1);
-  await click(queue, queue.visibleEntries[0].title); const reader = f.plugin.browseModal; await reader.opened;
+  await click(queue, 'Imported paper'); const reader = f.plugin.browseModal; await reader.opened;
   assert.ok(reader.file.path.includes('imported')); await click(reader, '已读'); await reader.close();
   assert.equal(queue.list.children[0].tag, 'div', 'Read papers leave the active reading queue');
   await click(home, '专题研究'); const topic = f.app.workspace.activeLeaf.view;
@@ -231,12 +296,87 @@ test('Home shows all domains and preserves independent expansion across refresh'
   home.onClose();
 });
 
+test('Home category cards can move in either direction and keep their saved order across refresh', async () => {
+  const f = fixture(true);
+  await f.plugin.onload();
+  const service = createService(f);
+  for (const domain of ['Alpha', 'Beta', 'Gamma']) await service.createPaperClassification({ domain, direction: 'Methods' });
+  const home = await f.plugin.activateHome();
+  const cards = () => home.directionEl.querySelectorAll('article');
+  const ids = () => cards().map(card => card.getAttribute('data-domain-id'));
+  const original = ids();
+  let persisted;
+  f.plugin.saveData = async settings => { persisted = [...settings.homeDomainOrder]; };
+  const drop = async (from, to) => {
+    const nodes = cards();
+    const grid = home.directionEl.querySelectorAll('div').find(el => el.classes.has('pnx-home-direction-grid'));
+    const pointer = { button: 0, isPrimary: true, pointerId: 1, pointerType: 'mouse',
+      target: { closest: () => null, setPointerCapture() {} }, clientX: 120, clientY: 150, preventDefault() {} };
+    grid.ownerDocument.elementFromPoint = () => ({ closest: () => nodes[to] });
+    nodes[from].events.pointerdown(pointer);
+    grid.events.pointermove({ ...pointer, clientY: 250 });
+    assert.equal(nodes[to].classes.has('is-drop-target'), true);
+    await grid.events.pointerup({ ...pointer, clientY: 250 });
+    assert.ok(nodes.every(node => !node.classes.has('is-drop-target') && !node.classes.has('is-dragging')));
+  };
+  await drop(0, 2);
+  assert.deepEqual(ids(), [original[1], original[2], original[0]]);
+  await drop(2, 1);
+  assert.deepEqual(persisted, [original[1], original[0], original[2]]);
+  await home.refresh();
+  assert.deepEqual(ids(), persisted);
+  await cards()[0].querySelectorAll('button')[0].events.keydown({ altKey: true, key: 'ArrowDown', preventDefault() {} });
+  assert.deepEqual(persisted, original);
+  home.onClose();
+});
+
+test('Canceling any creation form leaves an empty vault untouched', async () => {
+  const f = fixture(true);
+  await f.plugin.onload();
+  const home = await f.plugin.activateHome();
+  for (const label of ['新建论文', '新建专题', '新建想法']) {
+    if (label === '新建论文') await click(home, label);
+    else await clickMenu(home, '新建', label);
+    const modal = openedModals.at(-1);
+    assert.equal(f.contents.size, 0);
+    modal.close();
+    assert.equal(f.contents.size, 0);
+    assert.equal(f.app.vault.getAbstractFileByPath('papers'), undefined);
+  }
+});
+
+test('Vault events coalesce external additions and refresh the open home and library', async () => {
+  const f = fixture();
+  await f.plugin.onload();
+  const home = await f.plugin.activateHome();
+  const library = await f.plugin.activateLibrary('papers');
+  const refresh = home.refresh.bind(home);
+  let updates = 0;
+  let resolve;
+  const refreshed = new Promise(done => { resolve = done; });
+  home.refresh = async state => { ++updates; await refresh(state); resolve(); };
+  library.search.value = 'external';
+  await library.search.events.input();
+  for (const suffix of ['one', 'two']) {
+    const folder = `papers/test/【2026】external-${suffix}`;
+    const note = await f.app.vault.create(`${folder}/【2026】external-${suffix}.md`, `---\ntitle: External ${suffix}\nyear: 2026\n---\n`);
+    await f.events.get('vault:create')(note);
+  }
+  let timeout;
+  try {
+    await Promise.race([refreshed, new Promise((_, reject) => { timeout = setTimeout(() => reject(Error('Home refresh timed out')), 2000); })]);
+  } finally { clearTimeout(timeout); }
+  assert.equal(updates, 1);
+  assert.match(home.stats.textContent, /4 篇论文/);
+  assert.equal(library.search.value, 'external');
+});
+
 test('Home opens both research forms directly and opens each created note', async () => {
   const f = fixture(true);
   await f.plugin.onload();
   const home = await f.plugin.activateHome();
   for (const [label, kind] of [['新建专题', 'topic'], ['新建想法', 'idea']]) {
-    await click(home, label);
+    await clickMenu(home, '新建', label);
     const modal = openedModals.at(-1);
     assert.equal(f.app.workspace.activeLeaf.view, home);
     modal.contentEl.querySelectorAll('input')[0].value = kind;
@@ -290,7 +430,7 @@ test('Index display names stay consistent while legacy direction keys still reso
   await home.refreshSuggestions();
   assert.equal(home.searchResults[0].path, direction.path);
   assert.equal(home.searchResults[0].title, 'llm4rec / 模型与架构');
-  await click(library, library.visibleEntries[0].title);
+  await click(library, 'Imported paper');
   await f.plugin.browseModal.opened;
   assert.equal(f.plugin.browseModal.breadcrumb.textContent, 'llm4rec / 模型与架构');
   assert.equal(model.parseFrontmatter(f.contents.get(paper.notePath)).direction, '[[【索引】llm4rec-02-模型与架构]]');
@@ -428,9 +568,10 @@ test('Classification editor saves display names independently of folder names an
   const home = await f.plugin.activateHome();
   await click(home, '管理分类');
   const library = f.app.workspace.activeLeaf.view;
+  assert.equal(library.navOpen, true);
+  assert.ok(library.addClassification);
   await click(library, 'My research');
-  await click(library, '编辑');
-  const editDomain = openedModals.at(-1);
+  const editDomain = f.plugin.openClassificationEdit(domainPath, 'domain');
   await editDomain.opened;
   const domainName = editDomain.contentEl.querySelectorAll('input')[0];
   assert.equal(domainName.value, 'My research');
@@ -446,8 +587,7 @@ test('Classification editor saves display names independently of folder names an
   assert.equal(library.scopeHeading.textContent, "My Lab's R&D");
 
   await click(library, '02-Methods');
-  await click(library, '编辑');
-  const editDirection = openedModals.at(-1);
+  const editDirection = f.plugin.openClassificationEdit(direction.path, 'direction');
   await editDirection.opened;
   const directionName = editDirection.contentEl.querySelectorAll('input')[0];
   assert.equal(directionName.value, '02-Methods');
@@ -456,12 +596,58 @@ test('Classification editor saves display names independently of folder names an
   assert.equal(f.contents.get(direction.path), beforeDirection.replace('"02-Methods"', "'03-实验设计'"));
   assert.equal(library.filters.scope, direction.path);
   assert.equal(library.scopeHeading.textContent, "My Lab's R&D / 03-实验设计");
-  await click(library, '编辑');
-  const editIndex = openedModals.at(-1);
+  const editIndex = f.plugin.openClassificationEdit(direction.path, 'direction');
   await editIndex.opened;
   await click(editIndex, '打开笔记');
   assert.equal(editIndex.nativeClosed, true);
   home.onClose();
+});
+
+test('Direct paper drop moves the selection and undo restores classification without losing note edits', async () => {
+  const f = await ready();
+  await f.plugin.onload();
+  const service = createService(f);
+  const destination = await service.createPaperClassification({ domain: 'Methods', direction: 'Models' });
+  f.contents.set(source, model.patchScalarField(f.contents.get(source), 'sub_directions', `["[[${destination.path.split('/').pop().slice(0, -3)}]]"]`));
+  const original = model.parseFrontmatter(f.contents.get(source));
+  f.plugin.settings.readingHistory = [{ path: source, title: 'a', position: { top: 120 } }];
+  const library = await f.plugin.activateLibrary('papers');
+  library.selectedPapers.add(source);
+  library.selectedPapers.add(target);
+  library.setSelectionMode(true);
+  let undo;
+  f.plugin.offerUndo = (_message, action) => { undo = action; };
+  const row = library.list.querySelectorAll('article').find(item => textOf(item).includes('简介a'));
+  row.events.dragstart({ dataTransfer: { setData() {} } });
+  const goal = library.tree.querySelectorAll('button').find(item => item.getAttribute('title') === 'Models');
+  assert.ok(goal);
+  const before = openedModals.length;
+  await goal.events.drop({ preventDefault() {}, stopPropagation() {} });
+  assert.equal(openedModals.length, before);
+  assert.ok(undo);
+  assert.equal(f.contents.has(source), false);
+  assert.equal(f.contents.has(target), false);
+  const moved = f.plugin.settings.readingHistory[0].path;
+  assert.notEqual(moved, source);
+  f.contents.set(moved, f.contents.get(moved) + '\n移动之后补写的正文\n');
+  await undo();
+  assert.equal(f.plugin.settings.readingHistory[0].path, source);
+  assert.equal(f.plugin.settings.readingHistory[0].position.top, 120);
+  assert.equal(model.parseFrontmatter(f.contents.get(source)).sub_directions, original.sub_directions);
+  assert.match(f.contents.get(source), /移动之后补写的正文/);
+  assert.ok(f.contents.has(target));
+});
+
+test('A directly linked topic can be undone while preserving existing references', async () => {
+  const f = await ready(); await f.plugin.onload();
+  const service = createService(f);
+  const path = await service.createResearchNote('topic', 'Review', { paperPaths: [source] });
+  const original = f.contents.get(path);
+  const result = await service.addTopicPapers(path, [source, target]);
+  assert.equal(result.added, 1);
+  assert.match(f.contents.get(path), /【2026】b/);
+  await result.undo();
+  assert.equal(f.contents.get(path), original);
 });
 
 test('First paper requires a user-defined classification and is indexed under it on save', async () => {
@@ -550,9 +736,188 @@ test('Generated filenames use an ASCII fallback and suffix collisions across dir
   const second = await service.createPaperClassification({ domain: 'Group', direction: 'Topic' });
   const generated = { ...payload, file: null, slug: name, autoSlug: true, title: '中文标题' };
   const first = await service.importPaper(generated);
-  const next = await service.importPaper({ ...generated, dirName: second.dirName });
+  await assert.rejects(service.importPaper({ ...generated, dirName: second.dirName }),
+    error => error.duplicates?.[0]?.path === first.notePath);
+  const next = await service.importPaper({ ...generated, dirName: second.dirName, confirmedDuplicates: [first.notePath] });
   assert.match(first.notePath, new RegExp(name + '\\.md$'));
   assert.match(next.notePath, new RegExp(name + '-2\\.md$'));
+});
+
+test('Duplicate title prompts before creating a requested classification and allows an explicit override', async () => {
+  const f = await ready();
+  await f.plugin.onload();
+  const service = createService(f);
+  const original = await service.importPaper({ ...payload, file: null, title: 'A Study of SI', autoSlug: true });
+  const before = new Map(f.contents);
+  const newDirection = { domain: 'Physics', direction: 'Optics' };
+  await assert.rejects(service.importPaper({ ...payload, newDirection, title: 'Ａ STUDY-of SI!', year: '2025' }),
+    error => error.duplicates?.[0]?.path === original.notePath);
+  assert.deepEqual(f.contents, before);
+  const copy = await service.importPaper({ ...payload, file: null, newDirection, title: 'Ａ STUDY-of SI!', year: '2025',
+    confirmedDuplicates: [original.notePath] });
+  assert.match(copy.notePath, /Physics-Optics/);
+  assert.equal(model.parseFrontmatter(f.contents.get(copy.notePath)).importance, undefined);
+});
+
+test('Turning off the AI guide excludes existing copies from both the preview and ZIP', async () => {
+  const { openZipReader } = require('../src/library-bundle.js');
+  const f = await ready();
+  const service = createService(f);
+  await f.app.vault.create('AGENTS.md', 'local root guide');
+  await f.app.vault.create('_pinakes/AI-GUIDE.md', 'local AI guide');
+  await f.app.vault.create('papers/AGENTS.md', 'scoped local guide');
+  const options = { mode: 'notes', includeAiGuide: false };
+  const preview = await service.previewBundleExport(options);
+  assert.ok(!preview.files.includes('AGENTS.md') && !preview.files.includes('_pinakes/AI-GUIDE.md'));
+  const result = await service.exportBundle({ ...options, expectedPaths: preview.paths, outputPath: null });
+  const reader = await openZipReader(result.buffer);
+  try {
+    assert.equal(reader.get('AGENTS.md'), null);
+    assert.equal(reader.get('_pinakes/AI-GUIDE.md'), null);
+    assert.equal(reader.get('papers/AGENTS.md'), null);
+    assert.ok(reader.get(source));
+  } finally { await reader.close(); }
+});
+
+test('DOI and arXiv aliases and identical PDFs find the same paper across titles and versions', async () => {
+  const f = await ready();
+  const service = createService(f);
+  const first = await service.importPaper({ ...payload, doi: 'https://doi.org/10.1234/Example?ref=local',
+    arxiv: 'https://arxiv.org/pdf/2501.12345v2.pdf', autoSlug: true });
+  const fm = model.parseFrontmatter(f.contents.get(first.notePath));
+  assert.equal(fm.doi, '10.1234/example');
+  assert.equal(fm.arxiv, '2501.12345');
+  const check = async (options, reason) => assert.rejects(service.importPaper({
+    ...payload, slug: 'unrelated', title: 'A differently titled version', file: null, ...options,
+  }), error => error.duplicates?.some(item => item.path === first.notePath && item.reasons.includes(reason)));
+  await check({ doi: 'doi:10.1234/EXAMPLE' }, 'DOI 相同');
+  await check({ arxiv: 'arXiv:2501.12345v9' }, 'arXiv ID 相同');
+  await check({ file: pdf }, 'PDF 内容相同');
+  const before = f.contents.get(source);
+  await assert.rejects(service.replacePdf(source, pdf),
+    error => error.duplicates?.some(item => item.path === first.notePath && item.reasons.includes('PDF 内容相同')));
+  assert.equal(f.contents.get(source), before);
+  await service.replacePdf(source, pdf, { confirmedDuplicates: [first.notePath] });
+  assert.ok(model.parseFrontmatter(f.contents.get(source)).pdf);
+});
+
+test('Share exports an explicit selection with generated indexes and strips private material', async () => {
+  const { openZipReader } = require('../src/library-bundle.js');
+  const f = await relationFixture();
+  const service = createService(f);
+  const original = model.patchScalarField(f.contents.get(source), 'pdf', "'【2026】a.pdf'") +
+    '\n## 论文细节\n\n公开步骤 [[私人项目|私人别名]]\n\n' +
+    '### 我的批注\n隐藏方案\n\n### 公开算法\n保留算法\n%%隐藏注释%%';
+  f.contents.set(source, original);
+  await f.app.vault.createBinary(source.replace(/\.md$/, '.pdf'), await pdf.arrayBuffer());
+  await f.app.vault.create('journal/day.md', '私人日记');
+  await f.app.vault.create('ideas/【idea】内部计划.md', '内部计划');
+  await f.app.vault.create('AGENTS.md', '私人配置');
+  const options = { purpose: 'share', mode: 'notes', directionPath: directionIndex, paperPath: source, outputPath: null };
+  const preview = await service.previewBundleExport(options);
+  assert.equal(preview.paperCount, 1);
+  assert.equal(preview.pdfCount, 0);
+  assert.ok(preview.files.includes(source) && !preview.files.includes(target));
+  const expectedSharePlan = preview.planKey;
+  f.contents.set(source, original.replace('公开步骤', '更新公开步骤'));
+  await assert.rejects(service.exportBundle({ ...options, expectedSharePlan }), /分享内容已变化/);
+  f.contents.set(source, original);
+  const zip = await service.exportBundle({ ...options, expectedSharePlan });
+  const reader = await openZipReader(zip.buffer);
+  try {
+    assert.deepEqual(reader.entries.map(item => item.path).sort(), [...preview.files, 'pinakes-manifest.json'].sort());
+    const text = await reader.readText(reader.get(source));
+    assert.match(text, /综述a|公开步骤/);
+    assert.match(text, /保留算法/);
+    assert.doesNotMatch(text, /个人记录a|隐藏方案|隐藏注释|私人项目|私人别名|extends:|importance:|reading:/);
+    assert.equal(model.parseFrontmatter(text).pdf, '');
+    const index = await reader.readText(reader.get(directionIndex));
+    assert.ok(index.includes('【2026】a.md') && !index.includes('【2026】b.md'));
+    assert.equal(f.contents.get(source), original);
+  } finally { await reader.close(); }
+  const full = await service.exportBundle({ ...options, mode: 'full' });
+  assert.equal(full.pdfCount, 1);
+  const dst = await ready();
+  dst.contents.set(source, '## 阅读随记\n真实本地批注');
+  const local = dst.contents.get(source);
+  const importer = createService(dst);
+  const inspected = await importer.previewBundleImport(zip.buffer);
+  assert.equal(inspected.purpose, 'share');
+  await importer.importBundle(zip.buffer, { conflictPolicy: 'backup-and-replace', expectedPreview: inspected.planKey });
+  assert.equal(dst.contents.get(source), local);
+  const blank = fixture(true);
+  await createService(blank).importBundle(full.buffer);
+  assert.ok(blank.contents.get(source).includes('公开步骤'));
+  assert.ok(blank.contents.has(source.replace(/\.md$/, '.pdf')));
+});
+
+test('Share import attaches a new direction to an existing domain and resumes idempotently', async () => {
+  const from = await ready();
+  const publisher = createService(from);
+  const group = { domain: 'Vision', direction: 'Imaging' };
+  const imaging = await publisher.createPaperClassification(group);
+  const paper = await publisher.importPaper({ ...payload, file: null, dirName: imaging.dirName, title: 'Imaging paper A' });
+  const bundle = await publisher.exportBundle({ purpose: 'share', mode: 'notes', outputPath: null, directionPath: imaging.path });
+  const dst = await ready();
+  const domainPath = 'papers/【索引】Vision.md';
+  const receiver = createService(dst);
+  const tools = await receiver.createPaperClassification({ domain: 'Vision', direction: 'Tools' });
+  let text = dst.contents.get(domainPath) + '\n## 研究问题\n\n本地撰写的方向背景。\n';
+  dst.contents.set(domainPath, text);
+  const preview = await receiver.previewBundleImport(bundle.buffer);
+  assert.deepEqual(preview.hierarchyRepairs, [imaging.path]);
+  const process = dst.app.vault.process;
+  dst.app.vault.process = async (file, fn) => {
+    if (file.path === domainPath) throw new Error('分类写入中断');
+    return process(file, fn);
+  };
+  await assert.rejects(receiver.importBundle(bundle.buffer, { expectedPreview: preview.planKey }), /分类写入中断/);
+  assert.ok(dst.contents.get(paper.notePath));
+  text += '继续导入之前写下的补充。\n';
+  dst.contents.set(domainPath, text);
+  dst.app.vault.process = process;
+  const restarted = createService(dst);
+  await restarted.importBundle(bundle.buffer);
+  const state = await restarted.snapshot();
+  assert.equal(state.index.nodes.get(imaging.path).parent, domainPath);
+  assert.equal(state.index.nodes.get(tools.path).parent, domainPath);
+  assert.equal(state.index.nodes.get(domainPath).parent, 'papers/【索引】papers.md');
+  assert.equal(state.index.nodes.get(paper.notePath).parent, imaging.path);
+  assert.match(dst.contents.get(domainPath), /继续导入之前写下的补充/);
+  await restarted.importBundle(bundle.buffer);
+  const linked = dst.contents.get(domainPath);
+  assert.equal(linked.split('[[【索引】Vision-Imaging]]').length, 2);
+  assert.equal(linked.replace('- [[【索引】Vision-Imaging]]\n', ''), text);
+  assert.deepEqual(await restarted.pendingOperations(), []);
+});
+
+test('The export form switches to sharing, selects one paper, and keeps PDF opt-in', async () => {
+  const f = await ready();
+  await f.plugin.onload();
+  f.plugin.openLibraryAttachment();
+  const modal = openedModals.at(-1);
+  await modal.opened;
+  const select = label => modal.contentEl.querySelectorAll('select').find(item => item.getAttribute('aria-label') === label);
+  const purpose = select('用途');
+  purpose.value = 'share';
+  await purpose.events.change();
+  await click(modal, 'Test');
+  const paper = select('论文');
+  assert.ok(paper.children.some(item => item.attributes.value === source));
+  paper.value = source;
+  await paper.events.change();
+  const original = f.plugin.library.exportBundle;
+  let exported;
+  f.plugin.library.exportBundle = async config => {
+    exported = config;
+    return original({ ...config, outputPath: null });
+  };
+  await click(modal, '导出分享包');
+  assert.equal(exported.purpose, 'share');
+  assert.equal(exported.paperPath, source);
+  assert.equal(exported.mode, 'notes');
+  assert.equal(exported.includeAiGuide, false);
+  assert.ok(exported.expectedSharePlan);
 });
 
 test('Creating a research idea first still initializes a usable graph root for later paper import', async () => {
@@ -576,6 +941,28 @@ test('Native paper list filters year, state, importance, tags and summary withou
   await filter('importance', ''); view.search.value = 'ranking'; view.search.events.input(); assert.equal(view.list.children.length, 1);
   view.search.value = ''; view.search.events.input(); await filter('tag', 'missing'); assert.equal(view.list.children[0].tag, 'div');
   await filter('tag', ''); await filter('reading', '已读'); assert.equal(view.list.children[0].tag, 'div');
+});
+test('Library keeps the full title and lets readers reveal tags or enter paper selection', async () => {
+  const f = await ready(); await f.plugin.onload();
+  const fullTitle = 'A longer title about discrete representations for generative retrieval and ranking';
+  f.contents.set(source, f.contents.get(source).replace("title: 'a'", `title: '${fullTitle}'`).replace('tags: [test]', 'tags: [retrieval, ranking, representation, generation]'));
+  const view = await f.plugin.activateLibrary('papers');
+  assert.equal(view.result.textContent, '2 篇');
+  const row = view.list.children.find(card => card.querySelectorAll('button').some(button => button.textContent === fullTitle));
+  assert.ok(row);
+  const tags = row.querySelectorAll('button').find(button => button.getAttribute('aria-label') === '展开全部标签');
+  await tags.events.click();
+  assert.equal(tags.getAttribute('aria-expanded'), 'true');
+  await view.selectionToggle.events.click();
+  assert.equal(view.selectionToggle.getAttribute('aria-pressed'), 'true');
+  await click(view, fullTitle);
+  assert.equal(view.selectedPapers.has(source), true);
+  assert.equal(f.plugin.browseModal, undefined);
+  await view.selectionToggle.events.click();
+  assert.equal(view.selectedPapers.size, 0);
+  await click(view, fullTitle);
+  await f.plugin.browseModal.opened;
+  assert.equal(f.plugin.browseModal.title.textContent, fullTitle);
 });
 test('Home and graph navigation reuse the same page without a split', async () => {
   const f = fixture(true); await f.plugin.onload();
@@ -612,6 +999,25 @@ test('Late PDF parsing cannot overwrite a newer file selection or manual title',
   assert.equal(title.value, '人工输入'); modal.close();
 });
 
+test('The single-paper form saves a PDF-detected arXiv ID and keeps manual fields', async () => {
+  const f = await ready(); await f.plugin.onload(); const home = await f.plugin.activateHome();
+  await click(home, '新建论文'); const modal = openedModals.at(-1);
+  await click(modal, 'Test');
+  const input = modal.contentEl.querySelectorAll('input').find(field => field.attributes.accept);
+  input.files = [{ name: '2025 Metadata test.pdf',
+    arrayBuffer: async () => new TextEncoder().encode('%PDF-1.4 /Title (Metadata test paper) arXiv:2504.03751').buffer }];
+  await input.events.change();
+  const fields = modal.contentEl.querySelectorAll('input');
+  const title = fields.find(field => field.getAttribute('aria-label') === '论文标题');
+  title.value = '人工确认的测试标题';
+  title.events.input();
+  assert.equal(fields.find(field => field.getAttribute('aria-label') === '论文链接或标识').value, '2504.03751');
+  await click(modal, '添加论文');
+  const saved = [...f.contents.values()].find(text => typeof text === 'string' && text.includes('arxiv: "2504.03751"'));
+  assert.ok(saved);
+  assert.match(saved, /人工确认的测试标题/);
+});
+
 test('Attachment preflight counts unique PDFs and broken relations without saving settings or notes', async () => {
   const f = fixture(); const service = createService(f);
   f.app.vault.getName = () => 'Independent research';
@@ -628,7 +1034,7 @@ test('Attachment preflight counts unique PDFs and broken relations without savin
   assert.equal(report.selectedRoot, '【索引】另一座库.md'); assert.equal(report.vaultName, 'Independent research');
   assert.deepEqual([...f.contents], before); assert.equal(JSON.stringify(f.plugin.settings), settings);
   const prompt = service.attachmentIngestPrompt('/Users/test/Pinakes source', report);
-  assert.match(prompt, /deep-research\/.*不提及或链接自己或团队的工作.*只放在 ideas\//);
+  assert.match(prompt, /deep-research\/.*只放基于公开资料[\s\S]*只写入 `ideas\/`/);
   assert.ok(prompt.includes('"/Users/test/Research Vault"')); assert.ok(prompt.includes('"/Users/test/Pinakes source"'));
   assert.throws(() => service.attachmentIngestPrompt('relative', report), /源码仓库绝对路径/);
   f.app.vault.adapter.getBasePath = () => '/Users/test/Other';
@@ -674,7 +1080,7 @@ test('Attachment from the command chooses an existing root and opens the origina
   ai.contentEl.querySelectorAll('input')[0].value = 'Sample paper';
   await click(ai, '复制 AI 指令');
   assert.match(getClipboardText(), /^ingest Sample paper/);
-  assert.match(getClipboardText(), /deep-research\/.*不提及或链接自己或团队的工作.*只放在 ideas\//);
+  assert.match(getClipboardText(), /deep-research\/.*只放基于公开资料[\s\S]*只写入 `ideas\/`/);
   assert.match(getClipboardText(), /目标知识库.*"\/Users\/test\/Detached Research Vault"/);
   ai.close();
   const modal = f.plugin.openLibraryCheck(); await modal.opened;
@@ -684,7 +1090,7 @@ test('Attachment from the command chooses an existing root and opens the origina
   assert.equal(f.plugin.settings.rootNote, select.value);
   assert.equal(f.contents.get(source), original);
   const view = f.app.workspace.activeLeaf.view;
-  await click(view, view.visibleEntries.find(entry => entry.path === source).title);
+  await click(view, view.visibleEntries.find(entry => entry.path === source).title.replace(/^【\d{4}】\s*/, ''));
   const card = f.plugin.browseModal; await card.opened;
   await click(card, 'PDF'); assert.equal(f.app.openedFile.path, file);
   await card.close();
@@ -849,6 +1255,1154 @@ test('Bundle resume after index failure preserves overwrite backups and reports 
   assert.equal(result.directionsRebuilt, 1);
   assert.equal(Buffer.from(await dst.app.vault.adapter.readBinary(backup)).toString(), 'a local version');
   assert.deepEqual(await restarted.pendingOperations(), []);
+});
+
+test('Bundle export cancellation removes partial ZIP and import pause resumes its checkpoint', async () => {
+  const f = await ready();
+  const service = createService(f);
+  const vaultDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'pinakes-cancel-bundle-'));
+  const output = path.join(vaultDirectory, 'cancelled.pinakes.zip');
+  const exportAbort = new AbortController();
+  await assert.rejects(service.exportBundle({ outputPath: output, signal: exportAbort.signal,
+    onProgress: () => exportAbort.abort() }), /导出已取消/);
+  assert.deepEqual(await fs.readdir(vaultDirectory), []);
+  const { buffer } = await service.exportBundle({ outputPath: null });
+  const dest = fixture(true);
+  const importer = createService(dest);
+  const abort = new AbortController();
+  await assert.rejects(importer.importBundle(buffer, { signal: abort.signal, onProgress: () => abort.abort() }), /导入已暂停/);
+  assert.equal((await importer.pendingOperations())[0].nextFile, 1);
+  await importer.importBundle(buffer);
+  assert.ok(dest.contents.has(source));
+  assert.deepEqual(await importer.pendingOperations(), []);
+});
+
+test('Paper AI tasks report review differences and research notes retain only intended source material', async () => {
+  const f = await ready();
+  await f.plugin.onload();
+  f.app.vault.adapter.getBasePath = () => '/Users/test/Local Vault';
+  const task = f.plugin.openPaperAiTask(source);
+  await task.opened;
+  await click(task, '复制 AI 指令');
+  assert.match(getClipboardText(), /目标知识库 "\/Users\/test\/Local Vault"/);
+  assert.ok(getClipboardText().includes(source) && getClipboardText().includes('Schema 1'));
+  f.contents.set(source, f.contents.get(source).replace('综述a', '新的综述'));
+  const review = f.plugin.openPaperAiTask(source, true);
+  await review.opened;
+  assert.match(textOf(review.contentEl), /整体综述.*当前内容新的综述/s);
+  assert.match(textOf(review.contentEl), /阅读随记、状态、重要度、主方向和关系均已保留/);
+  f.contents.set(source, model.patchScalarField(f.contents.get(source), 'direction', '"[[【索引】Other]]"'));
+  const changedReview = f.plugin.openPaperAiTask(source, true);
+  await changedReview.opened;
+  assert.match(textOf(changedReview.contentEl), /主方向有变动.*分类树归属不一致/s);
+  assert.doesNotMatch(textOf(changedReview.contentEl), /均已保留/);
+  const service = createService(f);
+  const topic = await service.createResearchNote('topic', 'Paper comparison', { paperPaths: [source, target], readingNotes: '私人待办' });
+  const idea = await service.createResearchNote('idea', 'Follow up', { paperPaths: [source], readingNotes: '私人待办' });
+  assert.ok(f.contents.get(topic).includes(source.slice(0, -3)));
+  assert.doesNotMatch(f.contents.get(topic), /私人待办/);
+  assert.match(f.contents.get(idea), /私人待办/);
+  await service.addTopicPapers(topic, [source]);
+  assert.equal(f.contents.get(topic).split(source.slice(0, -3)).length, 2);
+});
+
+test('Chat skills preserve a typed draft and survive the PDF authorization preview and retry', async () => {
+  const f = await ready();
+  await f.plugin.onload();
+  const sent = [];
+  const pdfPath = source.replace(/\.md$/, '.pdf');
+  await f.app.vault.createBinary(pdfPath, Buffer.from('PDF fixture'));
+  f.contents.set(source, model.patchScalarField(f.contents.get(source), 'pdf', JSON.stringify(pdfPath.split('/').pop())));
+  f.plugin.aiConnectionVersion = async () => 1;
+  f.plugin.readAiFullPdf = () => assert.fail('Declining authorization must not read the PDF');
+  let shouldFail = true;
+  f.plugin.createAiClient = () => ({ close() {}, interrupt() {}, listModels: async () => ({ models: [] }),
+    ask: async prompt => {
+      sent.push(prompt);
+      if (shouldFail) { shouldFail = false; throw new Error('mock connection failure'); }
+      return { text: '已核对消融。' };
+    },
+  });
+  const chat = await f.plugin.revealAiChat();
+  chat.pinned = true;
+  chat.setContext({ type: 'paper', path: source, title: 'a' }, true);
+  chat.input.value = '重点看消融';
+  chat.input.events.input();
+  await click(chat, '聊天技能');
+  assert.equal(chat.slashMenu.visible, false);
+  await click(openedModals.at(-1), '使用 论文评审');
+  assert.equal(chat.input.value, '重点看消融');
+  assert.equal(chat.session.activeSkill.id, 'review');
+  await click(chat, '发送');
+  const preview = openedModals.at(-1);
+  assert.match(textOf(preview.contentEl), /本轮技能 · 论文评审/);
+  assert.equal(sent.length, 0);
+  await click(preview, '仅用当前资料');
+  assert.equal(chat.input.value, '重点看消融');
+  assert.equal(chat.session.activeSkill.id, 'review');
+  assert.match(sent[0], /当前启用阅读技能「论文评审」/);
+  await click(chat, '发送');
+  await click(openedModals.at(-1), '仅用当前资料');
+  assert.equal(chat.session.turns.at(-1).skill.id, 'review');
+  assert.equal(chat.session.activeSkill, null);
+  assert.equal(chat.input.value, '');
+  assert.match(sent[1], /当前启用阅读技能「论文评审」/);
+
+  chat.activateSkill(chat.skills.find(skill => skill.id === 'skim'));
+  chat.activateSkill(chat.skills.find(skill => skill.id === 'deep'));
+  assert.equal(chat.input.value, '');
+  assert.equal(chat.send.disabled, false);
+  await click(chat, '移除技能 深度精读');
+  assert.equal(chat.input.value, '');
+  chat.input.value = '/不存在';
+  chat.input.events.input();
+  await click(chat, '发送');
+  assert.equal(sent.length, 2);
+});
+
+test('Composer aliases, references, and skill-only sends share the same draft flow', async () => {
+  const f = await relationFixture();
+  f.contents.set(target, model.patchScalarField(f.contents.get(target), 'title', '"LETTER"'));
+  await f.plugin.onload();
+  f.plugin.aiConnectionVersion = async () => 1;
+  const sent = [];
+  f.plugin.createAiClient = () => ({
+    listModels: async () => ({ models: [] }), close() {},
+    ask: async (prompt, channel, options) => { sent.push({ prompt, question: options.question }); return { text: '已完成。' }; },
+  });
+  const chat = await f.plugin.revealAiChat();
+  chat.pinned = true;
+  chat.setContext({ type: 'paper', path: source, title: 'TIGER' }, true);
+  chat.input.value = '／精读';
+  chat.input.events.input();
+  assert.equal(chat.slashMatches[0].label, '深度精读');
+  chat.input.events.keydown({ key: 'Enter', preventDefault() {} });
+  assert.equal(chat.input.value, '');
+  assert.equal(chat.session.activeSkill.id, 'deep');
+  assert.equal(chat.send.disabled, false);
+  await click(chat, '移除技能 深度精读');
+  assert.equal(chat.send.disabled, true);
+
+  chat.activateSkill(chat.skills.find(skill => skill.id === 'compare'));
+  assert.equal(chat.manualPalette, 'reference');
+  await chat.referenceRequest;
+  chat.paletteSearch.value = 'LET';
+  chat.paletteSearch.events.input();
+  assert.equal(chat.slashMatches[0].label, 'LETTER');
+  await click(chat, 'LETTER');
+  assert.equal(chat.session.attachments[0].path, target);
+  assert.equal(chat.input.value, '');
+
+  chat.input.value = '/对比 @LET  只比方法';
+  chat.input.selectionStart = '/对比 @LET'.length;
+  chat.input.events.input();
+  await chat.referenceRequest;
+  assert.equal(chat.slashMatches.length, 0, 'A selected reference is excluded from suggestions');
+  chat.input.value = '/对比 只比方法';
+  chat.input.selectionStart = chat.input.value.length;
+  chat.input.events.input();
+  await click(chat, '发送');
+  assert.equal(sent.at(-1).question, '只比方法');
+  assert.match(sent.at(-1).prompt, /LETTER/);
+
+  chat.activateSkill(chat.skills.find(skill => skill.id === 'skim'));
+  assert.equal(chat.input.value, '');
+  await click(chat, '发送');
+  assert.ok(sent.at(-1).question);
+  assert.match(sent.at(-1).prompt, /当前启用阅读技能「快速了解」/);
+});
+
+test('Explicit update opens a note-edit plan, and topic references use public sections', async () => {
+  const f = await ready();
+  await f.plugin.onload();
+  const paper = { type: 'paper', path: source, title: 'TIGER' };
+  const { parseSlashSkill, READING_SKILLS } = require('../src/ai/skills.js');
+  const update = parseSlashSkill('/完善笔记 只讲公式 4', READING_SKILLS);
+  const before = f.contents.get(source);
+  const plan = await f.plugin.buildAiTurn(paper, update.rest, [], undefined, undefined, { skill: update.skill });
+  assert.equal(plan.editPlan.file.path, source);
+  assert.equal(f.contents.get(source), before);
+  await f.app.vault.create('deep-research/专题甲.md', '---\nkind: topic\ntitle: 专题甲\n---\n## 研究问题\n公开证据描述。\n## 私人随记\n只保留在本机的独有文本。\n');
+  const topic = (await f.plugin.listAiReferences()).find(item => item.type === 'topic' && item.path.endsWith('专题甲.md'));
+  assert.ok(topic);
+  const evidence = await f.plugin.buildAiTurn({ type: 'general', title: 'AI 对话' }, '说明这个专题的证据', [topic]);
+  assert.match(evidence.prompt, /公开证据描述/);
+  assert.doesNotMatch(evidence.prompt, /只保留在本机的独有文本/);
+});
+
+test('AI chat reopens the right sidebar, switches models for follow-ups and keeps direction evidence read-only', async () => {
+  const f = await ready();
+  await f.plugin.onload();
+  const service = createService(f);
+  const elsewhere = await service.createPaperClassification({ domain: 'Other area', direction: 'Separate' });
+  await service.importPaper({ ...payload, file: null, dirName: elsewhere.dirName, title: 'Unrelated external paper' });
+  const original = '---\ntitle: Test\n---\n人工介绍\n\n## 方向综述\n\n原有综述\n\n### 我的批注\n\n综述中的私人批注\n\n## 论文\n\n原始表格\n';
+  f.contents.set(directionIndex, original);
+  const prompts = [];
+  const modelsUsed = [];
+  let version = 1;
+  f.plugin.aiConnectionVersion = async () => version;
+  let clients = 0, closes = 0;
+  f.plugin.createAiClient = () => {
+    let usedForChat = false;
+    return { close: () => { if (usedForChat) closes++; }, interrupt: async () => {},
+      listModels: async () => ({ defaultModel: 'first', models: [{ id: 'second', label: 'Second model', efforts: ['low', 'high'], defaultEffort: 'low' }] }),
+      ask: async (prompt, update, options) => {
+        if (!usedForChat) { clients++; usedForChat = true; }
+        prompts.push(prompt);
+        modelsUsed.push([options.model, options.effort]);
+        update('本轮');
+        update('本轮回答');
+        return { text: '**本轮回答** ![外部图片](https://example.com/pixel.png)' };
+      } };
+  };
+  const view = await f.plugin.activateLibrary('papers', { scope: directionIndex });
+  await click(view, '问 AI');
+  const chat = await f.plugin.revealAiChat();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(chat.leaf.side, 'right');
+  assert.match(textOf(chat.contentEl), /AI 对话.*Test/s);
+  assert.match(textOf(chat.contentEl), /Second model/);
+  const input = chat.contentEl.querySelectorAll('textarea')[0];
+  const send = async text => { input.value = text; input.events.input(); await click(chat, '发送'); };
+  await send('近年的评测差异');
+  const picker = chat.contentEl.querySelectorAll('select')[0];
+  picker.value = 'second';
+  picker.events.change();
+  const effort = chat.contentEl.querySelectorAll('select')[1];
+  effort.value = 'high';
+  effort.events.change();
+  assert.equal(await f.plugin.revealAiChat(), chat);
+  await send('再说一下这些评测条件');
+  assert.equal(clients, 1);
+  assert.deepEqual(modelsUsed, [['', undefined], ['second', 'high']]);
+  for (const prompt of prompts) {
+    assert.match(prompt, /原有综述/);
+    assert.doesNotMatch(prompt, /Unrelated external paper|个人记录a|综述中的私人批注/);
+  }
+  const answer = chat.contentEl.querySelectorAll('div').find(element => element.innerHTML);
+  assert.match(answer.innerHTML, /<strong>本轮回答<\/strong>/);
+  assert.doesNotMatch(answer.innerHTML, /<img/);
+  assert.equal(f.contents.get(directionIndex), original);
+  version++;
+  await send('切换供应商后的提问');
+  assert.equal(clients, 2);
+  assert.equal(closes, 1);
+  assert.match(textOf(chat.contentEl), /已更新模型配置/);
+  assert.doesNotMatch(prompts.at(-1), /近年的评测差异|再说一下这些评测条件/);
+  assert.deepEqual(modelsUsed.at(-1), [undefined, undefined]);
+  f.plugin.setAiContext({ type: 'general', title: '普通对话' });
+  const general = await f.plugin.openAiChat();
+  assert.equal(general, chat);
+  assert.equal(closes, 1);
+  const plain = general.contentEl.querySelectorAll('textarea')[0];
+  plain.value = '普通聊天';
+  plain.events.input();
+  await click(general, '发送');
+  assert.equal(prompts.at(-1), '普通聊天');
+  general.onClose();
+  f.plugin.chatSessions.close();
+  assert.equal(closes, 3);
+});
+
+test('AI follows papers without losing background replies, drafts, or the pinned context', async () => {
+  const f = await ready();
+  await f.plugin.onload();
+  f.plugin.aiConnectionVersion = async () => 1;
+  let releaseReply;
+  f.plugin.createAiClient = () => ({
+    listModels: async () => ({ models: [] }),
+    close() {},
+    ask: () => new Promise(resolve => { releaseReply = () => resolve({ text: '回答来自论文 A' }); }),
+  });
+  const a = { type: 'paper', path: source, title: '论文 A' };
+  const b = { type: 'paper', path: target, title: '论文 B' };
+  f.plugin.setAiContext(a);
+  const chat = await f.plugin.revealAiChat();
+  chat.input.value = 'A 的问题';
+  chat.input.events.input();
+  const pending = click(chat, '发送');
+  while (!releaseReply) await new Promise(resolve => setImmediate(resolve));
+  chat.input.value = 'A 的下一条草稿';
+  chat.input.events.input();
+  f.plugin.setAiContext(b);
+  assert.match(textOf(chat.contentEl), /论文 B/);
+  assert.equal(chat.input.value, '');
+  chat.input.value = 'B 的草稿';
+  chat.input.events.input();
+  releaseReply();
+  await pending;
+  assert.doesNotMatch(textOf(chat.contentEl), /A 的问题|回答来自论文 A/);
+  await click(chat, '固定当前对象');
+  f.plugin.setAiContext(a);
+  assert.match(textOf(chat.contentEl), /论文 B/);
+  await click(chat, '恢复自动跟随');
+  assert.equal(chat.input.value, 'A 的下一条草稿');
+  assert.match(textOf(chat.contentEl), /A 的问题/);
+  assert.equal(chat.session.turns[0].reply, '回答来自论文 A');
+  f.plugin.setAiContext({ ...a, type: 'pdf', pdf: a.path.replace(/\.md$/, '.pdf'), page: 4 });
+  assert.equal(chat.input.value, 'A 的下一条草稿');
+  assert.match(textOf(chat.contentEl), /第 4 页/);
+  f.plugin.setAiContext(b);
+  assert.equal(chat.input.value, 'B 的草稿');
+  chat.onClose();
+  f.plugin.chatSessions.close();
+});
+
+test('AI history keeps multiple chats per paper and archives and restores independently', async () => {
+  const f = await ready();
+  await f.plugin.onload();
+  f.plugin.aiConnectionVersion = async () => 1;
+  f.plugin.createAiClient = () => ({ listModels: async () => ({ models: [] }), close() {} });
+  f.plugin.setAiContext({ type: 'paper', path: source, title: '论文 A' });
+  const chat = await f.plugin.revealAiChat();
+  chat.input.value = '第一条草稿';
+  chat.input.events.input();
+  const first = chat.session;
+  await click(chat, '新对话');
+  assert.notEqual(chat.session.id, first.id);
+  assert.equal(chat.input.value, '');
+  chat.input.value = '第二条草稿';
+  chat.input.events.input();
+  const second = chat.session;
+  await click(chat, '对话记录');
+  const history = openedModals.at(-1);
+  await history.opened;
+  await clickMenu(history, '管理对话 第一条草稿', '归档');
+  assert.ok(first.archivedAt);
+  assert.equal(chat.session, second);
+  assert.match(textOf(history.contentEl), /已归档 · 1/);
+  assert.equal(history.contentEl.querySelectorAll('details')[0].open, false);
+  await click(history, '打开对话 第一条草稿');
+  assert.equal(chat.session, first);
+  assert.equal(chat.input.readOnly, true);
+  assert.equal(chat.input.value, '第一条草稿');
+  await click(chat, '对话记录');
+  const restore = openedModals.at(-1);
+  await restore.opened;
+  await clickMenu(restore, '管理对话 第一条草稿', '恢复');
+  assert.equal(first.archivedAt, undefined);
+  assert.equal(chat.input.readOnly, false);
+  assert.equal(second.draft, '第二条草稿');
+  await clickMenu(restore, '管理对话 第一条草稿', '重命名');
+  const rename = openedModals.at(-1);
+  await rename.opened;
+  rename.contentEl.querySelectorAll('input')[0].value = '新的名称';
+  await click(rename, '保存');
+  await clickMenu(restore, '管理对话 新的名称', '删除');
+  const remove = openedModals.at(-1);
+  await remove.opened;
+  await click(remove, '删除');
+  assert.deepEqual(f.plugin.chatSessions.list().map(item => item.id), [second.id]);
+  chat.onClose();
+  f.plugin.chatSessions.close();
+});
+
+test('closing a paper card restores its parent and opening a note updates the chat context', async () => {
+  const f = await ready();
+  await f.plugin.onload();
+  f.plugin.aiConnectionVersion = async () => 1;
+  f.plugin.createAiClient = () => ({ listModels: async () => ({ models: [] }), close() {} });
+  const view = await f.plugin.activateLibrary('papers', { scope: directionIndex });
+  const chat = await f.plugin.revealAiChat();
+  assert.equal(chat.context.path, directionIndex);
+  await click(chat, '比较评测');
+  assert.match(chat.input.value, /候选集和指标口径/);
+  await click(chat, '查看本轮资料');
+  const scopedPreview = openedModals.at(-1);
+  const expand = scopedPreview.contentEl.querySelectorAll('input').find(input => input.getAttribute('aria-label') === '允许扩展本轮检索');
+  assert.ok(expand && !expand.checked);
+  scopedPreview.close();
+  chat.input.value = '';
+  chat.input.events.input();
+  let paper = view.openCard(source);
+  await paper.opened;
+  assert.equal(chat.context.path, source);
+  await paper.close();
+  assert.equal(chat.context.path, directionIndex);
+  paper = view.openCard(source);
+  await paper.opened;
+  await click(paper, '问 AI');
+  assert.equal(chat.context.path, source);
+  const leaf = f.app.workspace.getLeaf('tab');
+  await leaf.openFile(f.app.vault.getAbstractFileByPath(target));
+  f.plugin.trackAiLeaf(leaf);
+  assert.equal(chat.context.path, target);
+  chat.onClose();
+  f.plugin.chatSessions.close();
+});
+
+test('comparison uses exactly the selected papers and a failed send restores its full composer state', async () => {
+  const f = await ready();
+  await f.plugin.onload();
+  f.plugin.aiConnectionVersion = async () => 1;
+  const requests = [];
+  f.plugin.createAiClient = () => ({ listModels: async () => ({ defaultModel: 'first',
+    models: [{ id: 'other', label: '另一个模型', efforts: ['low', 'high'] }] }), close() {},
+    ask: async (prompt, _onText, options) => {
+      requests.push([prompt, options]);
+      if (requests.length === 1) throw new Error('服务返回 429');
+      if (options.onTool && requests.length > 2) {
+        const outline = options.onTool('get_paper_outline', { paper: 1 });
+        const evidence = options.onTool('read_paper_section', { paper: 1, section: outline[0].section });
+        return { text: `结果为 42% [${evidence.id}](#pnx-source-${evidence.id})。` };
+      }
+      return { text: '完成' };
+    } });
+  const view = await f.plugin.activateLibrary('papers', { scope: directionIndex });
+  assert.equal(view.batchBar.visible, false);
+  const checkboxes = view.list.querySelectorAll('input').filter(input => input.events.change);
+  checkboxes[0].checked = true; checkboxes[0].events.change();
+  assert.equal(view.batchBar.visible, true);
+  assert.equal(view.compareButton.disabled, true);
+  checkboxes[1].checked = true; checkboxes[1].events.change();
+  assert.equal(view.compareButton.disabled, false);
+  await click(view, 'AI 对比');
+  const chat = await f.plugin.revealAiChat();
+  assert.equal(chat.context.type, 'comparison');
+  assert.deepEqual(new Set(chat.context.paths), new Set([source, target]));
+  await new Promise(resolve => setImmediate(resolve));
+  chat.modelSelect.value = 'other'; chat.modelSelect.events.change();
+  chat.effortSelect.value = 'high'; chat.effortSelect.events.change();
+  chat.session.attachments.push({ type: 'selection', text: '临时授权摘录', title: '摘录', key: 'selection' });
+  await click(chat, '对比实验设置');
+  await click(chat, '发送');
+  assert.equal(chat.input.value, '对比实验设置');
+  assert.equal(chat.session.attachments[0].text, '临时授权摘录');
+  await click(chat, '发送');
+  assert.match(requests[1][0], /临时授权摘录/);
+  assert.deepEqual(requests.map(item => [item[1].model, item[1].effort]), [['other', 'high'], ['other', 'high']]);
+  assert.ok(requests.every(item => typeof item[1].onTool === 'function'));
+  assert.deepEqual(new Set(chat.session.turns.at(-1).sources.filter(item => item.kind === 'paper').map(item => item.path)), new Set([source, target]));
+  await click(chat, '恢复自动跟随');
+  await clickMenu(chat, '连接与设置', '新建临时对话');
+  const temporary = chat.session;
+  chat.input.value = '保留在临时对话中';
+  chat.input.events.input();
+  view.filters.q = '论文 A';
+  await view.renderResults();
+  assert.equal(chat.context.filtered, true);
+  assert.equal(chat.session, temporary);
+  assert.equal(chat.input.value, '保留在临时对话中');
+  await click(view, 'AI 对比');
+  assert.equal(chat.context.type, 'comparison');
+  assert.equal(chat.session.temporary, true);
+  await click(chat, '对比核心方法');
+  await click(chat, '查看本轮资料');
+  const reading = openedModals.at(-1);
+  assert.equal(reading.contentEl.querySelectorAll('input').length, 0);
+  assert.match(textOf(reading.contentEl), /2 篇已选论文的公开章节/);
+  await click(reading, '发送');
+  const supplemented = chat.session.turns.at(-1);
+  assert.ok(supplemented.evidence.size > 0);
+  assert.equal(supplemented.sources.at(-1).supplemental, true);
+  assert.deepEqual([...supplemented.audit[0].numbers], ['42%']);
+  assert.match(textOf(chat.contentEl), /引用摘录中未匹配的数字/);
+  chat.onClose();
+  f.plugin.chatSessions.close();
+});
+
+test('AI chat storage survives reopening, keeps archive status and omits transient reference data', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pinakes-chat-history-'));
+  try {
+    const { createChatSessions } = require('../src/ai/sessions.js');
+    const vault = { adapter: { getFullPath: relative => path.join(root, relative) } };
+    const context = { type: 'paper', title: '论文 A', path: source, selection: '选中字词仅本次使用' };
+    let store = createChatSessions(vault);
+    const first = store.get(context);
+    first.draft = '此草稿需要重启恢复';
+    first.scroll = 404;
+    first.version = 'provider-1';
+    first.turns.push({ context, question: '这个方法好吗？', reply: '部分回答', sources: [{ id: 1, path: source, section: '结果' }],
+      evidence: new Map([[1, { body: '引用原文只留内存' }]]),
+      done: false, phase: '进行中', attachments: [{ type: 'pdf', text: '临时原文仍在内存' }] });
+    store.changed(first);
+    const second = store.start(context);
+    second.draft = '另一段草稿';
+    store.changed(second);
+    store.archive(first);
+    store.close();
+    const dir = vault.adapter.getFullPath('.obsidian/plugins/pinakes-explorer/ai-chats');
+    const saved = await fs.readFile(path.join(dir, first.id + '.json'), 'utf8');
+    assert.doesNotMatch(saved, /选中字词仅本次使用|临时原文仍在内存|引用原文只留内存|attachments/);
+    store = createChatSessions(vault);
+    assert.equal(store.get(context).draft, '另一段草稿');
+    const summary = store.list().find(item => item.archivedAt);
+    assert.equal(summary.turns.length, 0);
+    const archived = store.open(summary);
+    assert.equal(archived.draft, '此草稿需要重启恢复');
+    assert.equal(archived.scroll, 404);
+    assert.equal(archived.version, 'provider-1');
+    assert.equal(archived.turns[0].reply, '部分回答');
+    assert.equal(archived.turns[0].phase, '上次生成未完成');
+    store.archive(archived, false);
+    store.activate(archived);
+    store.rename(source, 'papers/renamed.md');
+    store.close();
+    store = createChatSessions(vault);
+    const moved = store.get({ ...context, path: 'papers/renamed.md' });
+    assert.equal(moved.id, first.id);
+    assert.equal(moved.turns[0].sources[0].path, 'papers/renamed.md');
+    store.setPersistence(false);
+    const paused = store.get(moved.context);
+    assert.notEqual(paused, moved);
+    assert.equal(paused.temporary, true);
+    paused.draft = '只在本次打开期间保留';
+    store.changed(paused);
+    store.setPersistence(true);
+    store.changed(paused);
+    store.close();
+    store = createChatSessions(vault);
+    assert.equal(store.get({ ...context, path: 'papers/renamed.md' }).draft, '此草稿需要重启恢复');
+    store.clear();
+    assert.deepEqual(await fs.readdir(dir), []);
+    assert.deepEqual(store.list(), []);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('AI retrieval finds rare public body terms in 501 papers and excludes private text and small talk', async () => {
+  const { buildChatTurn } = require('../src/ai/context-builder.js');
+  const nodes = new Map(), records = [];
+  for (let index = 0; index < 501; index++) {
+    const path = `papers/test/${index}.md`;
+    const node = { path, parent: directionIndex, kind: 'paper', title: '论文 ' + index, basename: String(index), year: 2026 };
+    nodes.set(path, node);
+    records.push({ path, content: '## 整体综述\n\n综合评测。\n\n## 论文细节\n\n### 实验结果\n\n' +
+      (index === 500 ? '唯一的星屿消融观察。' : '对照方法。') +
+      '\n\n> [!note] 阅读随记\n> 私人 Callout 不能发送。\n\n> [!note] 公开数据\n> 公开 Callout。\n\n### 读后感\n\n私人读后感。\n\n### 阅读笔记\n\n私人判断不能发送。\n\n### 公开结论\n\n可公开的结论。\n\n__阅读随记__\n-------------\n\n下划线私人。\n' });
+  }
+  nodes.set(directionIndex, { path: directionIndex, kind: 'direction', title: '测试方向', basename: '【索引】test' });
+  const state = { index: { nodes, edges: [] }, records };
+  const service = { snapshot: async () => state, paperDomains: () => [], directions: () => [{ path: directionIndex, name: 'test' }] };
+  const deps = { service, vault: {}, parseFrontmatter: () => ({}) };
+  const context = { type: 'library', title: '论文库', paths: [...nodes.keys()] };
+  const result = await buildChatTurn(deps, context, '哪些论文分析了星屿消融的效果？');
+  assert.equal(result.sources[0].path, 'papers/test/500.md');
+  assert.match(result.prompt, /唯一的星屿消融观察/);
+  assert.doesNotMatch(result.prompt, /私人判断|下划线私人|私人 Callout|私人读后感/);
+  assert.match(result.prompt, /公开 Callout/);
+  const next = await buildChatTurn(deps, context, '第二个实验呢？', [], {
+    question: '哪些论文分析了星屿消融的效果？', reply: '论文 500 分析了这一效果 [1]。', sources: result.sources,
+  });
+  assert.equal(next.sources[0].path, result.sources[0].path);
+  assert.deepEqual(new Set(next.sources.map(item => item.path)), new Set([result.sources[0].path]));
+  assert.match(next.prompt, /引用编号和资料排序不能用于推断实验顺序/);
+  assert.deepEqual(await buildChatTurn(deps, context, '好的，谢谢'), { prompt: '好的，谢谢', sources: [] });
+  const paper = await buildChatTurn(deps, { type: 'paper', path: 'papers/test/500.md', title: '论文 500', selection: '私人判断不能发送。' }, '解释选中文字');
+  assert.doesNotMatch(paper.prompt, /私人判断/);
+  const compare = await buildChatTurn(deps, { type: 'paper', path: 'papers/test/10.md', title: '论文 10' }, '比较方法',
+    [{ type: 'direction', path: directionIndex, paths: ['papers/test/333.md'], title: '筛选后的方向' }]);
+  assert.deepEqual(new Set(compare.sources.map(item => item.path)), new Set(['papers/test/10.md', 'papers/test/333.md']));
+  const attached = Array.from({ length: 8 }, (_, index) => ({ type: 'paper', path: `papers/test/${index}.md` }));
+  const many = await buildChatTurn(deps, { type: 'paper', path: 'papers/test/500.md', title: '论文 500' }, '对比方法', attached);
+  for (const path of ['papers/test/500.md', ...attached.map(item => item.path)])
+    assert.ok(many.preview.some(item => item.path === path && item.body), path);
+});
+
+test('Pinakes gives selected papers the same evidence in both orders and limits optional supplemental reads', async () => {
+  const { buildChatTurn } = require('../src/ai/context-builder.js');
+  const nodes = new Map(), records = [];
+  function add(path, title, setup, result) {
+    nodes.set(path, { path, title, kind: 'paper', parent: directionIndex, basename: title, year: 2025 });
+    records.push({ path, content: `## 整体综述\n\n${title}是合成测试论文。\n\n## 论文细节\n\n### 实验设置\n\n${setup}\n\n### 实验结果\n\n${result}\n\n### 软件环境\n\n版本验证标记。\n\n### 工程细节\n\n公开运行环境。\n\n### 公开附录\n\n复现实验标记。\n\n### 读后感\n\nPRIVATE-HIDDEN` });
+  }
+  add(source, '星屿：语义编码', '青岚，时间切分，从全库 10 万个候选检索。', '长尾 Recall@20 为 18%。');
+  add(target, '潮汐：候选重排', '青岚，随机切分，100 个候选，1 正例和 99 负例。', '整体 Recall@20 为 24%。');
+  const excluded = 'papers/other.md';
+  add(excluded, '其他论文', '未授权设置', '未授权结果');
+  for (let index = 0; index < 10; index++) {
+    add(`papers/long/${index}.md`, `长文 ${index}`, '设置'.repeat(900), '结果'.repeat(900));
+  }
+  const service = { snapshot: async () => ({ index: { nodes, edges: [] }, records }), paperDomains: () => [], directions: () => [] };
+  const deps = { service, vault: {}, parseFrontmatter: () => ({}) };
+  const question = '这两篇可以直接比较吗？核对候选集、数据切分、评测指标和结果。';
+  const compare = (main, other) => buildChatTurn(deps, { type: 'paper', path: main, title: nodes.get(main).title, section: '实验结果' }, question,
+    [{ type: 'paper', path: other, title: nodes.get(other).title }]);
+  const forward = await compare(source, target);
+  const reverse = await compare(target, source);
+  const sections = turn => turn.preview.map(({ path, section, body }) => JSON.stringify([path, section, body])).sort();
+  assert.deepEqual(sections(forward), sections(reverse));
+  for (const marker of [/10 万个候选/, /100 个候选/, /时间切分/, /随机切分/, /18%/, /24%/]) assert.match(forward.prompt, marker);
+  assert.doesNotMatch(forward.prompt, /未授权设置|PRIVATE-HIDDEN/);
+  const reader = forward.automatic.start();
+  assert.equal(forward.supplemental, null);
+  assert.deepEqual(forward.automatic.scope.initialPapers.map(item => item.title), ['星屿：语义编码', '潮汐：候选重排']);
+  const outline = reader.call('get_paper_outline', { paper: 2 });
+  assert.doesNotMatch(JSON.stringify(outline), /读后感|PRIVATE-HIDDEN|未授权/);
+  assert.throws(() => reader.call('get_paper_outline', { paper: 3 }), /不在本轮授权范围/);
+  assert.throws(() => reader.call('read_paper_section', { paper: target, section: 1 }), /补读参数无效/);
+  const received = [];
+  const args = { paper: 2, section: outline.find(item => item.title === '公开附录').section };
+  const more = reader.call('read_paper_section', args, item => received.push(item));
+  assert.equal(more.id, forward.sources.length + 1);
+  assert.equal(more.path, undefined);
+  assert.match(more.body, /复现实验标记/);
+  assert.equal(received[0].path, target);
+  assert.equal(reader.call('read_paper_section', args, item => received.push(item)).id, more.id);
+  assert.equal(received.length, 1);
+  const allPaths = [...nodes.keys()].filter(path => path !== excluded);
+  const large = await buildChatTurn(deps, { type: 'comparison', paths: allPaths, title: '论文对比' }, question);
+  assert.ok(large.preview.reduce((sum, item) => sum + item.body.length, 0) <= 9200);
+  for (const path of allPaths) assert.ok(large.preview.filter(item => item.path === path && item.body.length).length >= 2, path);
+});
+
+test('research tools honor filtered directions, declared relations and explicit PDF page grants', async () => {
+  const { buildChatTurn } = require('../src/ai/context-builder.js');
+  const { createEvidenceAccess } = require('../src/ai/evidence-reader.js');
+  const outside = 'papers/other-direction/unrelated.md';
+  const otherDirection = 'papers/other-direction/【索引】other.md';
+  const nodes = new Map([[directionIndex, { path: directionIndex, title: '星图方向', kind: 'direction', basename: '星图方向' }],
+    [otherDirection, { path: otherDirection, title: '方向之外', kind: 'direction', basename: '方向之外' }]]);
+  const records = [{ path: directionIndex, content: '## 方向综述\n\n### 技术演进\n\n公开演进。\n\n### 评测条件\n\n同条件比较。\n\n' +
+    '### 开放问题\n\n是否存在跨域迁移？\n\n### 阅读随记\n\nPRIVATE-DIRECTION' }];
+  for (const [path, title, year, parent] of [[source, '已授权甲', 2024, directionIndex], [target, '已授权乙', 2025, directionIndex],
+    [outside, '未授权丙', 2026, otherDirection]]) {
+    nodes.set(path, { kind: 'paper', path, title, basename: title, year, parent });
+    records.push({ path, content: `## 整体综述\n\n${title}。\n\n## 论文细节\n\n### 检索章节\n\n潮谷候选签来自${title}。\n\n### 阅读笔记\n\nPRIVATE-NOTE` });
+  }
+  const edges = [{ src: target, dst: source, type: 'uses' }, { src: source, dst: outside, type: 'extends' }, { src: target, dst: source, type: 'body' }];
+  const service = { snapshot: async () => ({ index: { nodes, edges }, records }), paperDomains: () => [],
+    directions: () => [{ path: directionIndex, name: 'first' }, { path: otherDirection, name: 'other' }] };
+  const deps = { service, vault: {}, parseFrontmatter: () => ({}) };
+  const context = { type: 'direction', title: '星图方向', path: directionIndex };
+
+  await assert.rejects(buildChatTurn(deps, { ...context, filtered: true }, '梳理演进'), /回到原来的筛选范围/);
+  const filtered = await buildChatTurn(deps, { ...context, filtered: true, paths: [source, target] }, '梳理演进');
+  const reader = filtered.supplemental.start();
+  assert.equal(filtered.supplemental.scope.paperCount, 2);
+  const search = reader.call('search_papers', { query: '潮谷候选签', fromYear: 2025 });
+  assert.equal(search.totalMatches, 1);
+  assert.equal(search.matches[0].title, '已授权乙');
+  assert.doesNotMatch(JSON.stringify(search), /未授权丙|\.md/);
+  assert.deepEqual(reader.call('get_direction_overview', { direction: 1 }).years, { 2024: 1, 2025: 1 });
+  assert.throws(() => reader.call('get_direction_overview', { direction: 1, section: 1 }), /不在本轮授权范围/);
+  assert.throws(() => reader.call('get_direction_overview', { direction: 2 }), /不在本轮授权范围/);
+  const declared = [];
+  const related = reader.call('get_related_papers', { paper: 1 }, evidence => declared.push(evidence));
+  assert.deepEqual(related.relations.map(item => [item.title, item.type, item.direction]), [['已授权乙', 'uses', 'in']]);
+  assert.equal(declared[0].path, target);
+  assert.equal(related.relations[0].citation, declared[0].id);
+  assert.throws(() => reader.call('get_paper_outline', { paper: 3 }), /不在本轮授权范围/);
+  assert.throws(() => reader.call('read_pdf_page', { pdfPage: 1 }), /页面未获得本轮授权/);
+
+  const overview = await buildChatTurn(deps, context, '这个方向有哪些开放问题？区分论文已报告的局限。');
+  assert.match(overview.prompt, /"intent":"research"/);
+  assert.match(overview.prompt, /最小验证对照/);
+  const full = overview.supplemental.start();
+  const directory = full.call('get_direction_overview', { direction: 1 });
+  assert.deepEqual(directory.sections.map(item => item.title), ['技术演进', '评测条件', '开放问题']);
+  const chapter = full.call('get_direction_overview', { direction: 1, section: 3 }, item => declared.push(item));
+  assert.match(chapter.body, /跨域迁移/);
+  assert.equal(chapter.path, undefined);
+  assert.equal(declared.at(-1).path, directionIndex);
+
+  const selection = await buildChatTurn(deps, { type: 'general' }, '看看所选文字',
+    [{ type: 'selection', path: 'secret.pdf', page: 3, text: '选中的一句话' }]);
+  assert.equal(selection.supplemental, null);
+  const pdf = createEvidenceAccess({ papers: [], initialPaths: [], directions: [], edges: [], firstId: 4,
+    pdfPages: [{ kind: 'pdf', path: 'authorized.pdf', page: 3, title: '合成论文', body: '授权页面文字' }] }).start();
+  assert.throws(() => pdf.call('read_pdf_page', { pdfPage: 2 }), /页面未获得本轮授权/);
+  assert.throws(() => pdf.call('read_pdf_page', { pdfPage: 1, page: 4, path: 'other.pdf' }), /补读参数无效/);
+  const page = pdf.call('read_pdf_page', { pdfPage: 1 }, item => declared.push(item));
+  assert.deepEqual([page.id, page.page, page.path, page.body], [4, 3, undefined, '授权页面文字']);
+  assert.equal(declared.at(-1).path, 'authorized.pdf');
+
+  const access = createEvidenceAccess({ papers: [{ path: source, title: '甲', blocks: Array.from({ length: 7 }, (_, index) =>
+    ({ section: `公开章 ${index}`, body: '正文资料' })) }], initialPaths: [source], directions: [], pdfPages: [], edges: [], firstId: 1 });
+  const limited = access.start();
+  for (let section = 1; section <= 6; section++) assert.equal(limited.call('read_paper_section', { paper: 1, section }, () => {}).id, section);
+  assert.throws(() => limited.call('read_paper_section', { paper: 1, section: 7 }, () => {}), /最多补读六处/);
+  assert.equal(access.start().call('read_paper_section', { paper: 1, section: 7 }, () => {}).id, 1);
+});
+
+test('the current paper finds a cold-start chapter for natural-language synonyms and can read it without expanded permission', async () => {
+  const { buildChatTurn } = require('../src/ai/context-builder.js');
+  const fake = 'papers/coldstart.md', outside = 'papers/outside.md';
+  const state = { index: { nodes: new Map([[fake, { kind: 'paper', path: fake, basename: 'coldstart', title: '虚构论文' }],
+    [outside, { kind: 'paper', path: outside, basename: 'outside', title: '未加入的论文' }]]), edges: [] }, records: [
+    { path: fake, content: '## 整体综述\n\n摘要解释四位编号。\n\n## 论文细节\n\n' +
+      ['背景', '编码结构', '训练方法', '序列生成', '超参数', '评测', '候选预处理'].map(label => `### ${label}\n\n论述编号、历史序列、量化码与字典。`).join('\n\n') +
+      '\n\n### 冷启动为什么需要候选构造\n\n匹配两位共享前缀，用 RHO-NOVELTY 控制入列比例。\n\n## 阅读随记\n\nPRIVATE-COLDSTART' },
+    { path: outside, content: '## 整体综述\n\n未加入的公开记录。' },
+  ] };
+  const service = { snapshot: async () => state, paperDomains: () => [], directions: () => [] };
+  const p = await buildChatTurn({ service, vault: {}, parseFrontmatter: () => ({}) }, { type: 'paper', path: fake, title: '虚构论文', section: '整体综述' },
+    '四位 ID 是怎样编码的？没交互的新品能进入推荐列表吗？');
+  assert.match(p.prompt, /RHO-NOVELTY/);
+  assert.doesNotMatch(p.prompt, /PRIVATE-COLDSTART|未加入的公开记录/);
+  assert.equal(p.supplemental, null);
+  const reader = p.automatic.start();
+  const outline = reader.call('get_paper_outline', { paper: 1 });
+  assert.equal(outline.length, 9);
+  assert.equal(reader.call('read_paper_section', { paper: 1, section: 9 }, () => {}).body, '匹配两位共享前缀，用 RHO-NOVELTY 控制入列比例。');
+  assert.throws(() => reader.call('get_paper_outline', { paper: 2 }), /不在本轮授权范围/);
+  const pdfSelection = await buildChatTurn({ service, vault: {}, parseFrontmatter: () => ({}) },
+    { type: 'pdf', pdf: 'current.pdf', page: 2, selectionPage: 3, selection: '选中的一行', title: '当前 PDF' }, '解释选中文字');
+  assert.equal(pdfSelection.sources[0].page, 3);
+  assert.equal(pdfSelection.automatic, null);
+});
+
+test('PDF evidence finds a late table in a separate column, preserves whole rows and can reread another region', () => {
+  const { selectPdfExcerpt } = require('../src/ai/pdf-reading.js');
+  const { createEvidenceAccess } = require('../src/ai/evidence-reader.js');
+  const filler = Array.from({ length: 80 }, () => 'Page introduction repeats unrelated observations about the first experiment.');
+  const column = right => 'This sentence is in the other column and must stay out.'.padEnd(76) + right;
+  const rows = Array.from({ length: 5 }, (_, index) => `(${index}) Variant ${index}     0.205${index}     0.179${index}      0.261${index}    0.233${index}`);
+  const text = ['Table 1: Summary.', 'Model                  R@10     N@10', 'Public                 0.1234   0.2345', '',
+    ...filler, column('      Table 2: Detailed evaluation.'), column('                 Trail              Cove'),
+    column('Variant          R@10      N@10          R@10      N@10'), ...rows.map(column),
+    column('The discussion here is separate from the table.'), '          Other method formula: x = y                             (6)', 'TAIL-OF-PAGE-ONLY'].join('\n');
+  const initial = selectPdfExcerpt(text, '表 2 的 (0) 到 (4) 有何结果？', 850);
+  assert.equal(initial.locator.label, 'Table 2');
+  assert.ok(initial.locator.startLine > 80);
+  assert.equal(initial.truncated, true);
+  assert.doesNotMatch(initial.body, /This sentence|Page introduction|0\.1234/);
+  for (const row of rows) assert.ok(initial.body.includes(row));
+  const condensed = selectPdfExcerpt(text, '只核对表 2 的 (4)', 205);
+  assert.equal(condensed.incompleteTarget, true);
+  assert.ok(condensed.body.includes(rows[4]));
+  for (const line of condensed.body.split('\n').slice(3)) assert.ok(rows.includes(line.trim()), line);
+  const access = createEvidenceAccess({ papers: [], initialPaths: [], directions: [], edges: [], firstId: 2,
+    pdfPages: [{ path: 'fixture.pdf', kind: 'pdf', title: '合成页', page: 6, body: text }] });
+  const reader = access.start();
+  assert.match(reader.call('read_pdf_page', { pdfPage: 1, query: 'Table 1' }, () => {}).body, /0\.1234/);
+  assert.match(reader.call('read_pdf_page', { pdfPage: 1, query: 'TAIL-OF-PAGE-ONLY' }, () => {}).body, /TAIL-OF-PAGE-ONLY/);
+  assert.equal(reader.call('read_pdf_page', { pdfPage: 1, query: '公式 6' }, () => {}).locator.anchor, '(6)');
+  assert.throws(() => reader.call('read_pdf_page', { pdfPage: 1, startLine: 999 }, () => {}), /超出已授权页面/);
+  assert.throws(() => reader.call('read_pdf_page', { pdfPage: 2, query: 'Table 2' }, () => {}), /页面未获得本轮授权/);
+});
+
+test('citation evidence flags unsupported numbers in prose and respects tables, derived metrics and code', () => {
+  const { auditCitations } = require('../src/ai/citation-evidence.js');
+  const evidence = new Map([[1, { id: 1, body: 'Recall 为 18.0%，从 100 个候选中选择，延迟 3 ms。' }],
+    [2, { id: 2, body: 'Recall 为 13%，全库 10 万候选。' }]]);
+  assert.deepEqual(auditCitations('18% [1]。相对提升 38.5% [1][2]。延迟 3 毫秒 [1]。', evidence), []);
+  const warn = auditCitations('潮汐结果 24% [1](#pnx-source-1)。\n\n| 指标 | 结果 |\n|---|---|\n| Recall | 13% [2] |', evidence);
+  assert.deepEqual(warn.map(item => [item.ids, item.numbers]), [[[1], ['24%']]]);
+  assert.deepEqual(auditCitations('A 为 13% [1]，B 为 18% [2]。', evidence).map(item => item.ids), [[1], [2]]);
+  assert.deepEqual(auditCitations('库中报道了 24% [1][2]。', evidence).map(item => item.ids), [[1, 2]]);
+  assert.deepEqual(auditCitations('`24% [1]`', evidence), []);
+  const table = new Map([[3, { id: 3, body: '                       Trail                  Cove\n' +
+    'Variant               R@10      N@10         R@10      N@10\n' +
+    'BASE                  0.2058    0.1797       0.1610    0.1331\n' +
+    'NEW-BASE              0.2122    0.1831       0.1672    0.1364' }]]);
+  assert.deepEqual(auditCitations('Trail 上 NEW-BASE 的 Recall@10 为 21.22%。[3]', table), []);
+  assert.deepEqual(auditCitations('Trail 上 NEW-BASE 的 Recall@10 从 0.2058 到 0.2122（+0.0064）。[3]', new Map([[3, { id: 3, body: 'Recall@10 为 0.2058 到 0.2122。' }]])), []);
+  for (const reply of ['Trail 上 NEW-BASE 的 R@10 是 0.2058。[3]', 'Cove 上 NEW-BASE 的 R@10 是 0.2122。[3]',
+    '| 变体 | R@10 | N@10 | 来源 |\n|---|---|---|---|\n| NEW-BASE | 0.9999 | 0.1831 | [3] |']) assert.equal(auditCitations(reply, table).length, 1, reply);
+  for (const metric of ['Recall@20', 'NDCG@5', 'HR@10', 'MRR', 'AUC', 'Accuracy', 'F1'])
+    assert.equal(auditCitations(`${metric} 为 0.9999。[1]`, evidence).length, 1, metric);
+});
+
+test('saving AI replies resolves verified note citations and requires a fresh append preview', async () => {
+  const f = await ready();
+  await f.plugin.onload();
+  const original = f.contents.get(source);
+  f.contents.set(target, f.contents.get(target) + '\n## 实验结果\n\n结果。\n');
+  const modal = f.plugin.saveAiReply({ context: { type: 'paper', title: '论文 A', path: source },
+    reply: '查找结论 [1](#pnx-source-1)，并排引用 [99][1]。', sources: [{ id: 1, path: target, section: '实验结果' },
+      { id: 2, path: source, section: '论文细节' }] });
+  await modal.opened;
+  await click(modal, '预览修改');
+  assert.equal(f.contents.get(source), original);
+  assert.match(textOf(modal.contentEl), /无法验证的引用：\[99\]/);
+  f.contents.set(source, original + '\n外部编辑。\n');
+  await click(modal, '保存');
+  assert.match(textOf(modal.contentEl), /笔记已修改/);
+  assert.doesNotMatch(f.contents.get(source), /AI 对话摘录/);
+  await click(modal, '预览修改');
+  await click(modal, '保存');
+  assert.match(f.contents.get(source), /外部编辑/);
+  assert.ok(f.contents.get(source).includes(`[[${target}#实验结果]]`));
+  assert.doesNotMatch(f.contents.get(source), /\[99\]|\[2\] \[\[/);
+  assert.match(f.contents.get(source), /AI 对话摘录/);
+
+  const fake = { addClass() {}, innerHTML: '' };
+  const { renderChatMarkdown } = require('../src/ai/chat-markdown.js');
+  renderChatMarkdown(fake, 'Inline $s=q^T d$. [1]\n\n$$\n\\begin{aligned}a&=b\\\\ b&=c\\end{aligned}\\tag{1}\n$$', {});
+  assert.match(fake.innerHTML, /data-display="false">s=q\^T d/);
+  assert.match(fake.innerHTML, /data-display="true">.*\\tag\{1\}/);
+  assert.match(fake.innerHTML, /<span class="pnx-chat-reference-number">\[1\]<\/span>/);
+  renderChatMarkdown(fake, '| 变体 | R@10 |\n|---|---|\n| A | 0.1122 |', {});
+  assert.match(fake.innerHTML, /<td class="pnx-chat-number-cell">0\.1122<\/td>/);
+});
+
+test('AI attachments, previews, and historic citations show evidence in place without opening files', async () => {
+  const f = await ready();
+  await f.plugin.onload();
+  f.plugin.aiConnectionVersion = async () => 1;
+  f.plugin.createAiClient = () => ({ listModels: async () => ({ models: [] }), ask: () => assert.fail('Inspecting evidence must not send the question'), close() {} });
+  const pdfPath = target.replace(/\.md$/, '.pdf');
+  await f.app.vault.createBinary(pdfPath, Buffer.from('local PDF fixture'));
+  const quote = '这一组消融使用独立的验证设置';
+  f.contents.set(target, f.contents.get(target) + `\n## 消融设置\n\n${quote}。\n`);
+  await f.plugin.activateLibrary('papers', { scope: directionIndex });
+  const leaf = f.app.workspace.activeLeaf;
+  const chat = await f.plugin.revealAiChat();
+  const focusedLeaf = f.app.workspace.activeLeaf;
+  const session = chat.session;
+  chat.input.value = '这项消融如何设置？';
+  chat.input.events.input();
+  session.attachments.push({ type: 'selection', path: target, title: '笔记选区', text: quote },
+    { type: 'pdf', path: target, pdf: pdfPath, page: 3, title: '论文 B', label: 'PDF 第 3 页' });
+  chat.updateContextControls();
+
+  f.app.workspace.openLinkText = async () => assert.fail('Evidence inspection must not open a file');
+  assert.deepEqual(chat.attachmentBar.querySelectorAll('button').map(button => button.getAttribute('aria-label')),
+    ['移除 笔记选区', '移除 PDF 第 3 页']);
+
+  const citation = { id: 1, path: target, title: '论文 B', section: '消融设置', body: quote };
+  f.plugin.buildAiTurn = async () => ({ preview: [citation] });
+  await click(chat, '查看本轮资料');
+  const preview = openedModals.at(-1);
+  await preview.opened;
+  assert.match(textOf(preview.contentEl), /\[1\] 论文 B · 消融设置/);
+  assert.match(textOf(preview.contentEl), new RegExp(quote));
+  assert.deepEqual(preview.contentEl.querySelectorAll('button').map(button => button.textContent), ['发送']);
+  await preview.close();
+  await click(chat, '移除 PDF 第 3 页');
+  assert.equal(session.attachments.length, 1);
+  assert.equal(chat.input.value, '这项消融如何设置？');
+  assert.equal(chat.session.turns.length, 0);
+  session.turns.push({ done: true, context: chat.context, question: '消融如何设置？', reply: '见实验设置 [1](#pnx-source-1)。',
+    sources: [citation], evidence: new Map([[1, citation]]) });
+  chat.renderTurns();
+  assert.match(textOf(chat.log), /\[1\] 消融设置/);
+  assert.match(textOf(chat.log), new RegExp(quote));
+  const { renderChatMarkdown, citationIds } = require('../src/ai/chat-markdown.js');
+  const rendered = { addClass() {}, innerHTML: '' };
+  const reply = '旧引用 [1](#pnx-source-1)，新引用 [2]，本地链接 [笔记](papers/a.md)，外部链接 [主页](https://example.org)。';
+  renderChatMarkdown(rendered, reply, {});
+  assert.doesNotMatch(rendered.innerHTML, /href="(?:#pnx-source-1|papers\/a.md)"/);
+  assert.match(rendered.innerHTML, /href="https:\/\/example.org"/);
+  assert.deepEqual([...citationIds(reply)], [1, 2]);
+  assert.equal(f.app.workspace.activeLeaf, focusedLeaf);
+  assert.equal(f.plugin.aiContentLeaf, leaf);
+  assert.equal(chat.session, session);
+  chat.onClose();
+  f.plugin.chatSessions.close();
+});
+
+test('AI turns propose reviewed note edits and grant PDF search only for the confirmed turn', async () => {
+  const f = await ready();
+  await f.plugin.onload();
+  const { plugin, app, contents } = f;
+  const filename = source.split('/').pop().replace(/\.md$/, '.pdf');
+  const pdf = source.replace(/\.md$/, '.pdf');
+  await app.vault.createBinary(pdf, Buffer.from('local PDF fixture'));
+  const original = `---\ntitle: 'a'\nyear: 2026\npdf: ${filename}\nreading: 未读\nuses: ['[[b]]']\ntags: [test]\n---\n> [!note] 原文 PDF：[[${filename}]]\n\n## 整体综述\n太简略的正文。\n\n## 论文细节\n旧细节。\n\n## 阅读随记\n这是我的个人随记。\n\n## 路径\n[[【索引】test]]\n`;
+  contents.set(source, original);
+  const chapter = 'Table 2. Recall was 28% under full-catalog evaluation.';
+  const requests = [];
+  plugin.aiConnectionVersion = async () => 1;
+  plugin.readAiFullPdf = async grant => {
+    assert.equal(grant.path, pdf);
+    return { path: pdf, title: '论文 A', pageCount: 12, search: () => [7], read: page => page === 7 ? chapter : '' };
+  };
+  plugin.createAiClient = () => ({
+    listModels: async () => ({ models: [] }), close() {},
+    ask: async (prompt, _text, opts) => {
+      requests.push(prompt);
+      assert.doesNotMatch(prompt, /这是我的个人随记|uses:/);
+      assert.equal(contents.get(source), original);
+      if (requests.length === 2) {
+        assert.throws(() => opts.onTool('search_authorized_pdf', { query: 'Recall' }), /未获准/);
+        assert.throws(() => opts.onTool('propose_note_edits', { edits: [] }), /未授权/);
+        return { text: '正常问答。' };
+      }
+      assert.deepEqual(opts.onTool('search_authorized_pdf', { query: 'Recall' }), { pages: [7] });
+      const evidence = opts.onTool('read_authorized_pdf', { page: 7, query: 'Table 2' });
+      assert.match(evidence.body, /full-catalog/);
+      assert.throws(() => opts.onTool('propose_note_edits', { edits: [{ target: 3, content: '意外目标', sources: [evidence.id] }] }), /本轮提供/);
+      assert.throws(() => opts.onTool('propose_note_edits', { edits: [{ target: 1, content: '## 路径\n改导航', sources: [evidence.id] }] }), /只提交/);
+      opts.onTool('propose_note_edits', { edits: [{ target: 1, content: `报告使用全库评估，Recall 为 28% [${evidence.id}]。`, sources: [evidence.id] },
+        { target: 2, content: '### 实验\n\n作者在全库条件下评估。', sources: [evidence.id] }] });
+      return { text: '这里是模型原始回复。' };
+    },
+  });
+  const chat = await plugin.revealAiChat({ type: 'paper', path: source, title: '论文 A' });
+  chat.input.value = '总结一下这篇论文，更新一下当前的 note，太简略了。';
+  chat.input.events.input();
+  await click(chat, '发送');
+  assert.equal(requests.length, 0, 'The PDF grant dialog opens before any model request');
+  const grant = openedModals.at(-1);
+  await grant.opened;
+  await click(grant, '授权全文并发送');
+  assert.equal(requests.length, 1);
+  assert.match(requests[0], /search_authorized_pdf/);
+  assert.equal(contents.get(source), original);
+  await click(chat, '查看修改');
+  const { view } = app.workspace.getLeavesOfType('pinakes-ai-edit')[0];
+  const native = app.workspace.getLeaf('tab');
+  await native.openFile(app.vault.getAbstractFileByPath(source));
+  native.view.editor = { getValue: () => original + '\n尚未保存' };
+  await click(view, '应用修改');
+  assert.match(view.status.textContent, /编辑器有不同/);
+  assert.equal(contents.get(source), original);
+  native.view.editor = null;
+  await click(view, '应用修改');
+  const applied = contents.get(source);
+  assert.match(applied, /Recall 为 28%/);
+  assert.match(applied, /#page=7\|/);
+  assert.ok(applied.startsWith(original.split('## 整体综述')[0]));
+  assert.ok(applied.endsWith(original.slice(original.indexOf('## 阅读随记'))));
+  assert.equal(await app.vault.adapter.read(view.edit.backup), original);
+  contents.set(source, applied + '\n用户后来添加的内容。');
+  await click(view, '撤销修改');
+  assert.match(view.status.textContent, /无法安全撤销/);
+  assert.match(contents.get(source), /用户后来添加/);
+  contents.set(source, applied);
+  await click(view, '撤销修改');
+  assert.equal(contents.get(source), original);
+  chat.input.value = '解释一下结果';
+  chat.input.events.input();
+  await click(chat, '发送');
+  assert.equal(requests.length, 2);
+  chat.onClose();
+  plugin.chatSessions.close();
+});
+
+test('AI edit plans bound selected paragraphs, preserve personal subsections, and read the current PDF page by default', async () => {
+  const { noteEditPlan, buildNoteChange, wantsNoteEdit } = require('../src/ai/note-edits.js');
+  const { buildChatTurn } = require('../src/ai/context-builder.js');
+  const f = await ready();
+  const file = f.app.vault.getAbstractFileByPath(source);
+  const context = { type: 'paper', path: source, title: '论文 A' };
+  assert.equal(wantsNoteEdit(context, '不要修改笔记，先解释结果'), false);
+  assert.equal(wantsNoteEdit({ ...context, selection: '原方法。' }, '这段写得不好，结合原文重新写一下'), true);
+  const markdown = '## 整体综述\r\n简述。\r\n\r\n## 论文细节\r\n原方法。\r\n\r\n### 我的章节\r\n其他内容。\r\n\r\n### 个人理解\r\n保留私人的判断。\r\n\r\n## 路径\r\n[[方向]]\r\n';
+  const evidence = new Map([[1, { title: '论文 A', body: '核对后的方法', path: source, section: '整体综述' }]]);
+  const edit = noteEditPlan({ ...context, selection: '原方法。' }, '请改写这段', file, markdown);
+  const updated = buildNoteChange(edit, { edits: [{ target: 1, content: '新方法 [1]。', sources: [1] }] }, evidence).next;
+  assert.match(updated, /新方法/);
+  assert.ok(updated.endsWith(markdown.slice(markdown.indexOf('### 我的章节'))));
+  assert.doesNotMatch(updated, /(?<!\r)\n/);
+  const whole = noteEditPlan(context, '重写论文细节', file, markdown);
+  assert.ok(buildNoteChange(whole, { edits: [{ target: 1, content: '改写细节。', sources: [1] }] }, evidence).next.includes('保留私人的判断。'));
+  assert.throws(() => noteEditPlan({ ...context, selection: '原方法。' }, '改写这段', file, markdown + '原方法。'), /唯一/);
+
+  const read = [];
+  const page = { ...context, type: 'pdf', pdf: 'current.pdf', page: 2 };
+  const result = await buildChatTurn({ service: createService(f), vault: f.app.vault, parseFrontmatter: model.parseFrontmatter,
+    readPdfPage: async (_, path, number) => { read.push([path, number]); return '来自当前 PDF 页面上的原始证据。'; } }, page, '解释当前页');
+  assert.deepEqual(read, [['current.pdf', 2]]);
+  assert.ok(result.preview.some(item => item.page === 2 && item.body.includes('原始证据')));
+  assert.throws(() => result.automatic.start().call('read_authorized_pdf', { page: 3 }, () => {}), /未获准/);
+});
+
+test('Codex app-server streams replies, interrupts turns, and keeps a read-only session', async () => {
+  const { EventEmitter } = require('node:events');
+  const { PassThrough } = require('node:stream');
+  const readline = require('node:readline');
+  const { createCodexChat, codexConfigVersion } = require('../src/codex-chat.js');
+  const { mkdtemp, writeFile, rm } = require('node:fs/promises');
+  const { join } = require('node:path');
+  const directory = await mkdtemp(join(require('node:os').tmpdir(), 'pinakes-ai-profile-'));
+  const originalVersion = await codexConfigVersion(directory);
+  await writeFile(join(directory, 'config.toml'), 'model_provider = "cc-switch-test"\n');
+  assert.notEqual(await codexConfigVersion(directory), originalVersion);
+  const configuredVersion = await codexConfigVersion(directory);
+  await writeFile(join(directory, 'auth.json'), 'fixture');
+  assert.equal(await codexConfigVersion(directory), configuredVersion);
+  const calls = [];
+  const mocked = (executable, args, options) => {
+    assert.ok(executable.endsWith('codex') || executable.endsWith('codex.exe'));
+    assert.equal(args[0], 'app-server');
+    assert.equal(options.shell, false);
+    assert.equal(options.env.CODEX_HOME, directory);
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null,
+      kill() { this.exitCode = 0; this.stdin.end(); this.stdout.end(); this.stderr.end(); this.emit('close'); },
+    });
+    const write = message => child.stdout.write(JSON.stringify(message) + '\n');
+    const notify = (method, params) => write({ method, params: { threadId: 't', ...params } });
+    let hangAfterInterrupt = false;
+    readline.createInterface({ input: child.stdin }).on('line', line => {
+      const { id, method, params, result } = JSON.parse(line);
+      if (id === 'supplement') {
+        calls.push({ method: 'tool-result', result });
+        notify('turn/completed', { turn: { id: 'reply', status: 'completed', items: [{ id: 'text', type: 'agentMessage', text: '已核对' }] } });
+        return;
+      }
+      calls.push({ method, params });
+      if (method === 'initialized') return;
+      if (method === 'thread/start') {
+        write({ id, result: { thread: { id: 't' }, model: 'test-model', modelProvider: 'cc-switch-test', reasoningEffort: 'medium' } });
+      } else if (method === 'model/list') {
+        assert.equal(params.modelProvider, 'cc-switch-test');
+        write({ id, result: params.cursor ? { data: [{ model: 'fast', displayName: 'Fast', inputModalities: ['text'],
+          supportedReasoningEfforts: [{ reasoningEffort: 'low' }], defaultReasoningEffort: 'low' }] } :
+          { data: [{ model: 'image-only', inputModalities: ['image'] }], nextCursor: 'next' } });
+      } else if (method === 'turn/start') {
+        hangAfterInterrupt = params.input[0].text === 'hang';
+        const stop = params.input[0].text === 'stop' || hangAfterInterrupt;
+        const turn = { id: stop ? 'interruptible' : 'reply', status: 'inProgress' };
+        write({ id, result: { turn } });
+        notify('turn/started', { turn });
+        if (params.input[0].text === 'commentary-phases') {
+          const commentary = { id: 'progress', type: 'agentMessage', phase: 'commentary', text: '' };
+          const answer = { id: 'answer', type: 'agentMessage', phase: 'final_answer', text: '' };
+          notify('item/started', { turnId: turn.id, item: commentary });
+          notify('item/agentMessage/delta', { turnId: turn.id, itemId: commentary.id, delta: '我会补读并核对' });
+          commentary.text = '我会补读并核对。';
+          notify('item/completed', { turnId: turn.id, item: commentary });
+          notify('item/started', { turnId: turn.id, item: answer });
+          notify('item/agentMessage/delta', { turnId: turn.id, itemId: answer.id, delta: '最终回答' });
+          answer.text = '最终回答。';
+          notify('item/completed', { turnId: turn.id, item: answer });
+          notify('turn/completed', { turn: { ...turn, status: 'completed', items: [commentary, answer] } });
+          return;
+        }
+        if (['tool', 'tool-unapproved', 'tool-wrong-turn'].includes(params.input[0].text)) {
+          write({ id: 'supplement', method: 'item/tool/call', params: { threadId: 't', turnId: params.input[0].text === 'tool-wrong-turn' ? 'other' : turn.id,
+            tool: 'read_paper_section', arguments: { paper: 1, section: 2 } } });
+          return;
+        }
+        notify('item/agentMessage/delta', { turnId: turn.id, itemId: 'text', delta: '你' });
+        if (!stop) {
+          notify('item/agentMessage/delta', { turnId: turn.id, itemId: 'text', delta: '好' });
+          notify('turn/completed', { turn: { ...turn, status: 'completed' } });
+        }
+      } else if (method === 'turn/interrupt') {
+        write({ id, result: {} });
+        if (!hangAfterInterrupt) notify('turn/completed', { turn: { id: params.turnId, status: 'interrupted' } });
+      } else write({ id, result: {} });
+    });
+    return child;
+  };
+  const chat = createCodexChat({ model: 'test-model', directory, stopTimeoutMs: 35 }, mocked);
+  const chunks = [];
+  try {
+    assert.deepEqual(await chat.listModels(), { defaultModel: 'test-model', defaultEffort: 'medium',
+      models: [{ id: 'fast', label: 'Fast', efforts: ['low'], defaultEffort: 'low' }] });
+    assert.equal((await chat.ask('hello', text => chunks.push(text))).text, '你好');
+    assert.equal((await chat.ask('follow-up', undefined, { model: 'fast', effort: 'low' })).text, '你好');
+    assert.deepEqual(calls.filter(call => call.method === 'turn/start').map(call => [call.params.threadId, call.params.model, call.params.effort]),
+      [['t', 'test-model', 'medium'], ['t', 'fast', 'low']]);
+    assert.deepEqual(chunks, ['你', '你好']);
+    const streamedAnswer = [];
+    assert.equal((await chat.ask('commentary-phases', text => streamedAnswer.push(text))).text, '最终回答。');
+    assert.deepEqual(streamedAnswer, ['最终回答', '最终回答。']);
+    const stopped = await chat.ask('stop', () => { chat.interrupt(); });
+    assert.deepEqual(stopped, { text: '你', interrupted: true });
+    const thread = calls.find(call => call.method === 'thread/start');
+    assert.equal(thread.params.model, 'test-model');
+    assert.equal(thread.params.approvalPolicy, 'never');
+    assert.equal(thread.params.sandbox, 'read-only');
+    assert.equal(thread.params.ephemeral, true);
+    assert.equal(calls[0].params.capabilities.experimentalApi, true);
+    assert.deepEqual(thread.params.dynamicTools.map(tool => tool.name), ['search_papers', 'get_paper_outline', 'read_paper_section',
+      'get_direction_overview', 'get_related_papers', 'read_pdf_page', 'get_pdf_outline', 'search_authorized_pdf', 'read_authorized_pdf',
+      'view_pdf_page', 'propose_note_edits', 'load_skill']);
+    const onTool = (tool, args) => { assert.equal(tool, 'read_paper_section'); assert.deepEqual(args, { paper: 1, section: 2 }); return { id: 7, body: '公开摘录' }; };
+    assert.equal((await chat.ask('tool', undefined, { onTool })).text, '已核对');
+    assert.equal((await chat.ask('tool-unapproved')).text, '已核对');
+    assert.equal((await chat.ask('tool-wrong-turn', undefined, { onTool })).text, '已核对');
+    const toolResults = calls.filter(call => call.method === 'tool-result').map(call => call.result);
+    assert.deepEqual(toolResults.map(result => result.success), [true, false, false]);
+    assert.match(toolResults[0].contentItems[0].text, /公开摘录/);
+    assert.equal(calls.filter(call => call.method === 'thread/start').length, 1);
+    assert.deepEqual(await chat.ask('hang', () => { chat.interrupt(); }), { text: '你', interrupted: true });
+    assert.equal((await chat.ask('after reconnect')).text, '你好');
+    assert.equal(calls.filter(call => call.method === 'thread/start').length, 2);
+  } finally { chat.close(); await rm(directory, { recursive: true }); }
+});
+
+test('Batch PDF import previews without writing and skips duplicates while saving the remaining papers', async () => {
+  const f = await ready();
+  await f.plugin.onload();
+  const makeFile = (name, id) => ({
+    name, arrayBuffer: async () => new Uint8Array([37, 80, 68, 70, 45, id]).buffer,
+  });
+  const first = makeFile('2025 First batch paper.pdf', 49);
+  const duplicate = makeFile('2025 Alternate name.pdf', 49);
+  const unconfirmed = makeFile('Another batch experiment.pdf', 50);
+  const invalid = makeFile('broken.txt', 51);
+  const before = new Map(f.contents);
+  const home = await f.plugin.activateHome();
+  await click(home, '新建论文');
+  const modal = openedModals.at(-1);
+  await modal.opened;
+  await click(modal, 'Test');
+  const input = modal.contentEl.querySelectorAll('input').find(field => field.attributes.accept);
+  input.files = [first, duplicate, unconfirmed, invalid];
+  await input.events.change();
+  assert.equal(openedModals.at(-1), modal);
+  assert.deepEqual(f.contents, before);
+  const save = modal.contentEl.querySelectorAll('button').find(button => button.textContent === '添加 3 篇论文');
+  assert.equal(save.disabled, true, 'A missing year must be confirmed before writing');
+  const year = modal.contentEl.querySelectorAll('input').find(field => field.getAttribute('aria-label') === unconfirmed.name + ' 的年份');
+  year.value = '2026';
+  year.events.input();
+  await click(modal, '添加 3 篇论文');
+  assert.match(textOf(modal.contentEl), /已添加 2 篇.*跳过 1 篇可能重复的论文/s);
+  assert.match(textOf(modal.contentEl), /无法读取有效的 PDF/);
+  const addedNotes = [...f.contents.keys()].filter(path => !before.has(path) && path.endsWith('.md'));
+  assert.deepEqual(addedNotes.map(path => model.parseFrontmatter(f.contents.get(path)).year), ['2025', '2026']);
+  const service = createService(f);
+  assert.deepEqual(await service.pendingOperations(), []);
+  assert.match(f.contents.get(directionIndex), /Another batch experiment/);
+});
+
+test('Entering a new classification survives picking multiple PDFs in the same form', async () => {
+  const f = fixture(true);
+  await f.plugin.onload();
+  const home = await f.plugin.activateHome();
+  await click(home, '新建论文');
+  const modal = openedModals.at(-1);
+  const fields = modal.contentEl.querySelectorAll('input');
+  fields.find(field => field.getAttribute('aria-label') === '新大类别名称').value = 'Vision';
+  fields.find(field => field.getAttribute('aria-label') === '新研究方向名称').value = 'Imaging';
+  const input = fields.find(field => field.attributes.accept);
+  input.files = ['2024 First Method.pdf', '2025 Second Method.pdf'].map((name, i) =>
+    ({ name, arrayBuffer: async () => new Uint8Array([37, 80, 68, 70, 45, 50 + i]).buffer }));
+  await input.events.change();
+  assert.equal(openedModals.at(-1), modal);
+  assert.equal(f.contents.size, 0);
+  await click(modal, '添加 2 篇论文');
+  const state = await createService(f).snapshot();
+  const direction = state.index.nodes.get('papers/Vision-Imaging/【索引】Vision-Imaging.md');
+  assert.equal(direction.children.length, 2);
+  assert.equal(direction.parent, 'papers/【索引】Vision.md');
+});
+
+test('Import previews relocated DOI duplicates and requires explicit acknowledgment', async () => {
+  const origin = await ready();
+  const receiving = await ready();
+  const doi = '10.1234/review-copy';
+  const from = createService(origin);
+  const to = createService(receiving);
+  await from.importPaper({ ...payload, file: null, doi });
+  const existing = await to.importPaper({ ...payload, file: null, doi, title: 'Same work at another path', slug: 'local-copy' });
+  const { buffer } = await from.exportBundle({ outputPath: null, includeAiGuide: false });
+  const preview = await to.previewBundleImport(buffer);
+  assert.ok(preview.duplicates.some(entry => entry.path === importedPath &&
+    entry.matches.some(match => match.path === existing.notePath && match.reasons.includes('DOI 相同'))));
+  await assert.rejects(to.importBundle(buffer), /可能重复/);
+  assert.ok(!receiving.contents.has(importedPath));
+  await to.importBundle(buffer, { expectedPreview: preview.planKey, allowIdentityDuplicates: true });
+  assert.ok(receiving.contents.has(importedPath));
+});
+
+test('Export streams a large local PDF and its ZIP can be read with the original digest', async () => {
+  const { openZipReader, sha256 } = require('../src/library-bundle.js');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pinakes-stream-fixture-'));
+  const f = await ready();
+  f.app.vault.adapter.getBasePath = () => root;
+  const file = source.replace(/\.md$/, '.pdf');
+  await fs.mkdir(path.dirname(path.join(root, file)), { recursive: true });
+  const content = Buffer.alloc(6 * 1024 * 1024, 42);
+  await fs.writeFile(path.join(root, file), content);
+  const target = path.join(root, 'stream.pinakes.zip');
+  const progress = [];
+  await createService(f).exportBundle({ mode: 'full', outputPath: target, includeAiGuide: false,
+    onProgress: item => progress.push(item) });
+  const reader = await openZipReader(target);
+  try {
+    const archive = await reader.readBuffer(reader.get(file));
+    assert.equal(sha256(archive), sha256(content));
+    assert.ok(progress.some(item => item.current === file && item.bytesDone >= 4 * 1024 * 1024));
+  } finally { await reader.close(); }
 });
 
 test('A standalone empty vault can open migration and restore a bundle from the file picker', async () => {

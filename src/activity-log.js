@@ -41,13 +41,14 @@ function mergeActivityHistory(ledger, plan) {
 function activityCalendar(data, now = new Date()) {
   const today = localDay(now), first = shiftDay(today, -364);
   const start = dayDate(first);
-  let day = shiftDay(first, -((start.getDay() + 6) % 7)); // Monday first.
+  const cursor = new Date(start.getFullYear(), start.getMonth(), start.getDate() - ((start.getDay() + 6) % 7), 12); // Monday first.
+  let day = localDay(cursor);
   const weeks = [], months = [];
   let activeDays = 0, count = 0;
   const todayData = data.days[today] || {};
   while (day <= today) {
     const week = [];
-    for (let row = 0; row < 7; row++, day = shiftDay(day, 1)) {
+    for (let row = 0; row < 7; row++) {
       const inRange = day >= first && day <= today;
       const values = inRange ? data.days[day] : null;
       const contributions = total(values);
@@ -58,11 +59,20 @@ function activityCalendar(data, now = new Date()) {
       }
       week.push({ day, inRange, tracked: day >= data.startedOn || !!values, count: contributions,
         level: activityLevel(contributions), added: values?.added || 0, status: values?.status || 0, edited: values?.edited || 0 });
+      cursor.setDate(cursor.getDate() + 1);
+      day = localDay(cursor);
     }
     weeks.push(week);
   }
-  let streak = 0, cursor = total(todayData) ? today : shiftDay(today, -1);
-  while (total(data.days[cursor])) { streak++; cursor = shiftDay(cursor, -1); }
+  let streak = 0;
+  const streakDate = dayDate(today);
+  if (!total(todayData)) streakDate.setDate(streakDate.getDate() - 1);
+  let streakDay = localDay(streakDate);
+  while (total(data.days[streakDay])) {
+    streak++;
+    streakDate.setDate(streakDate.getDate() - 1);
+    streakDay = localDay(streakDate);
+  }
   return { today, first, weeks, months, activeDays, total: count, todayCount: total(todayData), streak,
     startedOn: data.startedOn };
 }
@@ -82,21 +92,23 @@ function comparableBody(text) {
 function createActivityLog({ vault, schema, model, now = () => new Date(), onChange = () => {}, onError = () => {} }) {
   const path = `${vault.configDir || ".obsidian"}/plugins/pinakes-explorer/activity.json`;
   let data = null, initialized = null, queue = Promise.resolve(), stopped = false;
-  const known = new Map(), suppressed = new Map(), timers = new Map();
-  let schemaCache = null;
+  const known = new Map(), suppressed = new Map(), timers = new Map(), knownIds = new Set();
+  let schemaCache = null, skipDirs = new Set();
   const collectionStartedAt = now().getTime();
   const serial = task => { const result = queue.then(task); queue = result.catch(() => {}); return result; };
-  const stateOf = text => {
-    const fm = model.parseFrontmatter(text);
+  const isSkippedPath = filePath => filePath.split("/").some(seg => skipDirs.has(seg));
+  const stateOf = (text, fm = model.parseFrontmatter(text)) => {
     const metadata = JSON.stringify({ title: fm.title || "", summary: fm.summary || "", year: fm.year || "",
       tags: [...fm.tags || []].sort(), authors: fm.authors || [],
       relations: ["extends", "uses", "competes", "contradicts"].map(key => fm[key] || "") });
     return { reading: fm.reading || "未读", importance: fm.importance ?? null,
       body: sha256(comparableBody(text)), metadata: sha256(metadata) };
   };
-  const paper = (file, text) => file?.extension === "md" &&
-    !(schemaCache.scan?.skip_dirs || []).some(dir => file.path.split("/").includes(dir)) &&
-    (model.parseFrontmatter(text).kind || model.kindOfPath(schemaCache, file.path)) === "paper";
+  const inspectPaper = (file, text) => {
+    if (file?.extension !== "md" || isSkippedPath(file.path)) return null;
+    const fm = model.parseFrontmatter(text);
+    return (fm.kind || model.kindOfPath(schemaCache, file.path)) === "paper" ? fm : null;
+  };
   function validate(raw) {
     const parsed = JSON.parse(raw);
     if (parsed.version !== 1 || typeof parsed.days !== "object" || !parsed.days || Array.isArray(parsed.days) ||
@@ -127,6 +139,7 @@ function createActivityLog({ vault, schema, model, now = () => new Date(), onCha
     if (initialized) return initialized;
     initialized = (async () => {
       schemaCache = await schema();
+      skipDirs = new Set(schemaCache.scan?.skip_dirs || []);
       if (await vault.adapter.exists(path)) {
         try { data = validate(await vault.adapter.read(path)); }
         catch (error) {
@@ -141,15 +154,18 @@ function createActivityLog({ vault, schema, model, now = () => new Date(), onCha
         const next = mergeActivityHistory(data, JSON.parse(await vault.adapter.read(path + ".import")));
         if (JSON.stringify(next) !== JSON.stringify(data)) { data = next; await persist(); }
       }
+      knownIds.clear();
+      for (const day of Object.values(data.days)) for (const id of day.ids || []) knownIds.add(id);
       // First scan seeds state only: never invent activity from existing notes or file timestamps.
-      const files = vault.getMarkdownFiles();
+      const files = vault.getMarkdownFiles().filter(file => !isSkippedPath(file.path));
       const BATCH = 32;
       for (let i = 0; i < files.length; i += BATCH) {
         await Promise.all(files.slice(i, i + BATCH).map(async file => {
           let text;
           try { text = await vault.cachedRead(file); }
           catch (error) { if (!vault.getAbstractFileByPath(file.path)) return; throw error; }
-          if (paper(file, text)) known.set(file.path, stateOf(text));
+          const fm = inspectPaper(file, text);
+          if (fm) known.set(file.path, stateOf(text, fm));
         }));
       }
       if (!(await vault.adapter.exists(path))) await persist();
@@ -159,12 +175,12 @@ function createActivityLog({ vault, schema, model, now = () => new Date(), onCha
   async function append(type, id, date = now()) {
     if (!TYPES.includes(type)) throw new Error("未知活跃度类型");
     if (!data) throw new Error("活跃度尚未初始化");
-    if (id && Object.values(data.days).some(day => (day.ids || []).includes(id))) {
+    if (id && knownIds.has(id)) {
       await persist(); return false;
     }
     const day = localDay(date), values = data.days[day] || { added: 0, status: 0, edited: 0, ids: [] };
     values[type] = (values[type] || 0) + 1;
-    if (id) { if (!values.ids) values.ids = []; values.ids.push(id); }
+    if (id) { if (!values.ids) values.ids = []; values.ids.push(id); knownIds.add(id); }
     data.days[day] = values;
     await persist(); onChange(); return true;
   }
@@ -178,8 +194,9 @@ function createActivityLog({ vault, schema, model, now = () => new Date(), onCha
       const current = vault.getAbstractFileByPath(file.path);
       if (!current) { known.delete(file.path); return; }
       const text = await vault.read(current);
-      if (!paper(current, text)) { known.delete(file.path); return; }
-      const state = stateOf(text), before = known.get(file.path);
+      const fm = inspectPaper(current, text);
+      if (!fm) { known.delete(file.path); return; }
+      const state = stateOf(text, fm), before = known.get(file.path);
       known.set(file.path, state);
       if (!before) {
         // Obsidian may emit create while discovering existing vault files at startup.
@@ -198,7 +215,8 @@ function createActivityLog({ vault, schema, model, now = () => new Date(), onCha
       const file = vault.getAbstractFileByPath(notePath);
       if (!file) { known.delete(notePath); return; }
       const text = await vault.read(file);
-      if (paper(file, text)) known.set(notePath, stateOf(text));
+      const fm = inspectPaper(file, text);
+      if (fm) known.set(notePath, stateOf(text, fm));
     });
   }
   async function guard(notePaths) {
@@ -250,6 +268,7 @@ function createActivityLog({ vault, schema, model, now = () => new Date(), onCha
       for (const entry of pending) await observe(entry.file, entry.created, entry.date);
       stopped = true; await queue;
       known.clear();
+      knownIds.clear();
     })();
   }
   return { init, record, observe, schedule, guard, sync, rename, remove, snapshot, flush, dispose };

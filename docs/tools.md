@@ -20,7 +20,7 @@ python3 -m pip install -r requirements.txt
 | 查看库结构 | `python3 tools/pinakes.py describe --json` |
 | 记录内容变更 | `python3 tools/research_wiki.py log wiki/ "变更说明"` |
 
-`rebuild-index`、`scaffold`、`resync`、`sync-relations`、关系批量写入、链接修复和字段整理，默认只预览；加 `--apply` 才写入。`new` 和 `log` 会直接创建或修改文件，模板与安装包生成也会直接写入输出目录。
+`rebuild-index`、`scaffold`、`resync`、关系批量写入、链接修复和字段整理，默认只预览；加 `--apply` 才写入。`new` 和 `log` 会直接创建或修改文件，模板与安装包生成也会直接写入输出目录。
 
 ## 收录论文
 
@@ -155,7 +155,7 @@ python3 tools/pinakes.py --wiki-dir /path/to/vault describe --json
 
 标签与关系词表仍放在本目录。新增标签写入 `tag_vocabulary.yml`；修改关系类型时，同步 `relation_vocabulary.yml`、`wiki/_schema/fields.yml` 和插件的 `REL_KEYS`、`REL_META`，再编译 schema、运行测试。
 
-`sync-relations` 只服务旧的 Breadcrumbs 与 Extended Graph 配置。当前 Pinakes 图谱不读取这些配置，日常无需运行这个命令。实体模型的实现范围见 [实体模型](entity-model.md)。
+实体模型的实现范围见 [实体模型](entity-model.md)。
 
 ## 生成模板与安装包
 

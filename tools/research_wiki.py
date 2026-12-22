@@ -330,340 +330,6 @@ def scaffold(wiki_root: str, apply: bool) -> None:
         print("[scaffold] Dry-run：加 --apply 才写入。")
 
 
-def sync_relations(wiki_root: str, apply: bool) -> None:
-    """Push tools/relation_vocabulary.yml into both relation-aware plugins.
-
-    Each plugin keeps its own copy of the edge-type list, so the vocabulary and the
-    plugin can silently disagree — a relation the notes use but the plugin does not
-    know about simply draws nothing, with no error anywhere. Both halves run
-    independently: one plugin being absent or already current must not skip the other.
-    """
-    root = Path(wiki_root).resolve()
-    relations = relation_vocabulary()
-    if not relations:
-        print("[warn] tools/relation_vocabulary.yml 读不到关系定义，跳过。")
-        return
-    _sync_breadcrumbs(root, relations, apply)
-    _sync_extended_graph(root, relations, apply)
-
-
-def _sync_breadcrumbs(root: Path, relations: dict[str, dict], apply: bool) -> None:
-    """Edge fields, field groups and implied inverse edges for Breadcrumbs.
-
-    Owns those three relation-derived keys and leaves every other setting (view
-    layout, sort, debug level — what the user tweaks in the UI) alone.
-
-    `implied_relations.transitive` is how Breadcrumbs derives inverse edges: one hop
-    along `extends`, closed by a reversed `extended-by`, gives the target that edge
-    back without anyone authoring it. Symmetric relations close with themselves.
-
-    Replacing the field groups orphans Breadcrumbs' stock view config, which points
-    at the built-in `ups`/`downs` groups — a view aimed at a group that no longer
-    exists just renders empty, with nothing to explain why. So any view reference to
-    an unknown group is repointed at the defaults below; references the user has
-    since set to real groups are left as they are.
-    """
-    data_path = root / ".obsidian" / "plugins" / "breadcrumbs" / "data.json"
-    if not data_path.parent.is_dir():
-        print("[warn] Breadcrumbs 插件未安装，跳过。")
-        return
-
-    authored = list(relations)
-    derived = sorted({spec["inverse"] for spec in relations.values()} - set(relations))
-    # `contains` is not a claim about a paper, it is the vault's own containment tree:
-    # the folder_note source (BC-folder-note-field in an 【索引】 note's frontmatter)
-    # makes that note the parent of every note in its folder, so the 方向 → 论文
-    # hierarchy becomes typed edges with nothing authored per paper. It stays *out* of
-    # relation_vocabulary.yml on purpose — that vocabulary is for edges a human asserts
-    # from a paper's text, and putting `contains` in it would both mint a pointless
-    # "只看 contains" relation state and make the field a legal hand-written key that
-    # lint stops warning about. Breadcrumbs rejects any field missing from
-    # `edge_fields` (invalid_edge_field, thrown per index note), so declare it here.
-    structural = ["contains", "indexed-by"]
-    fields = authored + derived + structural
-    desired = {
-        "edge_fields": [{"label": f} for f in fields],
-        # one group per field (so a view can be narrowed to a single edge type), plus
-        # the bulk groups a matrix or a hierarchy view wants
-        "edge_field_groups": [{"label": f, "fields": [f]} for f in fields] + [
-            {"label": "authored", "fields": authored},
-            {"label": "derived", "fields": derived},
-            {"label": "structure", "fields": structural}],
-        "implied_relations": {"transitive": [
-            {"name": "", "rounds": 1, "chain": [{"field": field}],
-             "close_field": spec["inverse"], "close_reversed": True}
-            for field, spec in relations.items()] + [
-            # same trick for the containment tree: authoring `contains` downward gives
-            # every paper an `indexed-by` back to its 方向 without touching 131 notes
-            {"name": "", "rounds": 1, "chain": [{"field": "contains"}],
-             "close_field": "indexed-by", "close_reversed": True}]},
-    }
-    known = {g["label"] for g in desired["edge_field_groups"]}
-    # dotted path inside data.json -> groups to use when the current value is stale.
-    # 承接线 is the only relation with a direction worth walking, so it carries the
-    # trail and the tree; the matrix shows every type at once.
-    view_defaults = {
-        "views.page.trail.field_group_labels": ["extends"],
-        "views.side.matrix.field_group_labels": fields,
-        "views.side.tree.field_group_labels": ["extends", "extended-by"],
-        "views.side.tree.find_root_field_group_labels": ["extends"],
-        "views.page.prev_next.field_group_labels.prev": [],
-        "views.page.prev_next.field_group_labels.next": [],
-    }
-
-    current = json.loads(data_path.read_text(encoding="utf-8")) \
-        if data_path.exists() else {}
-    stale = {k: v for k, v in desired.items() if current.get(k) != v}
-    # Breadcrumbs deep-merges saved settings over its defaults, so a view key absent
-    # from data.json still resolves — to the stock `ups`/`downs` groups this function
-    # just deleted. Absent therefore counts as stale exactly like a dangling value.
-    repointed = []
-    for path, default in view_defaults.items():
-        keys = path.split(".")
-        node = current
-        for key in keys[:-1]:
-            node = node.get(key) if isinstance(node, dict) else None
-            if node is None:
-                break
-        value = node.get(keys[-1]) if isinstance(node, dict) else None
-        if not isinstance(value, list) or set(value) - known:
-            repointed.append((path, value, default))
-
-    if not stale and not repointed:
-        print("[ok]     Breadcrumbs 的边类型已与词表一致。")
-        return
-    for key in stale:
-        print(f"[sync]   Breadcrumbs {key} 与词表不一致，重写")
-    for path, was, now in repointed:
-        why = "缺省" if was is None else f"指向了不存在的分组 {was}"
-        print(f"[sync]   视图 {path} {why} -> {now}")
-    print(f"[sync]   边类型：{', '.join(authored)}"
-          f"（+ 派生 {', '.join(derived)}）"
-          f"（+ 层级 {', '.join(structural)}，由 BC-folder-note-field 派生）")
-    if not apply:
-        print("[sync]   Dry-run：加 --apply 才写入。")
-        return
-    for path, _, default in repointed:
-        *parents, leaf = path.split(".")
-        holder = current
-        for key in parents:
-            holder = holder.setdefault(key, {})
-        holder[leaf] = default
-    # is_dirty makes Breadcrumbs rebuild its graph on next load instead of trusting
-    # a cache built from the old field list
-    data_path.write_text(
-        json.dumps({**current, **desired, "is_dirty": True},
-                   ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"[sync]   已写入 {data_path.relative_to(root)}（重启 Obsidian 生效）")
-
-
-# states this function owns; anything else in `states` is the user's and is left alone
-EG_STATE_PREFIX = "pinakes-"
-# the plugin's own id for the always-present fallback state
-EG_DEFAULT_STATE = "default-vault"
-
-
-def _sync_extended_graph(root: Path, relations: dict[str, dict], apply: bool) -> None:
-    """Push the vocabulary into Extended Graph: per-relation colors + one state each.
-
-    Extended Graph derives a link's *type* from the frontmatter property it was
-    written under (`frontmatterLinks` keyed by `key.split(".")[0]`), which is exactly
-    this vault's data model — so the 5 relation fields become 5 filterable, separately
-    colored edge types in the core graph with no extra authoring. Unlike Graph Link
-    Types it reads a configured color (`interactiveSettings.link.colors`), so the
-    vocabulary's `color` is authoritative here.
-
-    A "state" is a named snapshot of the graph's toggles that the user switches from a
-    dropdown in the graph toolbar. `toggleTypes` lists the types whose state *differs*
-    from `enableByDefault`, so with that default true, listing a type turns it OFF —
-    one state per relation therefore means "show only this relation". Each such state
-    also hides `none` (the untyped body links, which are the hairball this whole
-    exercise exists to escape) and sets `showOrphans: false`, because once only one
-    relation is drawn most papers have no edge at all and would sit around the rim as
-    dots.
-
-    Two defaults would make the plugin look broken rather than report a problem:
-    `maxNodes: 20` makes it **disable itself** with a notice on any larger graph (this
-    vault is ~160 nodes), and `enableFeatures.graph.links` is off, so link types are
-    simply absent. Both are set here. Only the relation-derived keys and the
-    `pinakes-` states are owned; every other setting is the user's.
-    """
-    data_path = root / ".obsidian" / "plugins" / "extended-graph" / "data.json"
-    if not data_path.parent.is_dir():
-        print("[warn] Extended Graph 插件未安装，跳过。")
-        return
-    current = json.loads(data_path.read_text(encoding="utf-8")) \
-        if data_path.exists() else {}
-
-    graph_path = root / ".obsidian" / "graph.json"
-    core = json.loads(graph_path.read_text(encoding="utf-8")) \
-        if graph_path.exists() else {}
-    # a state carries a full copy of the core graph's options, so inherit the direction
-    # color groups — otherwise switching to a relation state drops them to gray
-    def engine_options(**overrides) -> dict:
-        opts = {
-            "colorGroups": core.get("colorGroups", []), "search": "",
-            "hideUnresolved": False, "showAttachments": False, "showOrphans": True,
-            "showTags": False, "localBacklinks": True, "localForelinks": True,
-            "localInterlinks": False, "localJumps": 1, "lineSizeMultiplier": 1,
-            "nodeSizeMultiplier": 1, "showArrow": True, "textFadeMultiplier": 0,
-            "centerStrength": 0.518713248970312, "linkDistance": 250,
-            "linkStrength": 1, "repelStrength": 10,
-        }
-        return {**opts, **overrides}
-
-    def state(suffix: str, name: str, hidden: list[str],
-              folders: list[str] | None = None, **overrides) -> dict:
-        return {
-            "id": EG_STATE_PREFIX + suffix, "name": name,
-            "enableLayers": False, "currentLayerLevel": 0,
-            # listed == differs from enableByDefault == hidden for tag/link (default
-            # true), but *shown* for folder (default false) — so `folders` is the
-            # allow-list of folders that get a labeled box in this state
-            "toggleTypes": {"tag": [], "link": hidden, "folder": folders or []},
-            "logicTypes": {"tag": "OR", "link": "OR", "folder": "OR"},
-            "pinNodes": {}, "hiddenLegendRows": [], "collapsedLegendRows": [],
-            "engineOptions": engine_options(**overrides),
-        }
-
-    fields = list(relations)
-    # the containment field (see _sync_breadcrumbs): hand-authored on the two root
-    # index notes, so Extended Graph sees it as a real typed edge. It belongs in the
-    # "全部" and 类目 views — it is the skeleton — but a single-relation state is meant
-    # to show exactly one line of argument, so it gets hidden there.
-    structural = ["contains"]
-    # "none" is Extended Graph's bucket for links with no relation field — i.e. every
-    # ordinary wikilink in the prose. Hiding it is what leaves only the typed edges.
-    owned = [state("all", "关系：全部（隐藏正文链接）", ["none"])]
-    owned += [
-        state(field, f"{spec.get('label', field)}：只看 {field}",
-              [f for f in fields if f != field] + structural + ["none"],
-              showOrphans=False)
-        for field, spec in relations.items()
-    ]
-    owned.append(state("no-competes", "关系：除竞品以外",
-                       ["competes", *structural, "none"], showOrphans=False))
-
-    # --- 标签视图 -----------------------------------------------------------
-    # The third axis, and the only one that cuts across both others: tags are the
-    # vault's one fine-grained retrieval dimension (wiki/AGENTS.md §4), so a #tag node
-    # gathers papers no relation edge connects — different 方向, different years. Links
-    # stay shown: a note-to-tag connection is an untyped link, so hiding "none" here
-    # would hide the only edges this state exists to draw. Orphans off — the handful of
-    # notes with no tags at all (看板 / 模板 / log) are not part of the question.
-    owned.append(state("tags", "标签：按标签聚类（显示 #tag 节点）", [],
-                       showTags=True, showOrphans=False))
-
-    # --- 类目视图：一个方向一个状态 -----------------------------------------
-    # The second axis of the graph. A relation state answers "which kind of edge",
-    # a category state answers "which corner of the vault" — and the core graph's own
-    # search box does the filtering, so `path:` + the state dropdown gives per-方向
-    # browsing with no new plugin feature. Untyped links stay *on* here: inside one
-    # direction the 【索引】 note's 131 body links are the hierarchy, not noise, so the
-    # index shows up as the hub with its papers around it.
-    categories = [(p.name, f"papers/{p.name}") for p in direction_dirs(root)]
-    categories.append(("deep-research", "deep-research"))
-    owned += [
-        state(f"dir-{name}", f"类目：{name}", [],
-              search=f'path:"{path}"', showOrphans=True)
-        for name, path in categories
-    ]
-    # Folder boxes are a complement, not a filter: the plugin draws a labeled rounded
-    # rect around each enabled folder's nodes, so this one state shows the whole vault
-    # *with the direction partitions visible* — which clusters are dense in relations
-    # and which papers sit far from their own 方向 both read off it directly.
-    owned.append(state("folders", "层级：方向分区框（全库）", ["none"],
-                       folders=[path for _, path in categories]))
-
-    kept = [s for s in (current.get("states") or [])
-            if not str(s.get("id", "")).startswith(EG_STATE_PREFIX)]
-    # Writing `states` replaces the plugin's default array, and its settings migration
-    # does `states.find(id === "default-vault").name` unguarded — so dropping that
-    # entry throws on load. Keep the user's copy if they have one, else recreate it.
-    if not any(s.get("id") == EG_DEFAULT_STATE for s in kept):
-        kept.insert(0, {**state("", "Default state", []),
-                        "id": EG_DEFAULT_STATE,
-                        "engineOptions": engine_options(showOrphans=True)})
-    # Both the plugin's own default and an earlier version of the line above left this
-    # state with showTags on, making it the single view where ~90 #tag nodes crowd in
-    # among the 160 notes — and the only state out of 17 that disagrees with the core
-    # graph. Tags now have a state of their own, so the default tracks graph.json.
-    for kept_state in kept:
-        if kept_state.get("id") == EG_DEFAULT_STATE \
-                and isinstance(kept_state.get("engineOptions"), dict):
-            kept_state["engineOptions"]["showTags"] = False
-
-    notes = len(note_files(root))
-    desired = {
-        "interactiveSettings": {
-            **(current.get("interactiveSettings") or {}),
-            "link": {
-                **((current.get("interactiveSettings") or {}).get("link") or {}),
-                "colormap": "rainbow",
-                "colors": [{"type": field, "color": spec["color"], "recursive": False}
-                           for field, spec in relations.items()]
-                # muted gray on purpose: the containment skeleton should recede behind
-                # the relation edges, which are the argument
-                + [{"type": "contains", "color": "#6E7681", "recursive": False}],
-                "unselected": [], "excludeRegex": {"regex": "", "flags": ""},
-                "noneType": "none", "showOnGraph": True, "enableByDefault": True,
-            },
-            "folder": {
-                **((current.get("interactiveSettings") or {}).get("folder") or {}),
-                # every paper lives in its own 【年份】slug folder, and 131 one-note
-                # boxes in the legend would bury the handful of folders worth drawing
-                "excludeRegex": {"regex": "【\\d{4}】", "flags": ""},
-                "showOnGraph": True, "enableByDefault": False,
-            },
-        },
-        "enableFeatures": {
-            **(current.get("enableFeatures") or {}),
-            **{view: {**((current.get("enableFeatures") or {}).get(view) or {}),
-                      "auto-enabled": True, "links": True, "folders": True,
-                      # without this the label is Obsidian's node id — the full path
-                      # *plus* `.md`, which under 「一篇一文件夹」 prints 【year】slug
-                      # twice in one label (folder, then file)
-                      "names": True}
-               for view in ("graph", "localgraph")},
-        },
-        # the names feature, configured: show the `title` the whole vault is keyed on
-        # — 【year】 + the paper's English original title (wiki/AGENTS.md §3). The two
-        # fallbacks below only kick in for the handful of notes with no `title`
-        # (看板 / 模板 / log) — basename, no extension.
-        "usePropertiesForName": ["title"],
-        "showOnlyFileName": True, "noExtension": True,
-        # a real paper title runs 90 chars and the longest in the vault is 173; printed
-        # in full, a dozen nodes' labels overlap into an unreadable mat. 48 keeps the
-        # 【year】 prefix and the acronym — which is what identifies the paper at a
-        # glance — and drops the subtitle, which hovering the node gives back.
-        "numberOfCharacters": 48, "ellipsis": "…",
-        # box labels are the folder's own name; the full path is unreadable at
-        # graph scale (`papers/01-表示与Tokenization` on a rect that holds 19 dots)
-        "folderShowFullPath": False,
-        "displayLinkTypeLabel": True, "colorLinkTypeLabel": True,
-        # the plugin disables itself above this; keep headroom for new papers
-        "maxNodes": max(int(current.get("maxNodes") or 0), notes * 2 + 100),
-        "states": kept + owned,
-    }
-
-    stale = {k: v for k, v in desired.items() if current.get(k) != v}
-    if not stale:
-        print("[ok]     Extended Graph 的关系配色与状态已与词表一致。")
-        return
-    for key in stale:
-        print(f"[sync]   Extended Graph {key} 与词表不一致，重写")
-    print(f"[sync]   状态：{len(owned)} 个（{'、'.join(s['name'] for s in owned)}）")
-    print(f"[sync]   节点上限 {desired['maxNodes']}（当前 {notes} 篇论文；"
-          "超限插件会自我禁用）")
-    if not apply:
-        print("[sync]   Dry-run：加 --apply 才写入。")
-        return
-    data_path.write_text(json.dumps({**current, **desired},
-                                    ensure_ascii=False, indent=2) + "\n",
-                         encoding="utf-8")
-    print(f"[sync]   已写入 {data_path.relative_to(root)}（重启 Obsidian 生效）")
-
-
 # 方向索引里的论文列表 = 一张表(2026-10-13 起):论文 / 年份 / 关键词 / 简介。
 # 一列一件事比"标题 + 标签 + 引用块三段"更好扫;Advanced Tables 插件在本库里,排序/对齐都现成。
 INDEX_COLUMNS = ("论文", "年份", "关键词", "简介")
@@ -672,6 +338,27 @@ INDEX_COLUMNS = ("论文", "年份", "关键词", "简介")
 def _cell(value: object) -> str:
     """表格单元格:去掉换行、转义竖线(否则整行表格会错位)。"""
     return str(value or "").replace("|", "\\|").replace("\n", " ").strip()
+
+
+def replace_paper_index(text: str, heading, rows: list[str], columns=None) -> str:
+    """Refresh the generated table while preserving subsequent direction sections."""
+    at = heading.end()
+    fence = None
+    offset = at
+    trailing = ""
+    for line in text[at:].splitlines(keepends=True):
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+        if marker:
+            token = marker.group(1)
+            if fence is None:
+                fence = token
+            elif token[0] == fence[0] and len(token) >= len(fence) and not line[marker.end():].strip():
+                fence = None
+        elif not fence and re.match(r"^ {0,3}#{1,2}[ 	]+", line):
+            trailing = "\n" + text[offset:]
+            break
+        offset += len(line)
+    return text[:at] + "\n\n" + index_header(columns) + "\n" + "\n".join(rows) + "\n" + trailing
 
 
 def index_header(columns=None) -> str:
@@ -727,8 +414,6 @@ def rebuild_index(wiki_root: str, apply: bool, only: str | None = None) -> None:
             print(f"[skip]   {direction.name}（索引里找不到 `{PAPERS_HEADING}` 小节）")
             continue
 
-        head = text[:m.end()]
-
         entries = []
         for folder in sorted((p for p in direction.iterdir() if p.is_dir()),
                              key=lambda p: re.sub(r"^【\d+】", "", p.name)):
@@ -736,7 +421,7 @@ def rebuild_index(wiki_root: str, apply: bool, only: str | None = None) -> None:
             if note.exists():
                 entries.append(_index_entry(folder, frontmatter(note)))
 
-        rebuilt = head + "\n\n" + index_header(cols) + "\n" + "\n".join(entries) + "\n"
+        rebuilt = replace_paper_index(text, m, entries, cols)
         if rebuilt == text:
             untouched.append(direction.name)
         else:
@@ -833,10 +518,8 @@ def new_note(
     if pdf:
         shutil.copy2(src, folder / pdf_name)  # copy: raw/ 等源目录保持只读
 
-    # 两个"我读到哪了/值不值得深挖"的字段放最前:笔记属性面板里一眼能看到。
-    # 之后是 required → recommended → optional,顺序对齐 AGENTS.md §3
+    # 新收录的论文默认未读，重要度由用户评分时写入。
     fm = ["---",
-          "importance: 1",
           "reading: 未读",                       # 取值就是中文(见 wiki/AGENTS.md §3.3)
           f"direction: {_yaml_str(f'[[【索引】{dir_name}]]')}",
           f"title: {_yaml_str(f'【{year}】{display}')}",
@@ -916,11 +599,6 @@ def main() -> None:
     scaffold_cmd.add_argument("wiki_root")
     scaffold_cmd.add_argument("--apply", action="store_true",
                               help="写入（default is dry-run）")
-    rel_cmd = sub.add_parser(
-        "sync-relations", help="把 tools/relation_vocabulary.yml 推进 Breadcrumbs 配置")
-    rel_cmd.add_argument("wiki_root")
-    rel_cmd.add_argument("--apply", action="store_true",
-                         help="写入（default is dry-run）")
     new_cmd = sub.add_parser("new", help="scaffold a规范 stub note for one new paper")
     new_cmd.add_argument("wiki_root")
     new_cmd.add_argument("--direction", required=True, help="如 02-生成式建模与架构")
@@ -948,8 +626,6 @@ def main() -> None:
         resync(args.wiki_root, args.apply)
     elif args.command == "rebuild-index":
         rebuild_index(args.wiki_root, args.apply, args.direction)
-    elif args.command == "sync-relations":
-        sync_relations(args.wiki_root, args.apply)
     elif args.command == "scaffold":
         scaffold(args.wiki_root, args.apply)
     elif args.command == "new":

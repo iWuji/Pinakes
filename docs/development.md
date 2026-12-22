@@ -51,6 +51,12 @@ npm test
 
 `node tools/test-activity.cjs` 验证活跃度的本地日期、初始化不造历史、状态去重、导入成功记录、外部 Markdown 修改、数据持久化及失败处理。日历使用本地日历日期计算，避免按 UTC 或固定毫秒减日产生时区／夏令时错误；首次扫描仅建立变更基线。
 
+`node tools/test-discovery.cjs` 覆盖刷一刷的轮内去重、方向范围、前进后退、重启恢复及关系推荐。
+
+运行 `python3 tools/test-ui.py /tmp/pinakes-ui` 检查 480、760、1100px 下的首页列数、论文列表、窄屏分类管理、搜索和论文卡片，并生成浅色、深色截图。视觉测试需要 Python Playwright 与 Chromium，也可以传入 `--channel chrome` 使用已安装的 Chrome。它用隔离库和真实视图代码生成页面，不读取个人库。
+
+`node tools/benchmark-graph.cjs` 使用 500 篇和 2,000 篇模拟论文测量建索引、生成子图和时间轴聚合的中位耗时。输出同时记录保留的年份和绘制节点数。Obsidian 的画布帧率需要单独实机测量。
+
 ## 本地试用
 
 先构建，再将根目录的 `main.js`、`manifest.json`、`styles.css` 复制到测试 vault 的 `.obsidian/plugins/pinakes-explorer/`。重启 Obsidian 并启用插件。仅使用独立测试库，确认导入、移动、关系编辑与卸载行为后再更新日常研究库。

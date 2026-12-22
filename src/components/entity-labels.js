@@ -47,4 +47,19 @@ function entityLabel(node) {
   return alias && label === alias[0] ? alias[1] : label;
 }
 
-module.exports = { entityLabel };
+function paperDisplayTitle(title) {
+  return title.replace(/^【\d{4}】\s*/, "") || title;
+}
+
+function paperAuthorByline(authors = []) {
+  return authors.slice(0, 3).join("、") + (authors.length > 3 ? " 等" : "");
+}
+
+function paperPublication(venue, year, title = "") {
+  const label = typeof venue === "string" ? venue.trim() : "";
+  const published = String(year || title.match(/^【(\d{4})】/)?.[1] || "");
+  if (!label) return published;
+  return published && !/(?:^|\D)(?:19|20)\d{2}(?!\d)/.test(label) ? `${label} ${published}` : label;
+}
+
+module.exports = { entityLabel, paperDisplayTitle, paperAuthorByline, paperPublication };

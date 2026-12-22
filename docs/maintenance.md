@@ -29,9 +29,21 @@ python3 tools/lint.py --wiki-dir wiki/
 
 跨文件关系翻转与导入先写入插件目录下的 `operations.json`； `.bak` 保留上一份有效记录。未完成操作在首页和命令面板提供恢复入口。补偿只修改相关关系成员；撤销导入只处理本次新建且内容未改变的文件夹，人工改动和未知文件必须保留。整库迁移在写入前记录导入计划和待重建方向，按文件和方向保存进度。恢复时重新选择同一迁移包，保留等待写入期间发生的本地修改。索引写入失败时保留恢复记录。
 
+直接移动论文使用共享操作日志。撤销前验证目标文件身份和归属字段，沿用安全移动流程，把论文移回原方向并恢复归属字段。移动后的正文修改会随文件保留。
+
 PDF 更新和归档也通过共享服务记录操作。PDF 先备份旧文件与笔记，保存后校验内容，失败只恢复关联属性与原文入口；其他正文不整篇覆盖。归档保留原笔记备份，并在文件夹移动后继续同步归属、索引、颜色和阅读历史，失败在首页提供继续完成入口。仅符合独立论文文件夹格式的笔记可整目录归档。
 
+分享包的恢复计划先写文件，再补齐分类链接并重建方向表。补链沿用本地已有的方向归属。
+
+阅读草稿以论文路径和编辑字段保存，由 `src/paper-drafts.js` 串行合并。保存、取消或恢复当前章节时，其他章节的草稿仍保留。主副本及备份包含笔记原文，只保留在本机。
+
+AI 对话由 `src/ai/sessions.js` 按研究对象维护会话列表，在插件数据目录的 `ai-chats/` 原子保存独立记录。保存范围包含消息、草稿和来源定位。临时附件和读取授权只留在内存。该目录不随迁移包和发行模板复制。
+
+AI 笔记修改由模型提交文件内的目标编号和本轮证据，Pinakes 用原文快照生成前后对比。应用时校验磁盘与打开的编辑缓冲区，以 `vault.process` 完成单文件写入，原文备份保存在 `backups/ai-edit-*`。会话内撤销仅在笔记仍与应用结果一致时执行。预览使用 Obsidian 的工作区视图。 [Obsidian 工作区](https://docs.obsidian.md/plugins/ui/workspace)
+
 最近阅读与位置由 `src/reading-session.js` 保存到插件设置；`reading` 和 `importance` 仍只从 Markdown 获取。打开、恢复阅读不会自动改动阅读状态。阅读设置应保持本地个人数据，不写入模板或知识笔记。
+
+`src/paper-discovery.js` 把各方向的浏览进度和近期跳过路径保存到本库插件设置。首页预览和切换不写入阅读记录。仅在可选候选中使用阅读历史与已有的论文关系调整抽样权重，显示的关联对象来自索引中的显式关系。
 
 每日活跃度由 `src/activity-log.js` 记录在插件目录的 `activity.json` 和 `.bak` 中；这些是个人历史，不提交或复制到发行模板。统计按本地日期，启动扫描不回填活动，导入使用操作 ID 去重。笔记写入失败不计数，活跃度存储失败不能反过来把成功论文操作报成失败。首页只刷新热力图，不因统计更新重置推荐、搜索或滚动位置。
 
@@ -55,7 +67,7 @@ python3 tools/research_wiki.py rebuild-index wiki/ --apply
 
 `rebuild-index`、`scaffold`、`resync`、链接修复与批量关系工具默认预览，确认范围后使用 `--apply`。year/slug 改动通过 `resync` 同步文件名与链接。路径与 PDF 引用大小写必须和磁盘一致。
 
-标签取自 `tools/tag_vocabulary.yml`。关系语义来自 `tools/relation_vocabulary.yml`；新增关系需同步 schema 与 `src/main.js` 中的 `REL_KEYS`、`REL_META`，编译并测试。当前四类为 `extends`、`uses`、`competes`、`contradicts`；不能手写派生反向边。旧的 `sync-relations` 仅服务已停用的图谱插件。
+标签取自 `tools/tag_vocabulary.yml`。关系语义来自 `tools/relation_vocabulary.yml`；新增关系需同步 schema 与 `src/core/constants.js` 中的 `REL_KEYS`、`REL_META`，编译并测试。当前四类为 `extends`、`uses`、`competes`、`contradicts`；不能手写派生反向边。
 
 ## 模板与发布
 

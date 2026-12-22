@@ -360,14 +360,14 @@
       "source": null,
       "min": 1,
       "max": 5,
-      "default": 1,
+      "default": null,
       "applies_to": [
         "paper"
       ],
       "encode": "radius",
       "role": null,
       "required": false,
-      "description": "重要度；画布上球的大小"
+      "description": "重要度，缺省表示未评分；画布上球的大小"
     },
     {
       "id": "reading",
@@ -467,8 +467,8 @@
       ],
       "encode": null,
       "role": null,
-      "required": true,
-      "description": ""
+      "required": false,
+      "description": "原文 PDF 文件名，原文待补时可留空"
     },
     {
       "id": "tags",
@@ -533,6 +533,22 @@
       "role": null,
       "required": false,
       "description": ""
+    },
+    {
+      "id": "doi",
+      "type": "string",
+      "values": null,
+      "source": null,
+      "min": null,
+      "max": null,
+      "default": null,
+      "applies_to": [
+        "paper"
+      ],
+      "encode": null,
+      "role": null,
+      "required": false,
+      "description": "论文 DOI，用于跨方向查重"
     },
     {
       "id": "arxiv",

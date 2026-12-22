@@ -46,7 +46,12 @@ dist/
 wiki/.obsidian/plugins/*/data.json
 wiki/.obsidian/plugins/*/operations.json*
 wiki/.obsidian/plugins/*/backups/
+wiki/.trash/
+wiki/.obsidian/plugins/*/paper-drafts.json*
 installer/template/.obsidian/plugins/*/operations.json*
 installer/template/.obsidian/plugins/*/backups/
+installer/template/.obsidian/plugins/*/paper-drafts.json*
 wiki/.obsidian/plugins/pinakes-explorer/activity.json*
 installer/template/.obsidian/plugins/pinakes-explorer/activity.json*
+wiki/.obsidian/plugins/pinakes-explorer/ai-chats/
+installer/template/.obsidian/plugins/pinakes-explorer/ai-chats/

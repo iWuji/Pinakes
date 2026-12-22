@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
-const { fixture, click, openedModals } = require('./test-host.cjs');
+const { fixture, click, openGraph, openedModals, Element } = require('./test-host.cjs');
+const { directionPicker } = require('../src/components/directions.js');
 const model = require('../src/main.js');
 const { createLibraryService } = require('../src/library-service.js');
 const { createReadingSession } = require('../src/reading-session.js');
@@ -18,6 +19,170 @@ async function setup() {
 const target = 'papers/next/【索引】next.md';
 const tests = [];
 const test = (name, fn) => tests.push({ name, fn });
+
+test('Direction palette shows one branch at a time and only a selectable entry changes the value', async () => {
+  const branch = (name, child) => ({ path: name, label: name, searchLabel: name,
+    directions: [{ path: child, label: child, fullLabel: name + ' / ' + child, searchLabel: name + ' ' + child }] });
+  const one = branch('LLM4Rec', 'Tokenization');
+  const two = branch('DeepRec', 'Ranking');
+  const catalog = { domains: [one, two], other: [], byDomain: new Map([[one.path, one], [two.path, two]]),
+    byPath: new Map([one, two].flatMap(item => item.directions.map(dir => [dir.path, dir]))) };
+  const updates = [];
+  const picker = directionPicker(new Element(), catalog, { onChange: path => updates.push(path) });
+  const panel = picker.element.children[1];
+  const [search, columns] = panel.children;
+  const [primary, secondary] = columns.children;
+  picker.element.open = true;
+  picker.element.events.toggle();
+  assert.equal(primary.children.length, 2);
+  assert.equal(secondary.visible, false);
+  primary.children[0].events.pointerenter({ pointerType: 'mouse' });
+  assert.equal(secondary.children[0].attributes.title, 'Tokenization');
+  assert.equal(primary.children[0].attributes['aria-expanded'], 'true');
+  primary.children[1].events.focus();
+  assert.deepEqual(secondary.children.map(button => button.attributes.title), ['Ranking']);
+  assert.equal(primary.children[0].attributes['aria-expanded'], 'false');
+  assert.deepEqual(updates, []);
+  await secondary.children[0].click();
+  assert.deepEqual(updates, ['Ranking']);
+  assert.equal(picker.value, 'Ranking');
+  assert.equal(picker.element.open, false);
+  picker.element.open = true;
+  picker.element.events.toggle();
+  assert.equal(secondary.visible, false);
+  search.value = 'llm4rec token';
+  search.events.input();
+  assert.deepEqual(primary.children.map(button => button.attributes.title), ['LLM4Rec / Tokenization']);
+  const scope = directionPicker(new Element(), catalog, { includeDomains: true });
+  const [scopePrimary, scopeSecondary] = scope.element.children[1].children[1].children;
+  scopePrimary.children[0].events.pointerenter({ pointerType: 'mouse' });
+  assert.deepEqual(scopeSecondary.children.map(button => button.attributes.title), ['Tokenization']);
+  await scopePrimary.children[0].click();
+  assert.equal(scope.value, one.path);
+});
+
+test('Graph direction palette, views, inspector, and history retain the same node scope', async () => {
+  const f = await setup();
+  const graph = await openGraph(f.plugin);
+  const guide = graph.selected;
+  assert.equal(graph.graphMode, 'structure');
+  graph.renderGraphOptions();
+  const options = graph.graphOptionsEl.querySelectorAll('button').map(button => button.attributes['aria-label'] || button.textContent);
+  assert.deepEqual(options, ['图例', 'extends', 'uses', 'competes', 'contradicts']);
+  for (const type of ['hier', 'attr', 'plain']) {
+    graph.toggleGraphEdge(type);
+    assert.equal(graph.hiddenTypes.has(type), false);
+  }
+  assert.equal(graph.cardEl.classes.has('is-shown'), false);
+  const destination = graph.graphScope.element.querySelectorAll('button').find(button => button.attributes.title === 'Next');
+  assert.ok(destination);
+  await destination.click();
+  assert.equal(graph.selected, target);
+  assert.equal(graph.graphScope.value, target);
+  await graph.graphModeButtons.get('timeline').click();
+  assert.equal(graph.graphMode, 'timeline');
+  assert.equal(graph.selected, target);
+  graph.navigateGraph(-1);
+  assert.equal(graph.graphMode, 'structure');
+  assert.equal(graph.selected, target);
+  graph.navigateGraph(-1);
+  assert.equal(graph.selected, guide);
+  graph.selectNode(a);
+  assert.equal(graph.graphScope.value, 'papers/test/【索引】test.md');
+  assert.equal(graph.directoryName.textContent, 'a');
+  assert.equal(graph.directoryPanel.visible, false);
+  assert.equal(graph.directoryFold.textContent, '−');
+  graph.directoryCurrent.events.pointerenter({ pointerType: 'mouse' });
+  assert.equal(graph.directoryColumns[0].path, graph.graphScope.value);
+  assert.equal(graph.selected, a);
+  const directionNode = graph.index.nodes.get(graph.graphScope.value);
+  graph.directoryStart = directionNode.parent;
+  graph.renderTree();
+  const directionRow = graph.directoryColumns[0].element.children.find(row => row.attributes['data-path'] === directionNode.path);
+  directionRow.events.pointerenter({ pointerType: 'mouse' });
+  assert.equal(graph.directoryColumns[1].path, directionNode.path);
+  assert.equal(graph.selected, a);
+  assert.match(graph.cardBodyEl.querySelector('.pnx-graph-card-intro').textContent, /综述a/);
+  assert.equal(graph.cardBodyEl.querySelectorAll('details, button').length, 0);
+  assert.deepEqual(graph.cardActionsEl.querySelectorAll('button').map(button => button.textContent), ['聚焦', '打开卡片']);
+  graph.searchEl.value = 'does not exist';
+  graph.searchEl.events.input();
+  assert.ok(graph.treeEl.querySelector('.pnx-graph-tree-empty'));
+  assert.equal(graph.selected, a);
+  await graph.directoryFold.click();
+  assert.equal(graph.directoryFold.textContent, '+');
+  assert.equal(graph.directoryPanel.visible, false);
+  assert.equal(graph.directoryCurrent.visible, false);
+  await graph.directoryFold.click();
+  assert.equal(graph.directoryCurrent.visible, true);
+  assert.equal(graph.directoryPanel.visible, false);
+  await graph.cardFold.click();
+  assert.equal(graph.cardFold.textContent, '+');
+  assert.equal(graph.cardEl.classes.has('is-collapsed'), true);
+  assert.equal(graph.cardFoldTitle.textContent, 'a');
+  await graph.cardFold.click();
+  assert.equal(graph.cardFold.textContent, '−');
+  await click(graph, '打开卡片');
+  assert.equal(f.plugin.browseModal.initialPath, a);
+  await f.plugin.browseModal.opened;
+  await f.plugin.browseModal.close();
+  f.contents.set(a, model.patchScalarField(f.contents.get(a), 'title', '"Refreshed title"'));
+  f.plugin.library.invalidateRecord(f.app.vault.getAbstractFileByPath(a));
+  let fittedTitle;
+  graph.fitView = () => { fittedTitle = graph.index.nodes.get(a).title; };
+  const fit = graph.contentEl.querySelectorAll('div').find(control => control.attributes['aria-label'] === '适配视图');
+  await fit.click();
+  assert.equal(fittedTitle, 'Refreshed title');
+  assert.equal(graph.selected, a);
+  let askedContext;
+  f.plugin.revealAiChat = async () => { askedContext = f.plugin.readAiContext(); };
+  graph.focusNode(b);
+  await click(graph, '问 AI');
+  assert.equal(askedContext.type, 'paper');
+  assert.equal(askedContext.path, b);
+  graph.selectNode(target);
+  await click(graph, '问 AI');
+  assert.equal(askedContext.type, 'direction');
+  assert.equal(askedContext.path, target);
+});
+
+test('Graph preview resizes from the west, north and corners, and moves from its center grip', async () => {
+  const f = await setup();
+  const graph = await openGraph(f.plugin);
+  graph.selectNode(a);
+  const card = graph.cardEl;
+  graph.stageEl.getBoundingClientRect = () => ({ left: 10, top: 20, width: 600, height: 400 });
+  card.getBoundingClientRect = () => ({ left: 10 + (parseFloat(card.style.left) || 130), top: 20 + (parseFloat(card.style.top) || 110),
+    width: parseFloat(card.style.width) || 280, height: parseFloat(card.style.height) || 150 });
+  const handles = card.children.filter(child => child.classes.has('pnx-card-resize'));
+  assert.deepEqual(handles.map(child => child.attributes['data-edge']), ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw']);
+  const handle = edge => handles.find(child => child.attributes['data-edge'] === edge);
+  const drag = (target, dx, dy, cancel = false) => {
+    const event = { button: 0, pointerId: 1, clientX: 100, clientY: 100, preventDefault() {}, stopPropagation() {} };
+    target.setPointerCapture = () => {};
+    target.hasPointerCapture = () => true;
+    target.releasePointerCapture = () => {};
+    target.removeEventListener = name => { delete target.events[name]; };
+    target.events.pointerdown(event);
+    const end = { ...event, clientX: 100 + dx, clientY: 100 + dy };
+    target.events.pointermove(end);
+    if (cancel) target.events.pointercancel({ ...end, type: 'pointercancel' });
+    else target.events.pointerup({ ...end, type: 'pointerup' });
+  };
+  const frame = () => [f.plugin.settings.cardPos.x, f.plugin.settings.cardPos.y, f.plugin.settings.cardSize.w, f.plugin.settings.cardSize.h];
+  drag(handle('w'), -40, 0);
+  assert.deepEqual(frame(), [90, 110, 320, 150]);
+  drag(handle('n'), 0, -30);
+  assert.deepEqual(frame(), [90, 80, 320, 180]);
+  drag(handle('se'), 1000, 1000);
+  assert.deepEqual(frame(), [90, 80, 506, 316]);
+  drag(handle('se'), -60, -60);
+  drag(graph.cardHeadEl, -20, -20);
+  assert.deepEqual(frame(), [70, 60, 446, 256]);
+  drag(handle('nw'), -30, -20, true);
+  assert.deepEqual(frame(), [70, 60, 446, 256]);
+  assert.deepEqual([card.style.left, card.style.top, card.style.width, card.style.height], ['70px', '60px', '446px', '256px']);
+});
 
 test('Continue reading restores Browse scroll and leaves reading status unchanged', async () => {
   const f = await setup();
@@ -164,10 +329,10 @@ test('List selection persists across filters; archive requires explicit confirma
   await click(list, '选择全部 2 条结果'); assert.equal(list.selectedPapers.size, 2);
   list.search.value = '简介a'; list.search.events.input(); assert.equal(list.visibleEntries.length, 1);
   assert.equal(list.selectedPapers.size, 2);
-  await click(list, '归档所选论文'); const modal = openedModals.at(-1);
+  await click(list, '移动到方向'); const modal = openedModals.at(-1);
   assert.ok(f.contents.has(a)); assert.ok(f.contents.has(b));
   await click(modal, 'Next');
-  await click(modal, '确认归档');
+  await click(modal, '确认移动');
   assert.ok(f.contents.has(a.replace('/test/', '/next/'))); assert.ok(f.contents.has(b.replace('/test/', '/next/')));
   assert.equal(list.selectedPapers.size, 0); await click(modal, '关闭');
 });
@@ -376,32 +541,67 @@ test('Batch selection reports all matching results and selections hidden by filt
   await click(list, '只保留当前结果'); assert.equal(list.archive.disabled, true);
 });
 
-test('Paper card shows the venue as a read-only chip; it can be changed only in edit mode', async () => {
+test('The card keeps four menu actions, edits tags and autosaves an empty reading note', async () => {
+  const f = await setup();
+  f.plugin.openBrowse(a);
+  const card = f.plugin.browseModal;
+  await card.opened;
+  const menu = f.plugin.paperActions(a, { card: true });
+  assert.deepEqual(Array.from(menu.filter(Boolean), item => item[0]), ['加入专题', '复制引用', '在文件夹中显示', '删除论文']);
+  const first = await f.plugin.updatePaperTags(a, { add: ['repro', 'repro'] });
+  assert.equal(first.filter(tag => tag === 'repro').length, 1);
+  let undo;
+  f.plugin.offerUndo = (_message, action) => { undo = action; };
+  await f.plugin.updatePaperTags(a, { remove: 'repro' });
+  assert.equal(model.parseFrontmatter(f.contents.get(a)).tags.includes('repro'), false);
+  await undo();
+  assert.ok(model.parseFrontmatter(f.contents.get(a)).tags.includes('repro'));
+
+  f.contents.set(a, f.contents.get(a).split('## 我的批注与 Open debates')[0]);
+  await card.showPaper(card.file);
+  await click(card, '记录你的想法…');
+  const notes = card.sections.notes.input;
+  notes.value = '原地写下的新想法';
+  notes.events.input();
+  await notes.events.blur();
+  assert.match(model.browseNoteSnapshot(f.contents.get(a)).notes, /原地写下的新想法/);
+  assert.equal(card.editing, 'notes');
+  assert.equal(card.status.textContent, '');
+  await card.close();
+});
+
+test('Paper card shows one publication label and edits the venue inline', async () => {
   const f = await setup();
   f.contents.set(a, model.patchScalarField(f.contents.get(a), 'venue', '"WWW 2025"'));
   const node = model.buildWikiIndex([{ path: a, basename: '【2026】a', content: f.contents.get(a) }]).nodes.get(a);
   assert.equal(node.venue, 'WWW 2025');
   f.plugin.openBrowse(a); const card = f.plugin.browseModal; await card.opened;
-  assert.equal(card.venueEl.children[0].textContent, 'WWW 2025');
+  assert.equal(card.venueEl.textContent, 'WWW 2025');
   assert.equal(card.metadata.visible, false);
   const list = await f.plugin.activateLibrary('papers');
   const text = row => row.textContent + row.children.map(text).join('|');
   assert.match(text(list.list.children.find(row => row.children.some(c => c.tag === 'button' && c.textContent === 'a'))), /WWW 2025/);
   assert.doesNotMatch(text(list.list.children.find(row => row.children.some(c => c.tag === 'button' && c.textContent === 'b'))), /WWW 2025/);
   // Leaving edit mode through "保存并预览" saves the typed venue.
-  await require('./test-host.cjs').clickMenu(card, '更多操作', '编辑');
-  assert.equal(card.metadata.visible, true);
-  card.venueInput.value = 'KDD 2026'; card.venueInput.events.input(); await click(card, '保存修改');
+  await click(card, '编辑发表信息');
+  assert.equal(card.venueInput.visible, true);
+  assert.equal(card.titleInput.visible, false);
+  card.venueInput.value = 'KDD 2026'; card.venueInput.events.input(); await card.venueInput.events.blur();
   assert.equal(model.parseFrontmatter(f.contents.get(a)).venue, 'KDD 2026');
-  assert.deepEqual([card.metadata.visible, card.venueEl.children[0].textContent], [false, 'KDD 2026']);
+  assert.deepEqual([card.metadata.visible, card.venueEl.textContent], [false, 'KDD 2026']);
   assert.ok(f.contents.get(a).includes('不可覆盖的方法a')); assert.equal(model.parseFrontmatter(f.contents.get(a)).reading, '未读');
   // "放弃修改" restores what was on disk.
-  await require('./test-host.cjs').clickMenu(card, '更多操作', '编辑'); card.venueInput.value = 'SIGIR 2030'; await click(card, '放弃修改');
+  await click(card, '编辑发表信息');
+  card.venueInput.value = 'SIGIR 2030';
+  let escapeCaptured = false;
+  await card.keyWindow.dispatchEvent({ type: 'keydown', key: 'Escape', target: card.venueInput, preventDefault() {}, stopImmediatePropagation() { escapeCaptured = true; } });
+  assert.equal(escapeCaptured, true);
+  assert.equal(card.closed, false);
   assert.deepEqual([card.venueInput.value, model.parseFrontmatter(f.contents.get(a)).venue], ['KDD 2026', 'KDD 2026']);
   // Blanking keeps an empty property so it can be filled in later; an unchanged value writes nothing.
-  await require('./test-host.cjs').clickMenu(card, '更多操作', '编辑'); card.venueInput.value = '   '; card.venueInput.events.input(); await click(card, '保存修改');
+  await click(card, '编辑发表信息'); card.venueInput.value = '   '; card.venueInput.events.input(); await card.venueInput.events.blur();
   assert.equal(model.parseFrontmatter(f.contents.get(a)).venue, '');
-  assert.equal(card.venueEl.children.length, 0);
+  assert.equal(card.venueEl.textContent, '2026');
   const cleared = f.contents.get(a); card.venueInput.value = ''; await card.saveMetadata(); assert.equal(f.contents.get(a), cleared);
   await card.close();
 });

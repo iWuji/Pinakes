@@ -1,7 +1,9 @@
 "use strict";
 
 const { directionCatalog, directionPicker } = require("./components/directions.js");
-const { entityLabel } = require("./components/entity-labels.js");
+const { entityLabel, paperDisplayTitle, paperAuthorByline, paperPublication } = require("./components/entity-labels.js");
+const { attachSegmentedIndicator } = require("./components/segmented-control.js");
+const { bindPdfDrop } = require("./components/direct-actions.js");
 const { createAddPaperModal } = require("./modals/add-paper-modal.js");
 /*
  * Pinakes —— 逐层进入的关系图谱(左树右图;卡片里「进入」看下一层、「回到上层」返回)
@@ -23,7 +25,18 @@ try { obsidian = require("obsidian"); } catch (e) { /* node 测试环境,没有 
 let adapters = null;
 try { adapters = require("./adapters.js"); } catch (e) { adapters = null; }
 const { openBundleModal } = require("./modals/bundle-modal.js");
-const { openAiGuide } = require("./modals/ai-guide-modal.js");
+const { openAiGuide, openPaperAiTask } = require("./modals/ai-guide-modal.js");
+const { paperAiContext } = require("./ai-instructions.js");
+const { AI_CHAT_VIEW_TYPE, createAiChatView } = require("./views/ai-chat-view.js");
+const { AI_EDIT_VIEW_TYPE, createAiEditView } = require("./views/ai-edit-view.js");
+const { createAiProvider, aiProviderVersion } = require("./ai/provider.js");
+const { GENERAL, contextKey, libraryContext, nodeContext, fileContext } = require("./ai/context.js");
+const { createChatSessions } = require("./ai/sessions.js");
+const { buildChatTurn } = require("./ai/context-builder.js");
+const { noteEditPlan, wantsNoteEdit, wantsFullPaper } = require("./ai/note-edits.js");
+const { indexPdf, renderPdfPageImage } = require("./ai/pdf-reading.js");
+const { loadCustomSkills, mergeSkills } = require("./ai/skills.js");
+const { openSaveAiReply } = require("./ai/save-reply.js");
 const { openLibraryCheck } = require("./modals/library-check-modal.js");
 const { openManagementDialog } = require("./modals/management-dialog.js");
 const { openResearchAction } = require("./modals/research-note-modal.js");
@@ -32,7 +45,11 @@ const { createLibraryView } = require("./views/library-view.js");
 const { createPaperCardModal } = require("./modals/paper-card-modal.js");
 const { createLibraryService } = require("./library-service.js");
 const { createReadingSession } = require("./reading-session.js");
-const { createPaperSearch } = require("./paper-search.js");
+const { createPaperDiscovery, discoveryInput, pickBrowsePaper } = require("./paper-discovery.js");
+const { createPaperDrafts, editConflict } = require("./paper-drafts.js");
+const { GRAPH_VIEWS, graphPerspective, timelineLayout, repelNodes } = require("./graph-views.js");
+const { markdownHeadings } = require("./markdown-headings.js");
+const { createPaperSearch, findSearchLine, paperOverviewExcerpt } = require("./paper-search.js");
 const { createActivityLog } = require("./activity-log.js");
 
 // 主图仍以 docs/pinakes-cover.svg 为真源；构建时内嵌，安装不增加附件。
@@ -45,1626 +62,36 @@ try {
   homeArtwork = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(illustration);
 } catch (e) { /* Node 源码测试没有 SVG loader；文字和首页操作仍可使用。 */ }
 
-/* ======================= 常量 ======================= */
-
-// 4 类关系。语义定义与判据在 wiki/AGENTS.md §3.1;机器可读真源是 tools/relation_vocabulary.yml,
-// 这里是渲染副本(颜色/标签),改动必须同步 —— test.js 有断言盯着两者一致。
-const REL_KEYS = ["extends", "uses", "competes", "contradicts"];
-
-// 颜色/中文名与 tools/relation_vocabulary.yml 保持一致(词表是权威,这里只是渲染副本)
-// 颜色取 Okabe-Ito 色盲安全调色板(Okabe & Ito, Color Universal Design;Wong, Nature Methods 2011):
-// 关系线的红/紫在色觉障碍(以及小尺寸/低饱和打印)下最容易混,这三个值是最经得起检验的一组。
-// 与 tools/relation_vocabulary.yml 的 color 保持一致 —— 改一处必改另一处。
-const REL_META = {
-  extends:     { label: "extends", color: "#56B4E9", symmetric: false },   // sky blue
-  uses:        { label: "uses", color: "#009E73", symmetric: false },   // bluish green
-  competes:    { label: "competes", color: "#D55E00", symmetric: true  },   // vermillion
-  contradicts: { label: "contradicts", color: "#CC79A7", symmetric: true  },   // reddish purple
-};
-// 编辑模式工具栏里的第一项:无类型的普通链接(灰色,不进 frontmatter 关系字段)
-
-// 阅读状态(未读/在读/精读)。用户可在详情卡里加自定义状态,存进插件 data.json;
-// alpha 决定节点填充透明度,color 决定状态环的颜色。
-// 取值直接用中文:笔记属性面板里显示、选择、搜索都是它,不再有英文 key ↔ 中文 label 的映射
-const READING_DEFAULTS = [
-  { key: "未读", label: "未读", color: "#8B949E" },   // 灰:还没碰
-  { key: "在读", label: "在读", color: "#D29922" },   // 橙:手上正在啃
-  { key: "已读", label: "已读", color: "#4C8DFF" },   // 蓝:翻过一遍
-  { key: "精读", label: "精读", color: "#3FB950" },   // 绿:吃透了
-];
-const READING_UNREAD = "未读";
-// 重要性 1–5:数字 → 节点半径(1 = 默认最小,5 = 最大)
-const IMPORTANCE_MIN = 1;
-const IMPORTANCE_MAX = 5;
-/**
- * 正文里的笔记间链接(basename 列表)。用于把「默认链接」也画成图上的边:
- * 只认指向 .md 的 markdown 链接与 [[wikilink]],跳过 PDF 与自链。
- */
-function bodyNoteLinks(text, selfBasename) {
-  const body = text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
-  const out = [];
-  // 目标可以是 `path.md` 或 `<path with space.md>` —— 【Deep Research】这类名字里就有空格,
-  // 只认前者会静默漏掉一整批「专题页 → 论文」的边。
-  for (const m of body.matchAll(/\]\((?:<([^>]*?\.md)(?:[#?][^>]*)?>|([^)\s]*?\.md)(?:[#?][^)]*)?)\)/g)) {
-    const raw = m[1] !== undefined ? m[1] : m[2];
-    const base = raw.split("/").pop().replace(/\.md$/, "");
-    if (base && base !== selfBasename) out.push(base);
-  }
-  for (const m of body.matchAll(/\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g)) {
-    const base = m[1].trim();
-    if (!base || base === selfBasename || /\.pdf$/i.test(base)) continue;
-    out.push(base);
-  }
-  return [...new Set(out)];
-}
-
-/**
- * 某个二级小节里的 wikilink(返回 basename 列表)。
- *
- * 用途:**域(大类别)是索引笔记而不是文件夹**(2026-10-13 定),`papers/【索引】llm4rec.md`
- * 与 `papers/llm4rec-01-…/` 在目录树上毫无父子关系 —— 这层层级只能从笔记正文里读:
- * 域索引笔记的 `## 方向` 列出它的方向,根笔记的 `## 大类别` 列出各个域。
- */
-function sectionNoteLinks(text, headings) {
-  const body = text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
-  // 一篇笔记可以有多个层级小节(如 papers 容器:## 大类别 + ## 待归档),
-  // 每个都要读 —— 只取第一个会让后面的分区从树上消失。
-  const out = [];
-  for (const h of headings) {
-    const re = new RegExp("^" + h + "[ \\t]*$", "m");
-    const m = re.exec(body);
-    if (!m) continue;
-    const rest = body.slice(m.index + m[0].length);
-    const next = rest.search(/^##[ \t]/m);
-    for (const link of extractWikilinks(next < 0 ? rest : rest.slice(0, next))) {
-      if (!out.includes(link)) out.push(link);
-    }
-  }
-  return out;
-}
-
-// 方向索引里的论文列表 = 一张表(2026-10-13 起):论文 / 年份 / 关键词 / 简介。
-// 与 tools/research_wiki.py 的 INDEX_COLUMNS / index_header() 必须逐字节一致(见下面的测试)。
-const INDEX_COLUMNS = ["论文", "年份", "关键词", "简介"];
-function tableCell(value) {
-  return String(value == null ? "" : value).replace(/\|/g, "\\|").replace(/\n/g, " ").trim();
-}
-function indexTableHeader(columns) {
-  const cols = (columns && columns.length ? columns : INDEX_COLUMNS);
-  return "| " + cols.join(" | ") + " |\n" +
-    "| " + cols.map(() => "---").join(" | ") + " |";
-}
-
-/**
- * 生成方向索引的 `## 论文` 段落(与 research_wiki.py rebuild-index 同格式,
- * 见 wiki/AGENTS.md §5:一张四列表 —— 论文(链接)/ 年份 / 关键词 / 简介,按文件夹名字母序)。
- * 拖动换方向后插件用它就地重建索引,免得留一堆 index-stale;
- * test.js 里拿真库逐字节比对过,格式漂了会立刻红。
- */
-function buildIndexSection(indexNode, nodes, columns) {
-  // 排序键 = 文件夹名去掉 【年份】 前缀,与 rebuild-index 的
-  // key=lambda p: re.sub(r"^【\\d+】", "", p.name) 一致(按整个文件名排会先按年份分组,顺序就错了)
-  const sortKey = (b) => b.replace(/^【\d+】/, "");
-  const kids = indexNode.children.map((p) => nodes.get(p))
-    .filter((n) => n && n.kind === "paper")
-    .sort((a, b) => {
-      const ka = sortKey(a.basename), kb = sortKey(b.basename);
-      return ka < kb ? -1 : ka > kb ? 1 : 0;
-    });
-  const entries = kids.map((k) => {
-    const title = tableCell(k.title || k.basename);
-    const year = tableCell(k.year);
-    const tags = (k.tags || []).map((t) => "`#" + t + "`").join(" ");
-    return `| [${title}](${k.basename}/${k.basename}.md) | ${year} | ${tags} | ${tableCell(k.summary)} |`;
-  });
-  return "## 论文\n\n" + indexTableHeader(columns) + "\n" + entries.join("\n") + "\n";
-}
-
-/**
- * 颜色解析:`#rgb` / `#rrggbb` / `rgb(r,g,b)` / `rgba(r,g,b,a)` 都认。
- * Obsidian 的 CSS 变量(如 --background-primary)在不同主题里写法不一,只认 #rrggbb
- * 会算出 NaN → 无效颜色。解析不出来返回 null,由调用方兜底。
- */
-function parseColor(s) {
-  const v = String(s || "").trim();
-  if (v.startsWith("#")) {
-    if (v.length === 4) return [1, 2, 3].map((i) => parseInt(v[i] + v[i], 16));
-    if (v.length >= 7) return [1, 3, 5].map((i) => parseInt(v.slice(i, i + 2), 16));
-    return null;
-  }
-  const m = v.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
-  if (m) return [1, 2, 3].map((i) => Math.round(Number(m[i])));
-  return null;
-}
-
-/** 两个颜色按 t 混合(t=0 取 a,1 取 b)。把类别色往背景方向"退一步"用。
- *  任一端解析不出来就原样返回 a —— 宁可颜色不柔化,也不能画出无效色。 */
-function mixHex(a, b, t) {
-  const pa = parseColor(a), pb = parseColor(b);
-  if (!pa || !pb || !pa.every(Number.isFinite) || !pb.every(Number.isFinite)) return a;
-  const mix = pa.map((v, i) => Math.round(v + (pb[i] - v) * t));
-  return "#" + mix.map((v) => Math.max(0, Math.min(255, v)).toString(16).padStart(2, "0")).join("");
-}
-
-/**
- * 初始布局(纯函数,可测):BFS 分层 → 同方向聚簇 → 按深度摆到环上。
- * 当前层的根固定在原点(它是这一屏的中心,局部图谱的通行做法);其余节点若上一轮有坐标就沿用
- * (重进入时不跳)。**注意别在这返回的字面量里写重复键** —— 曾经 x/y/fixed 各写两遍,
- * 后者覆盖前者,坐标变 undefined → 位置全 NaN → 整张图消失。
- */
-function layoutNodes(sub, opts = {}) {
-  const prev = opts.prev || new Map();
-  const adj = new Map();
-  for (const e of sub.edges) {
-    if (!adj.has(e.src)) adj.set(e.src, []);
-    if (!adj.has(e.dst)) adj.set(e.dst, []);
-    adj.get(e.src).push(e.dst);
-    adj.get(e.dst).push(e.src);
-  }
-  const depth = new Map([[sub.root, 0]]);
-  let frontier = [sub.root];
-  while (frontier.length) {
-    const next = [];
-    for (const p of frontier) {
-      for (const q of adj.get(p) || []) {
-        if (!depth.has(q)) { depth.set(q, depth.get(p) + 1); next.push(q); }
-      }
-    }
-    frontier = next;
-  }
-  const byDepth = new Map();
-  for (const n of sub.nodes) {
-    const d = depth.get(n.path) ?? 3;
-    if (!byDepth.has(d)) byDepth.set(d, []);
-    byDepth.get(d).push(n);
-  }
-  const out = [];
-  for (const [d, group] of [...byDepth.entries()].sort((a, b) => a[0] - b[0])) {
-    // 同方向的排在一起,受力后自然聚簇
-    const clusters = new Map();
-    for (const n of group) {
-      const key = n.direction || "_";
-      if (!clusters.has(key)) clusters.set(key, []);
-      clusters.get(key).push(n);
-    }
-    const flat = [...clusters.values()].flat();
-    const R = d === 0 ? 0 : 130 * d + 40;
-    flat.forEach((n, i) => {
-      const p = prev.get(n.path);
-      const ang = (i / Math.max(flat.length, 1)) * Math.PI * 2;
-      const isRoot = n.path === sub.root;
-      const isGhost = sub.ghosts && sub.ghosts.has(n.path);
-      out.push({
-        id: n.path,
-        node: n,
-        x: isRoot ? 0 : (p ? p.x : Math.cos(ang) * R + (Math.random() - 0.5) * 12),
-        y: isRoot ? 0 : (p ? p.y : Math.sin(ang) * R + (Math.random() - 0.5) * 12),
-        vx: 0,
-        vy: 0,
-        fixed: isRoot,
-        r: isGhost ? 4.5
-          : isContainerNode(n, sub.schema || DEFAULT_SCHEMA) ? radiusForIndex(n.descCount)
-          : radiusForImportance(n.importance),
-      });
-    });
-  }
-  return out;
-}
-
-/** 标签框是否和已放置的不相撞(留 gap 间隙)—— 贪心避让,保证文字不叠 */
-function labelFits(box, placed, gap = 2) {
-  return !placed.some((b) =>
-    box.x < b.x + b.w + gap && box.x + box.w + gap > b.x &&
-    box.y < b.y + b.h + gap && box.y + box.h + gap > b.y);
-}
-
-function radiusForImportance(importance) {
-  const n = Math.min(Math.max(importance || IMPORTANCE_MIN, IMPORTANCE_MIN), IMPORTANCE_MAX);
-  // 面积 ∝ 重要性:半径走 sqrt,1→5.5 … 5→10(线性的半径会让高分球显得过大)
-  return 5.5 + 4.5 * Math.sqrt((n - IMPORTANCE_MIN) / (IMPORTANCE_MAX - IMPORTANCE_MIN));
-}
-
-/** 索引/容器节点的半径:按后代篇数开方,并夹在 [8,14] —— 它是锚点,但不能压过论文 */
-function radiusForIndex(descCount) {
-  return Math.min(8 + 2.2 * Math.sqrt(Math.min(descCount || 0, 60) / 10), 14);
-}
-const UNREAD = READING_DEFAULTS[0];  // 默认档
-// 新标签/新状态的默认配色(取完了就循环用)
-const CHIP_PALETTE = ["#4C8DFF", "#E5534B", "#3FB950", "#A371F7", "#D29922",
-  "#00BCD4", "#FF8CE2", "#8BC14A", "#A863AE", "#E91EB3"];
-
-// 派生反向边的叫法(只用于详情卡里的入边标签;画布上不画重复的反向线)
-const INVERSE_LABEL = {
-  extends: "extended-by", uses: "used-by",
-  competes: "competes", contradicts: "contradicts",
-};
-
-const HIER_TYPE = "hier";   // 索引 → 论文 的目录层级线
-const ATTR_TYPE = "attr";   // ego 图里 论文 → 所属方向索引 的归属线
-const HIER_COLOR = "#6E7681";
-// Ideas 的进度档。**与论文的 `reading` 分开**:论文是"读到哪了",想法是"做到哪了"。
-// 依据:Stage-Gate(Cooper) 的核心是阶段之间有 go/kill 闸门 —— 所以除推进档,还要有"废弃/搁置"
-// 这类出口;TRL 的教训是档位别太多(9 级在个人知识库里没法用)。投稿流水线决定中间三档。
-const IDEA_STAGES = [
-  { key: "待做",   label: "待做",   color: "#8B949E" },   // 灰:记下来了,还没动
-  { key: "在做",   label: "在做",   color: "#E69F00" },   // 橙:正在推进
-  { key: "已成稿", label: "已成稿", color: "#56B4E9" },   // 天蓝:实验/写作完成,待投
-  { key: "已投稿", label: "已投稿", color: "#0072B2" },   // 深蓝:under review
-  { key: "已发表", label: "已发表", color: "#009E73" },   // 绿:accepted / published
-  { key: "废弃",   label: "废弃",   color: "#D55E00" },   // 朱红:决定不做(留档不删)
-];
-const STAGE_FIELD = "stage";
-
-// 子方向(frontmatter 字段,替代原先写在正文里的链接):wikilink 数组,指向别的方向索引
-const SUB_DIRS_FIELD = "sub_directions";
-// ── 画布视觉参数(集中一处,调手感只改这里)──────────────────────────
-// 节点填充去饱和:与背景混合的比例。0 = 满饱和,1 = 完全融进背景。
-// 之前给到 0.32 太淡 —— 节点一淡,饱和的关系线反而显得最重,整体失去平衡。
-// 节点就是**你配的类别色,满不透明**(见 .obsidian/graph.json 的 colorGroups)——
-// 这是最经得起看的默认:颜色是用户自己选的,不该被工具悄悄冲淡。
-// "轻重对比"不靠整体调淡,而靠**压暗非焦点 + 焦点发光**(hover/focus/邻居才是亮的那一圈)。
-// 想手动调:把 NODE_ALPHA 降到 0.9 左右会轻一点,升到 1 就是现在这样。
-const NODE_SOFTEN = 0;         // 不去饱和(0 = 就用调色板原色)
-const NODE_ALPHA = 1;          // 填充不透明
-const GHOST_SOFTEN = 0.45;     // 子树外"幽灵"节点:明显更淡,和"属于这块"的区分开
-const GHOST_ALPHA = 0.5;
-// 边的视觉权重阶梯(从重到轻):关系 > 默认链接 > 归属 > 层级。
-// 「默认链接」是正文里实打实写的关联,不能画得比结构线还虚;虚线的"虚"靠**长虚线**表达,
-// 不靠把透明度压到看不见。
-const EDGE_ALPHA = { rel: 0.45, relHover: 0.6, plain: 0.42, attr: 0.3 };
-const EDGE_WIDTH = { rel: 1.35, relHover: 1.9, other: 1 };
-const EDGE_ALPHA_HIER = 0.16;   // 层级线:极淡 —— 它是结构底噪,不该撑成"蜘蛛网"(树里已经表达了归属)
-const EDGE_WIDTH_HIER = 0.8;
-// 力导向参数:层级弹簧短(论文贴着索引)、关系弹簧略短(相关的聚一起)、斥力收敛、向心略强
-const REST_LEN = { hier: 60, attr: 90, rel: 130 };
-const REPULSION = 2100;
-const CENTER_PULL = 0.008;
-// 无类型链接(正文里的普通笔记间链接)在图上画成中性灰虚线
-const PLAIN_TYPE = "plain";
-const PLAIN_COLOR = "#B0B6BD";
-// 索引/容器节点统一灰色(不再像论文那样染方向色)
-const INDEX_COLOR = "#9AA0A6";
-const ATTR_COLOR = "#8B949E";
-
-// 这些目录/文件不是知识内容,不进树(SKIP_FILES 按 basename 比较,不含扩展名)
-const SKIP_DIRS = new Set([".obsidian", "_dashboards", "_templates"]);
-const SKIP_FILES = new Set(["AGENTS", "log"]);
-// 文件夹的代表笔记:索引笔记或专题报告
-const REP_RE = /^(【索引】|【Deep Research】)/;
-
-/**
- * Schema 兜底：正常情况下由 `wiki/_schema/.compiled.json` 提供（tools/pinakes.py 编译）。
- * 这里只保留**与旧行为等价**的最小定义，保证 schema 文件缺失时插件照常工作。
- */
-const DEFAULT_SCHEMA = {
-  scan: {
-    skip_dirs: [...SKIP_DIRS],
-    skip_files: [...SKIP_FILES],
-    rep_patterns: ["^【索引】", "^【Deep Research】"],
-  },
-  kinds: {
-    root: { children_sections: ["## 大类别"], default_depth: "full" },
-    library: { children_sections: ["## 大类别", "## 待归档"], default_depth: "full", root_dir: "papers", member_kind: "domain" },
-    domain: { children_section: "## 方向", default_depth: "full", root_dir: "papers", member_kind: "direction" },
-    direction: { children_section: "## 论文", default_depth: "full", root_dir: "papers", member_kind: "paper", index_columns: INDEX_COLUMNS },
-    partition: { children_section: "## 论文", default_depth: "full", root_dir: "papers", member_kind: "paper" },
-    paper: { default_depth: "full", leaf: true, root_dir: "papers", status_field: "reading" },
-    topic_library: { children_section: null, default_depth: "full", root_dir: "deep-research", member_kind: "topic" },
-    topic_package: { children_section: null, default_depth: "full", root_dir: "deep-research", member_kind: "topic" },
-    topic: { default_depth: "full", leaf: true, root_dir: "deep-research" },
-    idea_library: { children_section: null, default_depth: "full", root_dir: "ideas", member_kind: "idea" },
-    idea_package: { children_section: null, default_depth: "full", root_dir: "ideas", member_kind: "idea" },
-    idea: { default_depth: "full", leaf: true, root_dir: "ideas", status_field: "stage" },
-  },
-  detect: [
-    { kind: "root", path_regex: "^【索引】[^/]+\\.md$" },
-    { kind: "library", path_regex: "^papers/【索引】papers\\.md$" },
-    { kind: "domain", path_regex: "^papers/【索引】[^/]+\\.md$" },
-    { kind: "partition", path_regex: "^papers/_unfiled/【索引】[^/]+\\.md$" },
-    { kind: "direction", path_regex: "^papers/[^/]+/【索引】[^/]+\\.md$" },
-    { kind: "paper", path_regex: "^papers/[^/]+/【\\d{4}】[^/]+/【\\d{4}】[^/]+\\.md$" },
-    { kind: "topic_library", path_regex: "^deep-research/【索引】[^/]+\\.md$" },
-    { kind: "topic_package", path_regex: "^deep-research/.+/【索引】[^/]+\\.md$" },
-    { kind: "topic", path_regex: "^deep-research/.+/【Deep Research】[^/]+\\.md$" },
-    { kind: "idea_library", path_regex: "^ideas/【索引】[^/]+\\.md$" },
-    { kind: "idea_package", path_regex: "^ideas/.+/【索引】[^/]+\\.md$" },
-    { kind: "idea", path_regex: "^ideas/【idea】[^/]+\\.md$" },
-    { kind: "idea", path_regex: "^ideas/.+/【idea】[^/]+\\.md$" },
-  ],
-  fields: [],
-  deprecated: [],
-  unknown: { policy: "collect", promote_hint_after: 3 },
-};
-
-/** 从 schema 的 detect 规则推断路径 kind（无 schema 时返回 null）。 */
-function kindOfPath(schema, path) {
-  for (const rule of (schema && schema.detect) || []) {
-    if (!rule.path_regex) continue;
-    try {
-      if (new RegExp(rule.path_regex).test(path)) return rule.kind;
-    } catch (e) { /* 忽略坏正则 */ }
-  }
-  return null;
-}
-
-/** 某个 kind 用哪几节列子节点（一个容器可以有多节，如 `## 大类别` + `## 待归档`）。 */
-function isContainerNode(node, schema = DEFAULT_SCHEMA) {
-  if (!node) return false;
-  if ((node.children || []).length > 0) return true;
-  const spec = schema.kinds && schema.kinds[node.kind];
-  return spec ? spec.leaf !== true : false;
-}
-
-function isPaperContainer(node, schema = DEFAULT_SCHEMA) {
-  if (!node) return false;
-  const spec = schema.kinds && schema.kinds[node.kind];
-  return isContainerNode(node, schema) && (["direction", "partition"].includes(node.kind) || spec?.member_kind === "paper");
-}
-
-function sectionsForKind(schema, kind) {
-  const spec = schema && schema.kinds && schema.kinds[kind];
-  if (!spec) return [];
-  if (Array.isArray(spec.children_sections)) return spec.children_sections.filter(Boolean);
-  return spec.children_section ? [spec.children_section] : [];
-}
-
-/** kind 的行为声明（ENTITY_MODEL.md §3.1）：schema 说什么,插件呈现什么。
- *  status_field = 进度轴字段(详情卡/树徽标那一行);root_dir = 实体树所在的顶层目录。
- *  没登记的 kind 两个都返回 null —— UI 上就是「没有状态行/不参与方向类操作」。 */
-function statusFieldOf(schema, kind) {
-  const spec = schema && schema.kinds && schema.kinds[kind];
-  return (spec && spec.status_field) || null;
-}
-function rootDirOf(schema, kind) {
-  const spec = schema && schema.kinds && schema.kinds[kind];
-  return (spec && spec.root_dir) || null;
-}
-/** schema 里登记过的全部顶层目录(去重、按首次出现序)。 */
-function rootDirsOf(schema) {
-  const out = [];
-  for (const spec of Object.values((schema && schema.kinds) || {})) {
-    if (spec && spec.root_dir && !out.includes(spec.root_dir)) out.push(spec.root_dir);
-  }
-  return out;
-}
-// 待归档分区(`papers/_unfiled/`):论文库里唯一的非方向分区,与方向**互斥**。
-// 它可以是论文的主方向(整篇放进去等待定方向),但绝不能被选成子方向。
-const UNFILED_DIR = "_unfiled";
-const UNFILED_INDEX_BASENAME = "【索引】" + UNFILED_DIR;
-
-// 「列子节点」的小节名:域索引笔记用 `## 方向` 列方向,根笔记用 `## 大类别` 列域,
-// 论文库入口用 `## 待归档` 挂那个唯一的非方向分区(它只是 todolist,不是知识方向)。
-// 层级不只看目录树——域是笔记不是文件夹,这层父子关系只能从这几节里读(见 wiki/AGENTS.md §1)。
-const HIERARCHY_HEADINGS = ["## 方向", "## 大类别", "## 待归档"];
-
-// graph.json 丢失时的兜底配色(scaffold 分的 7 组颜色)
-const FALLBACK_PALETTE = {
-  "01-表示与Tokenization": "#4C8DFF",
-  "02-生成式建模与架构":   "#2ECC71",
-  "03-兴趣意图关系":       "#FF8CE2",
-  "04-训练与偏好对齐":     "#A863AE",
-  "05-系统Agent评估":      "#00BCD4",
-  "_unfiled":              "#9AA0A6",   // 待归档分区:中性灰,不是方向
-  "deep-research":         "#E91EB3",
-};
-
-// 新方向分色用的调色板与"两色至少差这么远才算不同色"的阈值
-// —— 与 tools/research_wiki.py 的 GRAPH_PALETTE / COLOR_MIN_DISTANCE 保持一致,
-// 两边给同一个新方向分出的颜色才不会漂。
-const SCAFFOLD_PALETTE = [
-  "#4C8DFF", "#2ECC71", "#FF8C42", "#A8639F", "#E0556C", "#9AA0A6",
-  "#00BCD4", "#FFC107", "#8BC34A", "#E91E63", "#795548", "#3F51B5",
-  "#FF7043", "#00897B", "#F4F47D", "#7DF4F4", "#8E28F4",
-  "#0000F0", "#00F000", "#F00000", "#60F000", "#000090", "#009000",
-  "#B08000", "#7000A0",
-];
-const COLOR_MIN_DISTANCE = 80;
-
-/* ======================= 纯数据层(node 可测) ======================= */
-
-function posixDirname(p) {
-  const i = p.lastIndexOf("/");
-  return i < 0 ? "" : p.slice(0, i);
-}
-function baseName(p) {
-  const i = p.lastIndexOf("/");
-  return i < 0 ? p : p.slice(i + 1);
-}
-function rgbIntToHex(rgb) {
-  return "#" + (rgb & 0xffffff).toString(16).padStart(6, "0");
-}
-/** 路径 → 配色/聚簇用的「方向」名：papers/<方向>/ 取方向名；其余取第一段目录
- *  （deep-research/xxx → "deep-research"）。rootDirs 是 schema 里登记的顶层目录,
- *  只在这些目录里按上面规则取;不在的返回 null(节点走灰色/不聚簇)。 */
-function dirOf(path, rootDirs) {
-  const dirs = rootDirs && rootDirs.length ? rootDirs : ["papers"];
-  const m = path.match(/^([^/]+)\/([^/]+)\//);
-  if (m && dirs.includes(m[1]) && !m[2].startsWith("【索引】")) return m[2];
-  const top = path.split("/")[0];
-  if (path.includes("/") && dirs.includes(top)) return top;
-  return null;
-}
-function truncate(s, n) {
-  return s.length <= n ? s : s.slice(0, n - 1) + "…";
-}
-
-/* ==================== 从 PDF 里读元数据(不装 OCR、不引依赖) ==================== */
-// 三层,逐层兜底:
-//   1. PDF 自带的 Info/XMP 元数据(`/Title` `/Author`、`dc:title` / `dc:creator`)—— 零成本
-//   2. 文本型 PDF:用 zlib 解压内容流,抓 `(..)Tj` / `[..]TJ`,再从首页文本里猜标题/作者/摘要
-//   3. arXiv 编号(1/2 里读到的 `arXiv:2504.03751`)→ 调 arXiv API 拿权威标题/作者/摘要
-// 扫描版(纯图片)PDF 这三层都读不到字 —— 那时才需要 OCR,本插件不内置。
-
-let _zlib = null;
-try { _zlib = require("zlib"); } catch (e) { /* 非桌面环境 */ }
-
-/** PDF 字面量字符串解码:`(...)` 的转义与 `<FEFF..>` 十六进制形式。 */
-function decodePdfString(raw) {
-  if (!raw) return "";
-  let s = String(raw);
-  if (s.startsWith("(") && s.endsWith(")")) s = s.slice(1, -1);
-  // 字面量里的 UTF-16BE(以 FE FF 开头,读成 latin1 就是 "þÿ")
-  if (s.startsWith("þÿ")) {
-    let out = "";
-    for (let i = 2; i + 1 < s.length; i += 2) {
-      out += String.fromCharCode((s.charCodeAt(i) << 8) | s.charCodeAt(i + 1));
-    }
-    return out.replace(/\u0000/g, "");
-  }
-  const hex = s.match(/^<([0-9A-Fa-f\s]+)>$/);
-  if (hex) {
-    const bytes = hex[1].replace(/\s+/g, "");
-    let out = "";
-    for (let i = 0; i + 4 <= bytes.length; i += 4) {
-      out += String.fromCharCode(parseInt(bytes.slice(i, i + 4), 16));
-    }
-    return out.replace(/^﻿/, "");
-  }
-  return s
-    .replace(/\\([nrtbf()\\])/g, (m, c) => ({ n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", "(": "(", ")": ")", "\\": "\\" }[c]))
-    .replace(/\\([0-7]{1,3})/g, (m, oct) => String.fromCharCode(parseInt(oct, 8)));
-}
-
-/** 从 PDF 原始字节里读 Info 字典与 XMP(不需要解压)。
- *  **只扫首尾有限字节**,且用 indexOf 线性扫 —— 正则回溯在大 PDF 上会把主线程卡住。 */
-function readPdfMetaStrings(buf) {
-  const bytes = new Uint8Array(buf);
-  const toLatin = (u8) => {
-    let out = "";
-    for (let i = 0; i < u8.length; i += 0x8000) {
-      out += String.fromCharCode.apply(null, u8.subarray(i, Math.min(i + 0x8000, u8.length)));
-    }
-    return out;
-  };
-  const headStr = toLatin(bytes.subarray(0, Math.min(bytes.length, 2 * 1024 * 1024)));
-  const tailStr = bytes.length > 2 * 1024 * 1024
-    ? toLatin(bytes.subarray(Math.max(0, bytes.length - 512 * 1024)))
-    : "";
-  const sources = tailStr ? [headStr, tailStr] : [headStr];
-
-  /** 从 pos 处解析一个 PDF 值(受限长度):(literal) 或 <hex> */
-  const valueAt = (hay, pos) => {
-    let i = pos;
-    while (i < hay.length && /\s/.test(hay[i])) i++;
-    if (hay[i] === "(") {
-      let out = "", depth = 1, j = i + 1;
-      const limit = Math.min(hay.length, j + 4000);
-      for (; j < limit; j++) {
-        const c = hay[j];
-        if (c === "\\") { out += hay[j + 1] || ""; j++; continue; }
-        if (c === "(") { depth++; out += c; continue; }
-        if (c === ")") { depth--; if (!depth) break; out += c; continue; }
-        out += c;
-      }
-      return decodePdfString("(" + out + ")");
-    }
-    if (hay[i] === "<") {
-      const j = hay.indexOf(">", i + 1);
-      if (j > i && j - i < 4000) return decodePdfString(hay.slice(i, j + 1));
-    }
-    return "";
-  };
-
-  const grabInfo = (key) => {
-    for (const hay of sources) {
-      let i = hay.indexOf("/" + key);
-      while (i >= 0) {
-        const v = valueAt(hay, i + key.length + 1);
-        if (v.trim()) return v.trim();       // 第一个非空的即可(文档级 Info 通常在最前/最后)
-        i = hay.indexOf("/" + key, i + 1);
-      }
-    }
-    return "";
-  };
-
-  const meta = { title: grabInfo("Title"), author: grabInfo("Author"), arxivId: "" };
-  for (const hay of sources) {
-    const date = hay.match(/<prism:(?:publicationDate|coverDate)>\s*((?:19|20)\d{2})(?=[-<])/i);
-    if (date) { meta.year = date[1]; break; }
-  }
-
-  // XMP(线扫,不用跨段正则)
-  if (!meta.title || !meta.author) {
-    for (const hay of sources) {
-      const tag = hay.indexOf("<dc:title>");
-      if (!meta.title && tag >= 0) {
-        const li = hay.indexOf("<rdf:li", tag);
-        const gt = li >= 0 ? hay.indexOf(">", li) : -1;
-        const close = gt >= 0 ? hay.indexOf("</rdf:li>", gt) : -1;
-        if (gt > 0 && close > gt) meta.title = decodePdfString(hay.slice(gt + 1, Math.min(close, gt + 2000))).trim();
-      }
-      if (!meta.author) {
-        const ctag = hay.indexOf("<dc:creator>");
-        if (ctag >= 0) {
-          const names = [];
-          let cur = ctag;
-          for (let k = 0; k < 8; k++) {
-            const li = hay.indexOf("<rdf:li", cur);
-            if (li < 0) break;
-            const gt = hay.indexOf(">", li);
-            const close = gt >= 0 ? hay.indexOf("</rdf:li>", gt) : -1;
-            if (gt < 0 || close < 0 || close > gt + 500) break;
-            const v = decodePdfString(hay.slice(gt + 1, close)).trim();
-            if (v) names.push(v);
-            cur = close + 8;
-          }
-          if (names.length) meta.author = names.slice(0, 6).join(", ");
-        }
-      }
-    }
-  }
-
-  for (const hay of sources) {
-    const arx = hay.match(/arXiv[:\s]*(\d{4}\.\d{4,5})(?:v\d+)?/i);
-    if (arx) { meta.arxivId = arx[1]; break; }
-  }
-  return meta;
-}
-
-/** 解压 PDF 内容流并抽出文本。**手工扫描,不用回溯正则** ——
- *  某些 PDF 的内容流会让复杂正则卡死主线程(实测)。只解前 6MB、最多 20 个流、150ms 预算。 */
-function extractPdfText(buf) {
-  if (!_zlib) return "";
-  const full = Buffer.from(buf);
-  const slice = full.length > 6 * 1024 * 1024 ? full.subarray(0, 6 * 1024 * 1024) : full;
-  const latin = slice.toString("latin1");
-  const pieces = [];
-  const deadline = Date.now() + 150;
-  let pos = 0, taken = 0;
-
-  while (taken < 20 && Date.now() < deadline) {
-    const m = latin.indexOf("stream", pos);
-    if (m < 0) break;
-    // 必须紧跟换行才是数据开始
-    let start = m + 6;
-    if (latin[start] === "\r") start++;
-    if (latin[start] === "\n") start++;
-    const end = latin.indexOf("endstream", start);
-    if (end < 0) break;
-    pos = end + 9;
-    const dict = latin.slice(Math.max(0, m - 600), m);
-    if (dict.indexOf("/Image") >= 0 || dict.indexOf("/DCTDecode") >= 0 ||
-        dict.indexOf("/JPXDecode") >= 0 || dict.indexOf("/FontFile") >= 0) continue;
-    const chunk = slice.subarray(start, end);
-    if (chunk.length > 512 * 1024) continue;
-    let data = null;
-    try { data = _zlib.inflateSync(chunk); } catch (e) {
-      try { data = _zlib.inflateRawSync(chunk); } catch (e2) { data = null; }
-    }
-    if (!data) continue;
-    taken++;
-    const content = data.toString("latin1");
-    // 扫所有 (...) 字符串:不判断操作符也能拿到正文(图片流已跳过)
-    let i = 0;
-    while (i < content.length && pieces.length < 4000) {
-      const open = content.indexOf("(", i);
-      if (open < 0) break;
-      let out = "", depth = 1, j = open + 1;
-      const limit = Math.min(content.length, j + 2000);
-      for (; j < limit; j++) {
-        const c = content[j];
-        if (c === "\\") { out += content[j + 1] || ""; j++; continue; }
-        if (c === "(") { depth++; out += c; continue; }
-        if (c === ")") { depth--; if (!depth) break; out += c; continue; }
-        out += c;
-      }
-      if (out.trim()) pieces.push(out);
-      i = j + 1;
-    }
-    if (pieces.join("").length > 20000) break;
-  }
-  return pieces.join(" ").replace(/[ \t]+/g, " ").trim();
-}
-
-/** 从首页文本里猜标题/作者/摘要。论文 PDF 排版高度一致,这几条启发式够用。 */
-function parsePaperText(text) {
-  const clean = String(text || "").replace(/\s+/g, " ").trim();
-  const res = { title: "", authors: "", abstract: "" };
-  const abs = clean.search(/\babstract\b/i);
-  const headRaw = abs > 0 ? clean.slice(0, abs) : clean.slice(0, 900);
-  const head = headRaw
-    .replace(/arXiv:\S+/gi, " ")
-    .replace(/\b\d{1,2}\s*(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s*\d{4}\b/gi, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  const authorRe = /(@|university|institute|laborator|inc\.|ltd\.|corp\.|research|school of|college|academy|department|dept\.|google|meta |microsoft|amazon|tencent|baidu|alibaba)/i;
-  const sentences = head.split(/(?<=[.!?])\s+/).filter(Boolean);
-  const titleParts = [];
-  for (const s of sentences) {
-    if (authorRe.test(s)) break;
-    if (/\b(?:we|this paper|in this work)\b/i.test(s) && titleParts.length) break;
-    titleParts.push(s);
-    if (titleParts.join(" ").length > 240) break;
-  }
-  res.title = (titleParts.join(" ") || head.slice(0, 180)).replace(/[.,;:]\s*$/, "").trim();
-  if (res.title && head.startsWith(res.title)) {
-    res.authors = head.slice(res.title.length).replace(/^[\s,;:]+/, "").slice(0, 220).trim();
-  }
-  if (abs > 0) {
-    const tail = clean.slice(abs).replace(/^abstract\b[\s:.–-]*/i, "");
-    const intro = tail.search(/\b(?:1\s+)?introduction\b/i);
-    res.abstract = (intro > 0 ? tail.slice(0, intro) : tail.slice(0, 1200)).trim();
-  }
-  return res;
-}
-
-/** 完整流程:原始字节 → { title, authors, abstract, arxivId, text } */
-function extractPaperInfo(arrayBuffer) {
-  const meta = readPdfMetaStrings(arrayBuffer);
-  const text = extractPdfText(arrayBuffer);
-  const parsed = parsePaperText(text);
-  const arxivId = meta.arxivId || (text.match(/arXiv[:\s]*((?:\d{4}\.\d{4,5})(?:v\d+)?)/i) || [])[1] || "";
-  return {
-    title: meta.title || parsed.title,
-    authors: meta.author || parsed.authors,
-    abstract: parsed.abstract,
-    arxivId,
-    year: meta.year || "",
-    text,
-  };
-}
-
-/* ==================== 添加论文:从 PDF 猜元数据 + 生成规范笔记 ==================== */
-// 纯函数,node 里可测(见 test.js)。UI 侧只负责收集输入与落盘。
-
-/** 从 PDF 文件名猜年份 / slug / 标题。
- *  例:`【2026】UniSGR- Unified Framework.pdf` → year 2026, slug "unisgr-unified-framework",
- *  title "UniSGR- Unified Framework"。猜不准的部分留给用户在弹窗里改。 */
-function guessFromPdf(filename) {
-  const base = String(filename || "").replace(/\.pdf$/i, "").trim();
-  const yearMatch = base.match(/(?:^|[^0-9])((?:19|20)\d{2})(?:[^0-9]|$)/);
-  const year = yearMatch ? yearMatch[1] : String(new Date().getFullYear());
-  const title = base
-    .replace(/^【\d{4}】/, "")
-    .replace(/\b(?:arxiv|abs)[:\s-]*\d{4}\.\d{4,5}(v\d+)?/gi, "")
-    .replace(/[【】\[\]()（）]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim() || base;
-  const slug = base
-    .toLowerCase()
-    .replace(/^【\d{4}】/, "")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 90)
-    .replace(/-+$/, "");
-  return { year, title, slug: slug || "untitled" };
-}
-
-/** YAML 双引号标量:按本库约定(wiki/AGENTS.md §3)——去掉反斜杠、双引号换单引号、压掉换行。
- *  不写 `\"`:那是「反斜杠 + 结束引号」,整块 frontmatter 会解析失败。 */
-function yamlValue(value) {
-  return String(value == null ? "" : value)
-    .replace(/\\/g, "")
-    .replace(/"/g, "'")
-    .replace(/\r?\n/g, " ")
-    .trim();
-}
-
-/** 生成一篇论文笔记的完整模板(与 tools/research_wiki.py new 同构)。 */
-function buildPaperNote({ dirName, year, slug, title, tags, summary, authors, pdfName, abstract }) {
-  const folderName = `【${year}】${slug}`;
-  const tagList = (tags || []).map((t) => String(t).trim()).filter(Boolean);
-  const authorList = (authors || []).map((a) => String(a).trim()).filter(Boolean);
-  const fm = [
-    "---",
-    "importance: 1",
-    "reading: 未读",
-    `direction: "[[【索引】${dirName}]]"`,
-    `title: "【${year}】${yamlValue(title || slug)}"`,
-    `slug: "${slug}"`,
-    `year: ${year}`,
-    `pdf: "${pdfName || ""}"`,
-    `tags: [${tagList.join(", ")}]`,
-    `table_summary: "${yamlValue(summary)}"`,
-    `authors: [${authorList.map((a) => `"${yamlValue(a)}"`).join(", ")}]`,
-    "venue: \"\"",
-    "---",
-    "",
-  ];
-  const body = [
-    pdfName
-      ? `> [!note] 📄 原文 PDF：[[${pdfName}|在侧栏打开原文]]`
-      : "> [!note] 📄 原文 PDF：(还没有 PDF,拖进本文件夹后补上 pdf 字段)",
-    "",
-    ...(abstract ? ["> [!abstract] 原摘要", ...abstract.split(/\n+/).map((l) => "> " + l), ""] : []),
-    "## 整体综述",
-    "",
-    "<!-- 简要解释问题、关键方法与主要结论。未读原文时留空。 -->",
-    "",
-    "## 论文细节",
-    "",
-    "### 论文信息",
-    `- 标题：${title || slug}`,
-    `- 年份：${year}`,
-    pdfName ? `- 原文：[${pdfName}](${pdfName})` : "- 原文：待补",
-    "",
-    "<!-- 方法、公式、实验与原文依据写在这里，用三级标题组织。 -->",
-    "",
-    "## 阅读随记",
-    "",
-    "<!-- 留给自己的理解、疑问和启发；没有个人记录时保持空白。 -->",
-    "",
-    "## 路径",
-    `- [返回方向页](../【索引】${dirName}.md)`,
-    "",
-  ];
-  return { folderName, text: fm.join("\n") + body.join("\n") };
-}
-
-/** 两个颜色的欧氏距离(RGB 通道)—— 新方向分色时保证与已用颜色拉得够开 */
-function colorDistance(a, b) {
-  const pa = parseColor(a), pb = parseColor(b);
-  if (!pa || !pb) return Infinity;      // 解析不出来就当"足够远",别卡住建方向
-  return Math.sqrt(pa.reduce((acc, v, i) => acc + (v - pb[i]) ** 2, 0));
-}
-
-/** 从调色板里挑一个与 used 全部拉开的颜色;挑不出就返回 null(调用方提示手配) */
-function pickGraphColor(used) {
-  return SCAFFOLD_PALETTE.find((c) =>
-    used.every((u) => colorDistance(c, u) >= COLOR_MIN_DISTANCE)) || null;
-}
-
-/**
- * 取一个 frontmatter 字段的值,**含续行**(块列表 `- item` 也算)。
- * 续行用逗号拼起来,于是 wikilink / 标签 / 作者的解析逻辑对两种写法一视同仁:
- * Obsidian 的「笔记属性」面板会把列表改写成块列表形式,只认单行内联数组会静默丢边。
- */
-function grabField(fm, key) {
-  const lines = fm.split(/\r?\n/);
-  const re = new RegExp("^" + key + ":[ \\t]*(.*)$");
-  for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].match(re);
-    if (!m) continue;
-    const parts = [m[1].trim()];
-    for (let j = i + 1; j < lines.length; j++) {
-      if (!/^[ \t-]/.test(lines[j])) break;
-      parts.push(lines[j].replace(/^[ \t]*-[ \t]*/, "").trim());
-    }
-    return parts.filter(Boolean).join(", ");
-  }
-  return "";
-}
-
-/** 只抠 vault 里实际用到的 frontmatter 字段(标量 + 单层列表,不值得拉 YAML 库) */
-function parseFrontmatter(text) {
-  const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-  const out = {};
-  if (!m) return out;
-  const fm = m[1];
-  const grab = (key) => grabField(fm, key);
-  const unquote = (s) => {
-    if (s.length >= 2 && s.startsWith("'") && s.endsWith("'")) {
-      // 单引号标量里 '' 是转义的单个 ' —— 不还原的话
-      // 'A Practitioner''s Handbook' 会被读成带两个引号的标题
-      return s.slice(1, -1).replace(/''/g, "'");
-    }
-    if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) return s.slice(1, -1);
-    return s;
-  };
-  const t = grab("title");
-  if (t) out.title = unquote(t);
-  const ts = grab("table_summary");
-  if (ts) out.summary = unquote(ts);
-  const rd = grab("reading");
-  if (rd) out.reading = unquote(rd);
-  const yr = grab("year");
-  if (yr) out.year = unquote(yr);
-  for (const key of ["pdf", "slug", "research_status"]) { const value = grab(key); if (value) out[key] = unquote(value); }
-  const vn = grab("venue");
-  if (vn) out.venue = unquote(vn);
-  const im = grab("importance");
-  if (im) {
-    const n = parseInt(unquote(im), 10);
-    if (Number.isFinite(n) && n >= IMPORTANCE_MIN && n <= IMPORTANCE_MAX) out.importance = n;
-  }
-  const au = grab("authors");
-  if (au) out.authors = parseInlineList(au);
-  const tg = grab("tags");
-  if (tg) {
-    const inner = tg.startsWith("[") && tg.endsWith("]") ? tg.slice(1, -1) : tg;
-    out.tags = inner.split(",").map((s) => unquote(s.trim())).filter(Boolean);
-  }
-  for (const key of REL_KEYS) {
-    const v = grab(key);
-    if (v) out[key] = v;
-  }
-  const archived = grab("archived");
-  if (/^(true|false)$/i.test(archived || "")) out.archived = archived.toLowerCase() === "true";
-  const stg = grab(STAGE_FIELD);
-  if (stg) out[STAGE_FIELD] = unquote(stg);
-  const sd = grab(SUB_DIRS_FIELD);
-  if (sd) out[SUB_DIRS_FIELD] = sd;
-  const dn = grab("direction");
-  if (dn) out.direction = unquote(dn);
-  // 实体模型（ENTITY_MODEL.md）：kind / depth / locator
-  const kd = grab("kind");
-  if (kd) out.kind = unquote(kd);
-  const dp = grab("depth");
-  if (dp) out.depth = unquote(dp);
-  const lc = grab("locator");
-  if (lc) out.locator = unquote(lc);
-  const pr = grab("parent");
-  if (pr) out.parent = unquote(pr);
-  return out;
-}
-
-/** 从一段值里抠出所有 wikilink 的 basename(不带 #锚 / |别名) */
-function extractWikilinks(value) {
-  const out = [];
-  const re = /\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g;
-  let m;
-  while ((m = re.exec(value))) out.push(m[1].trim());
-  return out;
-}
-
-/* ---------- frontmatter 关系字段的字符串级 patch(纯函数,node 可测) ----------
- * 策略与 tools/apply_relations.py 的 patch() 一致:关系字段是单行内联数组,
- * 按字段分组解析续行(块列表 `- item` 也整组拿住,防止替换后孤儿续行),
- * 数组写空 = 删掉整个字段(§3.1:没有关系就不写键)。
- */
-
-const FM_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
-const FIELD_RE = /^([\w-]+):/;
-// 新字段插在最后一个结构字段之后(与 apply_relations.py 的 AFTER 集合一致)
-const ANCHOR_FIELDS = ["title", "slug", "year", "pdf", "tags", "table_summary", "status",
-  "authors", "paper_title", "organization", "arxiv", "venue"];
-
-function splitFrontmatter(text) {
-  const m = text.match(FM_RE);
-  if (!m) return null;
-  return { head: text.slice(0, m.index), block: m[1], tail: text.slice(m.index + m[0].length) };
-}
-
-/** 把一个 frontmatter 块按「字段 + 续行」分组(字段行 = ^name:) */
-function groupFields(block) {
-  const groups = [];
-  for (const line of block.split("\n")) {
-    const name = FIELD_RE.exec(line);
-    if (name || !groups.length) groups.push({ name: name ? name[1] : null, lines: [line] });
-    else groups[groups.length - 1].lines.push(line);
-  }
-  return groups;
-}
-
-function renderRelField(field, targets) {
-  return field + ": [" + targets.map((t) => `"[[${t}]]"`).join(", ") + "]";
-}
-
-/**
- * 对整篇笔记文本做一次关系字段操作,返回新文本。
- * op: { source(源笔记 basename), add: {field, target}
- *      | remove: {field, target}
- *      | retarget: {field, from, to} }
- * 抛错的情况:frontmatter 缺失 / 字段里找不到 from。
- * add 时字段不存在 → 在最后一个锚点字段后插入新行。
- */
-function patchRelation(text, op) {
-  const parts = splitFrontmatter(text);
-  if (!parts) throw new Error("frontmatter 缺失");
-  const field = (op.add && op.add.field) || (op.remove && op.remove.field) || (op.retarget && op.retarget.field);
-  const groups = groupFields(parts.block);
-  const gi = groups.findIndex((g) => g.name === field);
-  // 两种写法都要读全:内联 `a: ["[[x]]"]` 与块列表 `a:\n  - "[[x]]"`
-  const targetsOf = (g) =>
-    extractWikilinks(g.lines.map((l) => l.replace(/^[ \t]*-[ \t]*/, "")).join(","));
-  const quoteBasename = (b) => b.replace(/"/g, "");
-
-  if (op.add) {
-    const target = quoteBasename(op.add.target);
-    if (gi >= 0) {
-      const targets = targetsOf(groups[gi]);
-      if (targets.includes(target)) throw new Error(`已有 ${field} → ${target}`);
-      const g = groups[gi];
-      // 单行内联数组:直接在行内插;块列表:整组换成内联数组
-      g.lines = [renderRelField(field, [...targets, target])];
-    } else {
-      const anchor = groups.reduce(
-        (acc, g, i) => (ANCHOR_FIELDS.includes(g.name) ? i : acc), -1);
-      groups.splice(anchor + 1, 0, { name: field, lines: [renderRelField(field, [target])] });
-    }
-  } else if (op.remove) {
-    if (gi < 0) throw new Error(`没有 ${field} 字段`);
-    const target = quoteBasename(op.remove.target);
-    const targets = targetsOf(groups[gi]);
-    if (!targets.includes(target)) throw new Error(`${field} 里没有 ${target}`);
-    const rest = targets.filter((t) => t !== target);
-    if (rest.length) groups[gi].lines = [renderRelField(field, rest)];
-    else groups.splice(gi, 1); // 空了就删整个字段
-  } else if (op.retarget) {
-    if (gi < 0) throw new Error(`没有 ${field} 字段`);
-    const from = quoteBasename(op.retarget.from);
-    const to = quoteBasename(op.retarget.to);
-    const targets = targetsOf(groups[gi]);
-    const i = targets.indexOf(from);
-    if (i < 0) throw new Error(`${field} 里没有 ${from}`);
-    if (targets.includes(to)) throw new Error(`${field} 已有 ${to}`);
-    targets[i] = to;
-    groups[gi].lines = [renderRelField(field, targets)];
-  } else {
-    throw new Error("op 必须是 add / remove / retarget 之一");
-  }
-
-  return parts.head + "---\n" + groups.map((g) => g.lines.join("\n")).join("\n") + "\n---\n" + parts.tail;
-}
-
-/** 读出 source 笔记的某个关系字段的全部目标(编辑前的 UI 校验用) */
-function readRelation(text, field) {
-  const parts = splitFrontmatter(text);
-  if (!parts) return [];
-  for (const g of groupFields(parts.block)) {
-    if (g.name === field) return extractWikilinks(g.lines[0].slice(g.lines[0].indexOf(":") + 1).trim())
-      .concat(g.lines.slice(1).flatMap((l) => extractWikilinks(l.replace(/^-\s*/, ""))));
-  }
-  return [];
-}
-
-/**
- * 写单个标量字段(reading 这类)。
- * value 为 null/"" → 删除该字段(没有就不写键,和关系字段同一约定);
- * 已有 → 整行替换(顺带清掉块列表续行);没有 → 插在最后一个锚点字段之后。
- */
-function patchScalarField(text, field, value) {
-  const parts = splitFrontmatter(text);
-  if (!parts) throw new Error("frontmatter 缺失");
-  const groups = groupFields(parts.block);
-  const gi = groups.findIndex((g) => g.name === field);
-  const isEmpty = value === null || value === undefined || value === "";
-  if (isEmpty) {
-    if (gi >= 0) groups.splice(gi, 1);
-  } else {
-    const line = field + ": " + value;
-    if (gi >= 0) groups[gi].lines = [line];
-    else {
-      const anchor = groups.reduce((acc, g, i) => (ANCHOR_FIELDS.includes(g.name) ? i : acc), -1);
-      groups.splice(anchor + 1, 0, { name: field, lines: [line] });
-    }
-  }
-  return parts.head + "---\n" + groups.map((g) => g.lines.join("\n")).join("\n") + "\n---\n" + parts.tail;
-}
-
-/** 从字段分组里读标签(内联数组或块列表都行) */
-function tagsOfGroup(g) {
-  const text = g.lines.map((l) => l.replace(/^[ \t]*-[ \t]*/, "")).join(",");
-  return parseInlineList(text.slice(text.indexOf(":") + 1));
-}
-
-/** 解析内联数组(不引 YAML 库:标签都是裸词,没有引号里的逗号) */
-function parseInlineList(value) {
-  const inner = value.trim().replace(/^\[/, "").replace(/\]$/, "");
-  return inner.split(",").map((s) => s.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
-}
-
-/**
- * 增删一个标签(frontmatter 的 `tags` 内联数组)。
- * 删到空就留 `tags: []`——tags 是必填字段,不能整行删掉(lint 会报缺必填)。
- */
-function patchTags(text, op) {
-  const parts = splitFrontmatter(text);
-  if (!parts) throw new Error("frontmatter 缺失");
-  const groups = groupFields(parts.block);
-  const gi = groups.findIndex((g) => g.name === "tags");
-  let tags = gi >= 0 ? tagsOfGroup(groups[gi]) : [];
-  if (op.add) {
-    if (tags.includes(op.add)) throw new Error("已经有标签 " + op.add);
-    tags.push(op.add);
-  } else if (op.remove) {
-    if (!tags.includes(op.remove)) throw new Error("没有标签 " + op.remove);
-    tags = tags.filter((t) => t !== op.remove);
-  } else {
-    throw new Error("op 必须是 add / remove");
-  }
-  const line = "tags: [" + tags.join(", ") + "]";
-  if (gi >= 0) groups[gi].lines = [line];
-  else {
-    const anchor = groups.reduce((acc, g, i) => (ANCHOR_FIELDS.includes(g.name) ? i : acc), -1);
-    groups.splice(anchor + 1, 0, { name: "tags", lines: [line] });
-  }
-  return parts.head + "---\n" + groups.map((g) => g.lines.join("\n")).join("\n") + "\n---\n" + parts.tail;
-}
-
-function readTags(text) {
-  const parts = splitFrontmatter(text);
-  if (!parts) return [];
-  const g = groupFields(parts.block).find((x) => x.name === "tags");
-  return g ? tagsOfGroup(g) : [];
-}
-
-/**
- * 由全库 md 记录建立索引。
- * records: [{ path, basename, content }](path 为 vault 内 POSIX 相对路径)
- * 返回 { root, nodes: Map<path,node>, byBasename, edges, dangling, basenameCollisions }
- * node: { path, basename, title, tags, summary, rels, direction, children, parent, descCount }
- * edges: 有类型关系边 [{src, dst, type}](dst 按 basename 解析;解析不到的进 dangling)
- */
-/** 每次从最新笔记中选最高优先级的池；池内随机，尽量不连续重复。 */
-function pickBrowsePaper(papers, previousPath = null, random = Math.random) {
-  const all = papers.filter((p) => p.kind === "paper");
-  const unread = all.filter((p) => !p.reading || p.reading === READING_UNREAD);
-  const unrated = all.filter((p) => p.importance == null);
-  const pool = unread.length ? unread : unrated.length ? unrated : all;
-  const reason = unread.length ? "优先未读" : unrated.length ? "优先未设置重要度" : "随机回顾";
-  const choices = pool.length > 1 ? pool.filter((p) => p.path !== previousPath) : pool;
-  return { paper: choices.length ? choices[Math.floor(random() * choices.length)] : null,
-    reason, count: pool.length };
-}
-
-/** 解析 Markdown 正文章节，跳过围栏代码；章节包含低一级的小节。 */
-function browseNoteSnapshot(text, research = false) {
-  const parts = splitFrontmatter(text);
-  const body = parts ? parts.tail : text;
-  const offset = text.length - body.length;
-  const headings = [];
-  let fence = null;
-  for (const line of body.matchAll(/[^\n]*(?:\n|$)/g)) {
-    if (!line[0]) continue;
-    const value = line[0].replace(/\r?\n$/, "");
-    if (fence) {
-      const close = value.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
-      if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
-      continue;
-    }
-    const opening = value.match(/^ {0,3}(`{3,}|~{3,})/);
-    if (opening) { fence = opening[1]; continue; }
-    const heading = value.match(/^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*$/);
-    if (!heading) continue;
-    const title = heading[2].replace(/[ \t]+#+[ \t]*$/, "");
-    const name = title.replace(/\*\*|__/g, "").replace(/^(?:\d+[.、．)]|[一二三四五六七八九十]+[、.．])[ \t]*/, "").trim().toLowerCase();
-    const key = research ? (heading[1] === "##" && /^(我的批注|批注)$/.test(name) ? "notes"
-      : heading[1] === "##" && /^(概览|整体综述|摘要|overview)$/.test(name) ? "overview" : null)
-      : /^(整体综述|整体概括|论文概览|overview)$/.test(name) ? "overview"
-      : /^(阅读随记|个人理解|notes?|笔记|个人笔记|我的笔记|阅读笔记|我的批注(?:与\s*open debates)?)$/.test(name) ? "notes" : null;
-    headings.push({ key, name, title, level: heading[1].length,
-      start: offset + line.index, contentStart: offset + line.index + line[0].length });
-  }
-  for (const section of headings) {
-    const next = headings.find((h) => h.start > section.start && ((!research && h.key) || h.level <= section.level));
-    section.end = next ? next.start : text.length;
-    section.content = text.slice(section.contentStart, section.end);
-  }
-  const result = { legacyDetailedNotes: false };
-  for (const key of ["overview", "notes"]) {
-    let matches = headings.filter((h) => h.key === key);
-    if (key === "notes") {
-      const personal = matches.filter((h) => /^(阅读随记|个人理解)$/.test(h.name));
-      if (personal.length) matches = personal;
-      else {
-        matches = matches.filter((h) => {
-          const detailed = /^(notes?|笔记|阅读笔记)$/.test(h.name) && headings.some((sub) =>
-            sub.start > h.start && sub.start < h.end && sub.level > h.level &&
-            /^(?:论文信息|背景(?:与动机)?|问题设定|问题与动机|方法(?:与实验设计)?|核心方法(?:与创新)?|核心机制|训练(?:与推理|目标)?|实验(?:与结论|关键结果|结果|设计)?|公式|problem setting|methods?|experiments?|training|results)(?:\s|$|[：:])/.test(sub.name));
-          if (detailed) result.legacyDetailedNotes = true;
-          return !detailed;
-        });
-      }
-    }
-    const section = matches[0];
-    if (section) {
-      section.ambiguous = matches.length > 1;
-    }
-    result[key] = section ? section.content : "";
-    result[key + "Section"] = section || null;
-  }
-  return result;
-}
-
-function hasReadableSection(content) { return !!String(content || "").replace(/<!--[\s\S]*?-->/g, "").trim(); }
-
-/** 仅替换编辑过的章节，允许其他章节、属性和关系同时被外部修改。 */
-function patchBrowseNote(text, base, draft, research = false) {
-  const latest = browseNoteSnapshot(text, research);
-  const changes = [];
-  const appended = [];
-  const eol = text.includes("\r\n") ? "\r\n" : "\n";
-  for (const key of ["overview", "notes"]) {
-    if (draft[key] === base[key]) continue;
-    const label = research ? "我的批注" : key === "overview" ? "整体综述" : "阅读随记";
-    const section = latest[key + "Section"];
-    if ((base[key + "Section"] && base[key + "Section"].ambiguous) || (section && section.ambiguous))
-      throw new Error(`找到多个“${label}”章节，请打开完整笔记确认要修改哪一处。`);
-    if (!!section !== !!base[key + "Section"] || (latest[key] !== base[key] && latest[key] !== draft[key]))
-      throw new Error(`${label}已在其他地方修改。这里的内容已保留，请先复制，再点“重新载入”查看最新笔记。`);
-    const content = draft[key].replace(/\r?\n/g, eol).replace(/(?:\r?\n)*$/, "");
-    if (section) changes.push({ start: section.contentStart, end: section.end, value: eol + content + eol + eol });
-    else if (content.trim()) {
-      const navigation = research ? -1 : text.search(/^##[ \t]+路径[ \t]*\r?$/m);
-      if (navigation >= 0) changes.push({ start: navigation, end: navigation, value: "## " + label + eol + eol + content + eol + eol });
-      else appended.push("## " + label + eol + eol + content + eol);
-    }
-  }
-  for (const change of changes.sort((a, b) => b.start - a.start))
-    text = text.slice(0, change.start) + change.value + text.slice(change.end);
-  if (appended.length) text += (text.endsWith(eol + eol) ? "" : text.endsWith(eol) ? eol : eol + eol) + appended.join(eol);
-  return text;
-}
-
-function patchPdfReference(text, pdfName, expectedPdf, restoreCallout) {
-  const parts = splitFrontmatter(text);
-  if (!parts) throw new Error("笔记缺少属性区，请先检查笔记格式。");
-  const current = parseFrontmatter(text).pdf || "";
-  if (current !== (expectedPdf || "")) throw new Error("PDF 属性已在其他地方修改，已保留内容，请刷新后重试。");
-  let updated = patchScalarField(text, "pdf", "'" + String(pdfName || "").replace(/'/g, "''") + "'");
-  const callout = /^> \[!note\][^\r\n]*原文 PDF[^\r\n]*(?:\r?\n)?/m;
-  const line = restoreCallout !== undefined ? restoreCallout : pdfName
-    ? `> [!note] 📄 原文 PDF：[[${pdfName}|在侧栏打开原文]]\n`
-    : "> [!note] 📄 原文 PDF：尚未添加\n";
-  const next = splitFrontmatter(updated);
-  let body = next.tail;
-  if (callout.test(body)) body = body.replace(callout, line);
-  else if (line) body = line + "\n" + body;
-  return updated.slice(0, updated.length - next.tail.length) + body;
-}
-
-function buildWikiIndex(records, opts = {}) {
-  const rootNote = opts.rootNote || "【索引】研究总览.md";
-  const schema = opts.schema || DEFAULT_SCHEMA;
-  const scan = schema.scan || DEFAULT_SCHEMA.scan;
-  const skipDirs = new Set(scan.skip_dirs || []);
-  const skipFiles = new Set(scan.skip_files || []);
-  const repRe = (() => {
-    const pats = (scan.rep_patterns || []).filter(Boolean);
-    if (!pats.length) return REP_RE;
-    try { return new RegExp(pats.map((p) => "(" + p + ")").join("|")); }
-    catch (e) { return REP_RE; }
-  })();
-  const nodes = new Map();
-  const byBasename = new Map();
-  let basenameCollisions = 0;
-
-  for (const rec of records) {
-    const fm = parseFrontmatter(rec.content);
-    const node = {
-      path: rec.path,
-      basename: rec.basename,
-      title: fm.title || rec.basename,
-      tags: fm.tags || [],
-      summary: fm.summary || "",
-      rels: {},
-      subDirLinks: fm[SUB_DIRS_FIELD] ? extractWikilinks(fm[SUB_DIRS_FIELD]) : [],
-      declaredParent: fm.parent ? (extractWikilinks(fm.parent)[0] || String(fm.parent).replace(/^["']|["']$/g, "").trim()) : "",
-      mainDir: fm.direction ? extractWikilinks(fm.direction)[0] || "" : "",
-      bodyLinks: bodyNoteLinks(rec.content, rec.basename),
-      // 实体类型（schema.detect 推断；显式 frontmatter kind 优先）
-      kind: fm.kind || kindOfPath(schema, rec.path) || null,
-      depth: fm.depth != null && String(fm.depth).trim() !== "" ? String(fm.depth).trim() : null,
-      locator: fm.locator || null,
-      // 有效纳管深度与「边界」标记（depth != full：内部不纳管，画布画虚线外圈）
-      effectiveDepth: null,
-      boundary: false,
-      // locator 可达性：只有本地 file:// 能在渲染期同步判断；远程保持 unknown(null)
-      resourceOk: null,
-      resourceError: null,
-      // 容器在它 kind 登记的 children_section 里列子节点（目录树给不出这层层级）
-      hierarchyLinks: (() => {
-        const sections = sectionsForKind(schema, fm.kind || kindOfPath(schema, rec.path));
-        if (!sections.length) return [];
-        return sectionNoteLinks(rec.content, sections);
-      })(),
-      reading: fm.reading || READING_UNREAD,
-      importance: fm.importance || IMPORTANCE_MIN,
-      authors: fm.authors || [],
-      year: fm.year || "",
-      venue: fm.venue || "",
-      stage: fm[STAGE_FIELD] || "",
-      direction: dirOf(rec.path, rootDirsOf(schema)),
-      // kind 行为声明（schema）：进度轴字段 + 实体树顶层目录。渲染层只看这两个字段,
-      // 不再写死 papers/ ideas/ deep-research/ —— 换 workspace 只改 schema。
-      statusField: statusFieldOf(schema, fm.kind || kindOfPath(schema, rec.path)),
-      rootDir: rootDirOf(schema, fm.kind || kindOfPath(schema, rec.path)),
-      children: [],
-      parent: null,
-      descCount: 0,
-    };
-    const kindSpec = (schema.kinds && schema.kinds[node.kind]) || {};
-    node.effectiveDepth = node.depth || kindSpec.default_depth || "self";
-    node.boundary = !!node.kind && node.effectiveDepth !== "full";
-    if (adapters && node.locator) {
-      const scheme = adapters.parseLocator(node.locator).scheme;
-      if (scheme === "file") {
-        const st = adapters.statResource(node.locator);
-        node.resourceOk = st.ok;
-        node.resourceError = st.error || null;
-      }
-    }
-    for (const key of REL_KEYS) {
-      const targets = fm[key] ? extractWikilinks(fm[key]) : [];
-      if (targets.length) node.rels[key] = targets;
-    }
-    nodes.set(node.path, node);
-    if (byBasename.has(node.basename)) basenameCollisions++;
-    else byBasename.set(node.basename, node);
-  }
-
-  // 有类型关系边(按 basename 解析;全库 basename 唯一,lint 保障)
-  const edges = [];
-  const dangling = [];
-  for (const node of nodes.values()) {
-    for (const key of REL_KEYS) {
-      for (const target of node.rels[key] || []) {
-        const dst = byBasename.get(target);
-        if (!dst) { dangling.push(node.path + " --" + key + "--> " + target); continue; }
-        if (dst.path === node.path) continue; // 自链不画
-        edges.push({ src: node.path, dst: dst.path, type: key });
-      }
-    }
-  }
-
-  // 目录树:有代表笔记(【索引】/【Deep Research】)的文件夹以它为节点,
-  // 没有的文件夹(如 【年份】slug/)不建节点,里面的 md 上提到父层
-  const dirFiles = new Map();
-  const dirSubs = new Map();
-  for (const path of nodes.keys()) {
-    const dir = posixDirname(path);
-    if (!dirFiles.has(dir)) dirFiles.set(dir, []);
-    dirFiles.get(dir).push(path);
-    // 直接父子目录对(含 vault 根 "" → 顶层目录;"" 自己不登记,否则自环)
-    if (dir !== "") {
-      for (let d = dir; ; ) {
-        const parent = posixDirname(d);
-        if (!dirSubs.has(parent)) dirSubs.set(parent, new Set());
-        dirSubs.get(parent).add(d);
-        if (!d.includes("/")) break;
-        d = parent;
-      }
-    }
-  }
-  // 一个文件夹的代表笔记。**多个** `【索引】` 笔记时不给代表 —— 那是「域索引笔记与方向
-  // 平铺在同一个文件夹」的情形(papers/ 下:【索引】llm4rec.md + 【索引】deeprec.md + 各方向),
-  // 整层上提,再由下面的 hierarchyLinks 重新分组。
-  const repOf = (dir) => {
-    const reps = (dirFiles.get(dir) || []).filter((f) => repRe.test(baseName(f)));
-    return reps.length === 1 ? reps[0] : null;
-  };
-  const isSkippedPath = (p) => p.split("/").some((seg) => skipDirs.has(seg));
-
-  function buildDir(dir) {
-    const rep = repOf(dir);
-    const children = [];
-    const subs = [...(dirSubs.get(dir) || [])].filter((s) => !isSkippedPath(s)).sort();
-    for (const sub of subs) {
-      const r = buildDir(sub);
-      if (r.rep) children.push(r.rep);
-      else children.push(...r.files); // 无代表笔记:整层上提
-    }
-    const own = (dirFiles.get(dir) || [])
-      .filter((f) => f !== rep && !skipFiles.has(baseName(f).replace(/\.md$/, "")))
-      .sort((a, b) => (baseName(a) < baseName(b) ? -1 : 1));
-    if (rep) {
-      nodes.get(rep).children.push(...children, ...own);
-      return { rep, files: own };
-    }
-    return { rep: null, files: [...children, ...own] };
-  }
-
-  const root = nodes.get(rootNote) || null;
-  if (root) {
-    const rootDir = posixDirname(root.path);
-    const subs = [...(dirSubs.get(rootDir) || [])].filter((s) => !isSkippedPath(s)).sort();
-    for (const sub of subs) {
-      const r = buildDir(sub);
-      if (r.rep) root.children.push(r.rep);
-      else root.children.push(...r.files);
-    }
-    (function assign(p) {
-      const n = nodes.get(p);
-      let count = 0;
-      for (const c of n.children) {
-        const cn = nodes.get(c);
-        if (!cn) continue;
-        cn.parent = p;
-        count += 1 + assign(c);
-      }
-      n.descCount = count;
-      return count;
-    })(root.path);
-
-    // 域/根索引笔记在正文小节里「列子节点」(`## 方向` / `## 大类别`)—— 域是笔记不是文件夹,
-    // 这层父子关系目录树给不出,只能按链接重挂一次。
-    const explicit = new Map();          // 父路径 → 子路径数组(按笔记里写的顺序)
-    for (const node of nodes.values()) {
-      const links = node.hierarchyLinks || [];
-      if (!links.length) continue;
-      const kids = [];
-      for (const base of links) {
-        const t = byBasename.get(base);
-        if (t && t.path !== node.path && !kids.includes(t.path)) kids.push(t.path);
-      }
-      if (kids.length) explicit.set(node.path, kids);
-    }
-    if (explicit.size) {
-      const owned = new Set();
-      for (const kids of explicit.values()) for (const k of kids) owned.add(k);
-      for (const node of nodes.values()) {
-        node.children = node.children.filter((c) => !owned.has(c));
-      }
-      for (const [parent, kids] of explicit) {
-        const pn = nodes.get(parent);
-        // 加性:显式声明的子节点在前,原有的(没被别处认领的)留在后面 ——
-        // 免得某天有个节点谁都没链接,直接从树上消失。
-        pn.children = [...kids, ...pn.children.filter((c) => !kids.includes(c))];
-      }
-      (function assign(p) {
-        const n = nodes.get(p);
-        let count = 0;
-        for (const c of n.children) {
-          const cn = nodes.get(c);
-          if (!cn) continue;
-          cn.parent = p;
-          count += 1 + assign(c);
-        }
-        n.descCount = count;
-        return count;
-      })(root.path);
-    }
-
-    // ── parent 显式父节点（fields.yml: 优先于小节链接与目录推导）───────────
-    const isAncestor = (maybeAncPath, startPath) => {
-      const seen = new Set();
-      for (let cur = nodes.get(startPath); cur && !seen.has(cur.path); cur = cur.parent ? nodes.get(cur.parent) : null) {
-        seen.add(cur.path);
-        if (cur.path === maybeAncPath) return true;
-      }
-      return false;
-    };
-    let reparented = false;
-    for (const path of [...nodes.keys()].sort()) {
-      const node = nodes.get(path);
-      if (!node.declaredParent || node.path === root.path) continue;
-      const target = byBasename.get(node.declaredParent) || nodes.get(node.declaredParent);
-      if (!target || target.path === node.path || target.path === node.parent) continue;
-      if (isAncestor(node.path, target.path)) continue; // 防止成环
-      if (node.parent && nodes.get(node.parent)) {
-        const oldParent = nodes.get(node.parent);
-        oldParent.children = oldParent.children.filter((c) => c !== node.path);
-      }
-      if (!target.children.includes(node.path)) target.children.push(node.path);
-      node.parent = target.path;
-      reparented = true;
-    }
-    if (reparented) {
-      (function assign(p) {
-        const n = nodes.get(p);
-        let count = 0;
-        for (const c of n.children) {
-          const cn = nodes.get(c);
-          if (!cn) continue;
-          cn.parent = p;
-          count += 1 + assign(c);
-        }
-        n.descCount = count;
-        return count;
-      })(root.path);
-    }
-
-    // ── depth 剪枝（ENTITY_MODEL.md §4）──────────────────────────────────
-    // self = 0 层、1/2/… = 只留 N 层、full = 不限。每个节点各管各的下界：
-    // 父节点 self 时，子节点再 full 也不会显示（内部自由管理）。
-    (function applyDepth(p, inheritedCap) {
-      const n = nodes.get(p);
-      if (!n) return;
-      const own = n.kind ? n.effectiveDepth : "full";
-      let cap = inheritedCap;
-      if (own !== "full") {
-        const k = own === "self" ? 0 : parseInt(own, 10);
-        cap = Math.min(cap, Number.isFinite(k) ? k : 0);
-      }
-      if (cap <= 0) { n.children = []; return; }
-      for (const c of [...n.children]) applyDepth(c, cap - 1);
-    })(root.path, Infinity);
-
-    (function assign(p) {
-      const n = nodes.get(p);
-      let count = 0;
-      for (const c of n.children) {
-        const cn = nodes.get(c);
-        if (!cn) continue;
-        cn.parent = p;
-        count += 1 + assign(c);
-      }
-      n.descCount = count;
-      return count;
-    })(root.path);
-  }
-
-  // 无类型链接 → plain 边(正文里指向别的笔记的普通链接,图上画灰色虚线)。
-  // **所有笔记都可以当源**,包括专题/索引笔记 —— 专题页指向它引用的论文正是要看的连接。
-  // 只有两种情况跳过,免得同一条关系画两根线:
-  //   · 层级边已经画了(source 就是 target 的父节点,如方向索引 → 它自己的论文);
-  //   · 这一对已经有 frontmatter 关系边了。
-  const relPairs = new Set();
-  for (const e of edges) {
-    relPairs.add(e.src + "|" + e.dst);
-    relPairs.add(e.dst + "|" + e.src);
-  }
-  for (const node of nodes.values()) {
-    for (const base of node.bodyLinks || []) {
-      const dst = byBasename.get(base);
-      if (!dst || dst.path === node.path) continue;
-      // 父子这一对不画默认链接:层级线(子树视图)与归属线(ego 视图)已经覆盖了,
-      // 而每篇正文「路径」节都写着"返回方向页" —— 不排除就会和层级线重叠成双线。
-      if (dst.parent === node.path || node.parent === dst.path) continue;
-      const key = node.path + "|" + dst.path;
-      if (relPairs.has(key)) continue;
-      edges.push({ src: node.path, dst: dst.path, type: PLAIN_TYPE });
-      relPairs.add(key);
-      relPairs.add(dst.path + "|" + node.path);
-    }
-  }
-
-  // 主方向 = 文件夹(唯一);子方向 = 正文里指向**别的方向索引**的链接。
-  // 一篇论文可以同时属于多个类目 —— 但 canonical 副本只有一个,所以子方向只记"链接",
-  // 不搬文件(见 wiki/AGENTS.md §2)。目标必须是方向分组树(papers/)下的索引笔记,
-  // 顶层目录从 schema 的 root_dir 读,不写死。
-  const paperRoot = (function findPaperRoot() {
-    for (const spec of Object.values((schema.kinds) || {})) {
-      if (spec.member_kind === "paper" && spec.root_dir) return spec.root_dir;
-    }
-    return "papers";
-  })();
-  const inPaperRoot = (p) => p.startsWith(paperRoot + "/");
-  for (const node of nodes.values()) {
-    node.secondary = [];
-    if (node.kind !== "paper") continue;              // 只有论文有子方向
-    // 来源一:frontmatter 的 sub_directions(权威,属性面板里能改、Dataview 能查)
-    for (const base of node.subDirLinks || []) {
-      const dst = byBasename.get(base);
-      if (!dst || dst.path === node.parent) continue;
-      if (!inPaperRoot(dst.path) || !REP_RE.test(dst.basename)) continue;
-      if (!node.secondary.includes(dst.path)) node.secondary.push(dst.path);
-    }
-    // 来源二:正文里指向方向索引的链接(兼容早期写法;与字段重复时自动去重)
-    for (const base of node.bodyLinks || []) {
-      const dst = byBasename.get(base);
-      if (!dst || dst.path === node.parent) continue;       // 跳过自己那个方向
-      if (!inPaperRoot(dst.path)) continue;                  // 只有方向树下的方向算类目
-      if (!REP_RE.test(dst.basename)) continue;              // 目标得是索引笔记
-      // 注意用"是不是索引笔记"判断,不用"有没有子节点" —— 空方向没有子节点,
-      // 按子节点判会把新建的空方向漏掉
-      if (!node.secondary.includes(dst.path)) node.secondary.push(dst.path);
-    }
-  }
-
-  // 子方向也画成一条边(指向那个方向索引的灰线)。**必须放在算完 secondary 之后** ——
-  // 之前放在前面,那时 secondary 还是空的,边一条也生不出来。
-  for (const node of nodes.values()) {
-    for (const dirPath of node.secondary || []) {
-      const key = node.path + "|" + dirPath;
-      if (relPairs.has(key)) continue;
-      edges.push({ src: node.path, dst: dirPath, type: PLAIN_TYPE });
-      relPairs.add(key);
-      relPairs.add(dirPath + "|" + node.path);
-    }
-  }
-
-  return { root, nodes, byBasename, edges, dangling, basenameCollisions, schema };
-}
-
-/**
- * 以 rootPath 为根算子图。
- *  - 索引节点(有子节点或就是根):整棵子树 + 树内关系边 + 层级线 + 子树外的幽灵
- *  - 论文/笔记节点:ego 图 —— 自身 + 一跳关系邻居(可跨方向)+ 归属线(各自 → 方向索引)
- * 同一个节点从任何入口进来(左树点选 / 卡片「进入」/ 面包屑 / 画布)子图都一样 ——
- * 差别只在谁是中心(2026-10-27 定稿,不再有"一跳视图")。
- * 返回 { nodes:[node], edges:[{src,dst,type}], root, mode: "subtree"|"ego"|"missing" }
- */
-function computeSubGraph(index, rootPath, opts = {}) {
-  const includeHier = opts.includeHierarchy !== false;
-  const includeAttr = opts.includeAttribution !== false;
-  const rootNode = index.nodes.get(rootPath);
-  if (!rootNode) return { nodes: [], edges: [], root: null, mode: "missing" };
-
-  const isIndex = isContainerNode(rootNode, index.schema || DEFAULT_SCHEMA) || rootNode.path === index.root?.path;
-  const set = new Map();
-  const edges = [];
-  const ghosts = new Set();      // 子树之外的关联节点(画成暗色小点)
-
-  if (isIndex) {
-    // 整棵子树:画布 = 选中节点的完整连接子图(与左树点击同一张图)。
-    // 曾有「进入 = 一次连接」的一跳模式(depth:1),但它与左树点击(整棵子树)
-    // 出的图不一致;且一跳拖人是单遍扫描,新进来的节点会继续拖人(传染),
-    // 一个 Ideas 方向能拖出 344 个幽灵 —— 已整体退场(2026-10-27 用户定稿:
-    // 「所有层,点击进入之后和左侧直接点击要保持一致的图的结构显示」)。
-    const levelLimit = opts.overview ? ({ root: 3, library: 2, domain: 1 })[rootNode.kind] : undefined;
-    (function add(n, depth = 0) {
-      set.set(n.path, n);
-      if (depth === levelLimit) return;
-      for (const c of n.children) {
-        const cn = index.nodes.get(c);
-        if (cn && (levelLimit === undefined || cn.kind !== "paper")) add(cn, depth + 1);
-      }
-    })(rootNode);
-    if (includeHier) {
-      for (const p of set.values()) {
-        if (p.parent && set.has(p.parent)) edges.push({ src: p.parent, dst: p.path, type: HIER_TYPE });
-      }
-    }
-    for (const e of index.edges) {
-      if (set.has(e.src) && set.has(e.dst)) edges.push({ src: e.src, dst: e.dst, type: e.type });
-    }
-    // 跨出子树的边:另一头也画出来,但标成"幽灵节点"(暗、小)。
-    // 一篇论文可能被多个专题引用、和别的方向有竞争关系 —— 只画子树内部的话这些关系全丢了,
-    // 看起来就像"一切都是一棵树"。归属只有一处,关系是网状的,两层都要能看见。
-    if (opts.includeExternal !== false && levelLimit === undefined) {
-      const outsideCount = new Map();
-      for (const e of index.edges) {
-        const inSrc = set.has(e.src), inDst = set.has(e.dst);
-        if (inSrc === inDst) continue;                     // 都在里面(已画)或都在外面
-        const out = index.nodes.get(inSrc ? e.dst : e.src);
-        if (!out || isContainerNode(out, index.schema || DEFAULT_SCHEMA)) continue;
-        outsideCount.set(out.path, (outsideCount.get(out.path) || 0) + 1);
-      }
-      const picked = [...outsideCount.entries()]
-        .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
-        .slice(0, 80)                                       // 封顶,免得整库被拖进来
-        .map(([pp]) => index.nodes.get(pp));
-      for (const n of picked) { set.set(n.path, n); ghosts.add(n.path); }
-      for (const e of index.edges) {
-        if (set.has(e.src) && set.has(e.dst) && (ghosts.has(e.src) || ghosts.has(e.dst))) edges.push({ ...e });
-      }
-    }
-  } else {
-    set.set(rootNode.path, rootNode);
-    for (const e of index.edges) {
-      const isSrc = e.src === rootPath;
-      const isDst = e.dst === rootPath;
-      if (!isSrc && !isDst) continue;
-      set.set(isSrc ? e.dst : e.src, index.nodes.get(isSrc ? e.dst : e.src));
-    }
-    // 诱导子图:中心的朋友圈连完之后,**邻居之间已有的边也画出来**。
-    // 之前只收「碰到中心」的边 —— 在 ego 视图里给两个邻居连线,关系写进了
-    // frontmatter 却立刻从图上消失,看起来就是"子图里连不上边"(2026-10-19 修)。
-    for (const e of index.edges) {
-      if (set.has(e.src) && set.has(e.dst)) edges.push({ src: e.src, dst: e.dst, type: e.type });
-    }
-    if (includeAttr) {
-      for (const n of [...set.values()]) {
-        const p = n.parent;
-        if (!p) continue;
-        const pn = index.nodes.get(p);
-        if (!pn || !isContainerNode(pn, index.schema || DEFAULT_SCHEMA)) continue;
-        if (!set.has(p)) set.set(p, pn);
-        edges.push({ src: p, dst: n.path, type: ATTR_TYPE });
-      }
-    }
-  }
-
-  // 去重:对称关系按端点对归一(两侧都手写的 competes 只画一根),其余按三元组
-  const seen = new Set();
-  const dedup = [];
-  for (const e of edges) {
-    const pair = REL_META[e.type] && REL_META[e.type].symmetric
-      ? [e.src, e.dst].sort().join("|")
-      : e.src + "|" + e.dst;
-    const k = pair + "|" + e.type;
-    if (seen.has(k)) continue;
-    seen.add(k);
-    dedup.push(e);
-  }
-  const ghostNodes = new Set([...ghosts].filter((pp) => dedup.some((e) => e.src === pp || e.dst === pp)));
-  return {
-    nodes: [...set.values()], edges: dedup, root: rootPath,
-    mode: isIndex ? "subtree" : "ego", ghosts: ghostNodes, schema: index.schema,
-  };
-}
+/* ======================= 纯数据内核(零 obsidian 依赖) ======================= */
+const {
+  REL_KEYS, REL_META, READING_DEFAULTS, READING_UNREAD,
+  IMPORTANCE_MIN, IMPORTANCE_MAX, INDEX_COLUMNS, CHIP_PALETTE, INVERSE_LABEL,
+  HIER_TYPE, ATTR_TYPE, HIER_COLOR, IDEA_STAGES, STAGE_FIELD,
+  NODE_SOFTEN, NODE_ALPHA, GHOST_SOFTEN, GHOST_ALPHA,
+  EDGE_ALPHA, EDGE_WIDTH, EDGE_ALPHA_HIER, EDGE_WIDTH_HIER,
+  REST_LEN, REPULSION, CENTER_PULL,
+  PLAIN_TYPE, PLAIN_COLOR, INDEX_COLOR, ATTR_COLOR,
+  SKIP_DIRS, SKIP_FILES, REP_RE, DEFAULT_SCHEMA,
+  UNFILED_DIR, HIERARCHY_HEADINGS,
+  FALLBACK_PALETTE, DOMAIN_COLORS, DEFAULT_DOMAIN_COLORS,
+  SCAFFOLD_PALETTE, COLOR_MIN_DISTANCE,
+  parseColor, mixHex, rgbIntToHex, colorDistance, pickGraphColor,
+  posixDirname, baseName, dirOf, truncate,
+  kindOfPath, isContainerNode, isPaperContainer,
+  sectionsForKind, statusFieldOf, rootDirOf, rootDirsOf,
+  FM_RE, FIELD_RE, ANCHOR_FIELDS,
+  yamlValue, extractWikilinks, bodyNoteLinks, sectionNoteLinks,
+  parseInlineList, grabField, parseFrontmatter, splitFrontmatter,
+  groupFields, renderRelField, patchRelation, readRelation,
+  patchScalarField, tagsOfGroup, patchTags, readTags,
+  browseNoteSnapshot, hasReadableSection, patchBrowseNote, patchPdfReference,
+  decodePdfString, readPdfMetaStrings, extractPdfText,
+  parsePaperText, extractPaperInfo, guessFromPdf, buildPaperNote,
+  tableCell, indexTableHeader, buildIndexSection,
+  radiusForImportance, radiusForIndex, labelFits, layoutNodes,
+  readWikiRecord, buildWikiIndex, computeSubGraph,
+  createObsidianVaultPort,
+} = require("./core/index.js");
 
 /* ======================= 插件(依赖 obsidian) ======================= */
 
@@ -1685,14 +112,22 @@ const PINAKES_ICON_SVG = [
 ].join("");
 
 function createPlugin(obsidian) {
-  const { ItemView, Plugin, PluginSettingTab, Setting, Notice, TFile, TFolder, SuggestModal, Menu, Modal, Component, MarkdownRenderer, setIcon, addIcon, debounce, requestUrl } = obsidian;
+  const { ItemView, Plugin, PluginSettingTab, Setting, Notice, TFile, TFolder, SuggestModal, Menu, Modal, Component, MarkdownRenderer, setIcon, addIcon, requestUrl } = obsidian;
 
   const DEFAULT_SETTINGS = {
+    aiProvider: "codex",
+    aiExecutable: "",
+    aiConfigDirectory: "",
+    aiModel: "",
+    aiApiBaseUrl: "",
+    aiApiKey: "",
+    aiApiModel: "",
+    aiSaveChats: true,
+    aiPrivacySeen: false,
     rootNote: "【索引】研究总览.md",
     // 只存用户自己加的阅读状态(内置的未读/在读/精读不落盘,改了默认值能跟着走)
     readingStates: [],
     // 标签 → 颜色;没记的按 CHIP_PALETTE 轮着分
-    tagColors: {},
     // 节点显示色覆盖:笔记路径 → hex。索引/容器节点默认统一灰,想给某个索引
     // 单独配色的在这里登记(右键菜单「节点颜色…」写进来);删掉条目即回到默认。
     nodeColors: {},
@@ -1703,6 +138,7 @@ function createPlugin(obsidian) {
     cardPos: null,
     readingHistory: [],
     homeToolOrder: [],
+    homeDomainOrder: [],
     recentDirections: [],
   };
 
@@ -1745,12 +181,12 @@ function createPlugin(obsidian) {
 
   // 只在内容切换时动一下；动画不阻塞操作，也不在状态更新时重复播放。
   const contentAnimations = new WeakMap();
-  function animateContent(el, { distance = 8, duration = 240, previousHeight } = {}) {
+  function animateContent(el, { distance = 8, duration = 240, previousHeight, axis = "Y" } = {}) {
     const win = el.ownerDocument && el.ownerDocument.defaultView;
     contentAnimations.get(el)?.cancel();
     if (!el.animate || !win || win.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-    const from = { opacity: 0, transform: `translateY(${distance}px)` };
-    const to = { opacity: 1, transform: "translateY(0)" };
+    const from = { opacity: 0, transform: `translate${axis}(${distance}px)` };
+    const to = { opacity: 1, transform: `translate${axis}(0)` };
     if (previousHeight > 0 && el.getBoundingClientRect) {
       const height = el.getBoundingClientRect().height;
       if (Math.abs(height - previousHeight) > 1) {
@@ -1785,19 +221,29 @@ function createPlugin(obsidian) {
   }
 
   function colorForNode(node, index, settings, palette) {
+    let domain;
     for (let current = node; current; current = index.nodes.get(current.parent)) {
       const custom = settings.nodeColors?.[current.path];
       if (custom) return custom;
+      if (current.kind === "domain") domain = current;
     }
-    return palette[node.direction] || (!node.children.length && node.kind !== "direction" ? "#9AA0A6" : "#7D8590");
+    if (palette[node.direction]) return palette[node.direction];
+    const group = domain || (node.kind === "direction" ? node : null);
+    if (!group) return !node.children.length ? "#9AA0A6" : "#7D8590";
+    const name = entityLabel(group).toLowerCase();
+    const indexInPalette = [...group.path].reduce((sum, char) => (sum * 31 + char.codePointAt(0)) % DEFAULT_DOMAIN_COLORS.length, 0);
+    return Object.hasOwn(DOMAIN_COLORS, name) ? DOMAIN_COLORS[name] : DEFAULT_DOMAIN_COLORS[indexInPalette];
   }
 
   async function viewDirectionCatalog(plugin, state) {
     const catalog = directionCatalog(libraryService(plugin), state);
     const colors = await readDirectionPalette(plugin.app.vault);
-    for (const direction of catalog.directions) {
-      const node = state.index.nodes.get(direction.path);
-      direction.color = colorForNode(node, state.index, plugin.settings, colors);
+    for (const group of [...catalog.domains, ...catalog.directions]) {
+      const node = state.index.nodes.get(group.path);
+      if (node) {
+        group.color = colorForNode(node, state.index, plugin.settings, colors);
+        group.customColor = plugin.settings.nodeColors?.[node.path];
+      }
     }
     return catalog;
   }
@@ -1810,12 +256,12 @@ function createPlugin(obsidian) {
       this.selected = null;   // 当前子图的根
       this.focused = null;    // 详情卡显示的节点
       this.statusTimer = null; // 提示条的自动熄灭计时器
-      this.expanded = new Set();
       this.hiddenTypes = new Set();
-      this.showHier = true;
-      this.showFullGraph = false;
+      this.graphMode = "structure";
+      this.timelineYear = "";
+      this.backStack = [];
+      this.forwardStack = [];
       this.showGraphLegend = false;
-      this.showAttr = true;
       this.searchQ = "";
       this.sub = null;
       this.simNodes = [];
@@ -1847,96 +293,157 @@ function createPlugin(obsidian) {
     getIcon() { return "network"; }
 
     async onOpen() {
-      this.expanded = new Set();
 
       const root = this.contentEl;
       root.empty();
       root.addClass("pnx");
+      root.addClass("pnx-graph");
 
-      // ---- 顶栏 ----
       const top = root.createDiv({ cls: "pnx-top" });
-      const brandEl = top.createDiv({ cls: "pnx-brand" });
-      setIcon(brandEl.createSpan({ cls: "pnx-logo-mark", attr: { "aria-hidden": "true" } }), PINAKES_ICON_ID);
-      brandEl.createSpan().setText("Pinakes");
-      mkBtn(top, PINAKES_ICON_ID, "返回首页", () => this.plugin.activateHome());
-      this.crumbsEl = top.createDiv({ cls: "pnx-crumbs" });
-      const actions = top.createDiv({ cls: "pnx-actions" });
-      mkBtn(actions, "search", "搜索图谱", () => {
-        this.searchEl.focus();
+      const history = top.createDiv({ cls: "pnx-graph-history", attr: { role: "group", "aria-label": "图谱导航" } });
+      mkBtn(history, PINAKES_ICON_ID, "返回首页", () => this.plugin.activateHome());
+      this.backButton = mkBtn(history, "chevron-left", "图谱后退", () => this.navigateGraph(-1));
+      this.forwardButton = mkBtn(history, "chevron-right", "图谱前进", () => this.navigateGraph(1));
+      const location = top.createDiv({ cls: "pnx-graph-location" });
+      this.graphScope = directionPicker(location, { domains: [], other: [], byPath: new Map(), byDomain: new Map() }, {
+        label: "图谱范围", includeDomains: true, emptyLabel: "全部研究", resetLabel: "全部研究",
+        onChange: path => {
+          const target = path || this.index?.root?.path;
+          if (target && target !== this.selected) this.selectNode(target);
+        },
       });
-      const filter = mkBtn(actions, "list-filter", "筛选关系", event => this.plugin.showMenu(event,
-        [[this.showHier ? "隐藏层级" : "显示层级", "list-tree", () => { this.showHier = !this.showHier; this.refreshSubGraph(); }],
-          [this.showAttr ? "隐藏附加方向" : "显示附加方向", "link", () => { this.showAttr = !this.showAttr; this.refreshSubGraph(); }],
-          ...REL_KEYS.map(type => [`${this.hiddenTypes.has(type) ? "显示" : "隐藏"} ${REL_META[type].label}`, "git-branch", () => {
-            if (this.hiddenTypes.has(type)) this.hiddenTypes.delete(type); else this.hiddenTypes.add(type);
-            this.renderLegend(); this.requestDraw();
-          }])], filter));
-      mkBtn(actions, "maximize", "适配视图", () => this.fitView());
-      mkBtn(actions, "plus", "添加论文", () => this.openAddPaper().catch(error => new Notice(error.message)));
-      this.btnEdit = mkBtn(actions, "ellipsis", "更多图谱操作", event => this.plugin.showMenu(event, [
-        [this.editMode ? "退出编辑模式" : "编辑关系", "pencil", () => this.setEditMode(!this.editMode)],
-        [this.showFullGraph ? "按层级浏览" : "显示所有节点", "network", () => {
-          this.showFullGraph = !this.showFullGraph; this.refreshSubGraph(); this.fitView();
-        }],
-        [this.showGraphLegend ? "隐藏图例" : "显示图例", "info", () => { this.showGraphLegend = !this.showGraphLegend; this.renderLegend(); }],
-        ["刷一刷", "shuffle", () => this.plugin.openBrowse()],
-        ["刷新图谱", "refresh-cw", () => this.reindexAndRender()],
-      ], this.btnEdit));
+      this.crumbsEl = location.createDiv({ cls: "pnx-crumbs" });
+      const modes = top.createDiv({ cls: "pnx-graph-modes", attr: { role: "group", "aria-label": "图谱视角" } });
+      this.graphModeIndicator = attachSegmentedIndicator(modes);
+      this.graphModeButtons = new Map(GRAPH_VIEWS.map(([mode, label]) => {
+        const button = modes.createEl("button", { text: label, attr: { type: "button" } });
+        button.addEventListener("click", () => this.changeGraphMode(mode));
+        return [mode, button];
+      }));
+      this.updateGraphModes();
+      const actions = top.createDiv({ cls: "pnx-actions" });
+      this.btnEdit = mkBtn(actions, "pencil", "编辑关系", () => this.setEditMode(!this.editMode));
+      this.btnEdit.setAttribute("aria-pressed", "false");
+      mkBtn(actions, "maximize", "适配视图", async () => {
+        try {
+          await this.reindexAndRender();
+          this.fitView();
+        } catch (error) { new Notice(error.message); }
+      });
+      const options = actions.createEl("details", { cls: "pnx-graph-options" });
+      const optionsTrigger = options.createEl("summary", { cls: "pnx-btn clickable-icon", attr: { "aria-label": "图谱选项", title: "图谱选项" } });
+      setIcon(optionsTrigger, "sliders-horizontal");
+      this.graphOptionsEl = options.createDiv({ cls: "pnx-graph-options-panel" });
+      options.addEventListener("toggle", () => { if (options.open) this.renderGraphOptions(); });
+      options.addEventListener("focusout", event => {
+        if (event.relatedTarget && !options.contains(event.relatedTarget)) options.open = false;
+      });
+      options.addEventListener("keydown", event => {
+        if (event.key !== "Escape" || !options.open) return;
+        event.preventDefault();
+        event.stopPropagation();
+        optionsTrigger.focus();
+        options.open = false;
+      });
 
       // ---- 左树 ----
+      this.yearBar = root.createDiv({ cls: "pnx-graph-year-bar" });
+      this.yearBar.hide();
       const body = root.createDiv({ cls: "pnx-body" });
-      const side = body.createDiv({ cls: "pnx-side" });
-      const sideHead = side.createDiv({ cls: "pnx-side-head" });
-      sideHead.createSpan().setText("研究库");
-      this.libraryStats = sideHead.createSpan({ cls: "pnx-library-stats" });
-      this.searchEl = side.createEl("input", { cls: "pnx-search", type: "search", placeholder: "搜索标题 / slug…" });
+      this.directoryEl = body.createEl("aside", { cls: "pnx-side", attr: { "aria-label": "研究目录" } });
+      const directoryBar = this.directoryEl.createDiv({ cls: "pnx-directory-bar" });
+      this.directoryCurrent = directoryBar.createEl("button", { cls: "pnx-directory-current", attr: {
+        type: "button", "aria-expanded": "false",
+      } });
+      this.directoryDot = this.directoryCurrent.createSpan({ cls: "pnx-dot", attr: { "aria-hidden": "true" } });
+      this.directoryName = this.directoryCurrent.createSpan({ cls: "pnx-directory-name" });
+      const directoryMore = this.directoryCurrent.createSpan({ cls: "pnx-directory-arrow", attr: { "aria-hidden": "true" } });
+      setIcon(directoryMore, "chevron-right");
+      this.directoryFold = directoryBar.createEl("button", { cls: "pnx-fold-toggle", attr: { type: "button" } });
+      this.directoryFold.addEventListener("click", () => this.setDirectoryFold(!this.directoryFolded));
+      this.directoryPanel = this.directoryEl.createDiv({ cls: "pnx-directory-panel" });
+      this.directoryPanel.hide();
+      this.searchEl = this.directoryPanel.createEl("input", { cls: "pnx-search", type: "search", placeholder: "搜索论文或分类", attr: { "aria-label": "搜索论文或分类" } });
       this.searchEl.addEventListener("input", () => {
         this.searchQ = this.searchEl.value;
         this.renderTree();
       });
-      this.treeEl = side.createDiv({ cls: "pnx-tree" });
-
-      // ---- 拖宽 ----
-      const grip = body.createDiv({ cls: "pnx-grip" });
-      grip.addEventListener("pointerdown", (e) => {
-        grip.addClass("is-dragging");
-        grip.setPointerCapture(e.pointerId);
-        const move = (ev) => {
-          const w = Math.min(Math.max(ev.clientX - body.getBoundingClientRect().left, 170), body.getBoundingClientRect().width * 0.6);
-          side.style.width = w + "px";
-          this.resizeCanvas();
-        };
-        const up = (ev) => {
-          grip.removeClass("is-dragging");
-          grip.releasePointerCapture(ev.pointerId);
-          grip.removeEventListener("pointermove", move);
-          grip.removeEventListener("pointerup", up);
-        };
-        grip.addEventListener("pointermove", move);
-        grip.addEventListener("pointerup", up);
+      this.treeEl = this.directoryPanel.createDiv({ cls: "pnx-tree" });
+      this.directoryCurrent.addEventListener("pointerenter", event => {
+        if (event.pointerType !== "touch") this.openDirectory();
       });
+      this.directoryCurrent.addEventListener("click", () => {
+        this.openDirectory();
+        if (this.directoryOpen) this.searchEl.focus();
+      });
+      const dismiss = event => {
+        if (!this.directoryEl.contains(event.relatedTarget) && !this.dragPath) this.closeDirectory();
+      };
+      this.directoryEl.addEventListener("pointerleave", event => {
+        if (!this.directoryPanel.contains(this.directoryEl.ownerDocument.activeElement)) dismiss(event);
+      });
+      this.directoryEl.addEventListener("focusout", event => {
+        if (event.relatedTarget && !this.directoryEl.matches?.(":hover")) dismiss(event);
+      });
+      this.directoryEl.addEventListener("keydown", event => {
+        if (event.key !== "Escape" || !this.directoryOpen) return;
+        event.stopPropagation();
+        this.closeDirectory(true);
+      });
+      this.setDirectoryFold(false);
 
       // ---- 画布 ----
       const stage = body.createDiv({ cls: "pnx-stage" });
       this.stageEl = stage;
-      this.canvas = stage.createEl("canvas");
+      stage.addEventListener("pointerdown", () => this.closeDirectory());
+      bindPdfDrop(stage, files => this.openAddPaper({ files }), { onError: error => new Notice(error.message) });
+      this.canvas = stage.createEl("canvas", { attr: { tabindex: "0", "aria-label": "关系图谱画布" } });
+      this.canvas.addEventListener("keydown", event => {
+        if (event.key === " ") { event.preventDefault(); this.spacePan = true; }
+        if (event.key === "Escape" && !this.linkSource && !this.selEdge) {
+          event.preventDefault();
+          if (this.backStack.length) this.navigateGraph(-1);
+          else {
+            const parent = this.index?.nodes.get(this.selected)?.parent;
+            if (parent) this.selectNode(parent);
+          }
+        }
+      });
+      this.canvas.addEventListener("keyup", event => { if (event.key === " ") this.spacePan = false; });
+      this.canvas.addEventListener("blur", () => { this.spacePan = false; });
       this.ctx = this.canvas.getContext("2d");
       this.legendEl = stage.createDiv({ cls: "pnx-legend" });
+      this.graphCount = stage.createDiv({ cls: "pnx-graph-count", attr: { role: "status" } });
+      this.graphEmpty = stage.createDiv({ cls: "pnx-graph-empty" });
+      this.graphEmpty.hide();
       this.cardEl = stage.createDiv({ cls: "pnx-card" });
-      // 顶部拖动条:卡片默认锚在右下角,拖这条就能把它挪到任意位置(像窗口标题栏)
-      this.cardHeadEl = this.cardEl.createDiv({ cls: "pnx-card-head", attr: { "aria-label": "拖动移动卡片(双击回到默认位置)" } });
-      this.cardHeadEl.createSpan({ cls: "pnx-card-grip-dots" }).setText("⠿");
-      this.cardHeadEl.createSpan({ cls: "pnx-card-head-hint" }).setText("拖动移动");
+      const cardBar = this.cardEl.createDiv({ cls: "pnx-graph-card-bar" });
+      this.cardHeadEl = cardBar.createDiv({ cls: "pnx-card-head", attr: { "aria-label": "拖动移动卡片(双击回到默认位置)" } });
+      this.cardHeadEl.createSpan({ cls: "pnx-card-grip-mark", text: "＝", attr: { "aria-hidden": "true" } });
+      this.cardFoldTitle = cardBar.createSpan({ cls: "pnx-card-fold-title" });
+      this.cardFold = cardBar.createEl("button", { cls: "pnx-fold-toggle pnx-card-fold", attr: { type: "button" } });
+      this.cardFold.addEventListener("click", () => {
+        this.setGraphCardFold(!this.cardFolded);
+        this.centerOn(this.focused);
+      });
+      this.setGraphCardFold(false);
       this.cardBodyEl = this.cardEl.createDiv({ cls: "pnx-card-body" });
+      this.cardActionsEl = this.cardEl.createDiv({ cls: "pnx-card-acts" });
       this.wireCardMove();
-      // 记住上次拖出来的尺寸
-      const cs = this.plugin.settings.cardSize;
-      if (cs && cs.w) this.cardEl.style.width = cs.w + "px";
-      if (cs && cs.h) this.cardEl.style.maxHeight = cs.h + "px";
+      this.wireCardResize();
+      this.applyGraphCardFrame(this.plugin.settings.cardPos, this.plugin.settings.cardSize);
       this.tipEl = stage.createDiv({ cls: "pnx-tip" });
       this.statusEl = stage.createDiv({ cls: "pnx-status" });
+      const ask = stage.createEl("button", { cls: "pnx-graph-ai", attr: { type: "button", title: "打开 AI 对话" } });
+      setIcon(ask.createSpan({ attr: { "aria-hidden": "true" } }), "message-square");
+      ask.createSpan({ text: "问 AI" });
+      ask.addEventListener("click", async () => {
+        this.plugin.setAiContext(this.plugin.contextFromLeaf(this.leaf) || GENERAL, this.leaf);
+        try { await this.plugin.revealAiChat(); }
+        catch (error) { new Notice(error.message); }
+      });
       this.emptyEl = stage.createDiv({ cls: "pnx-empty" });
-      this.emptyEl.setText("左侧选择一个节点生成子图");
+      this.emptyEl.setText("选择一个研究方向或论文");
       this.emptyEl.hide();
       this.legendEl.hide();
       this.cardEl.removeClass("is-shown");
@@ -1952,13 +459,9 @@ function createPlugin(obsidian) {
         this.renderTree();
         this.renderCrumbs();
         this.selectNode(this.selected);
+        this.fitView();
       }
 
-      // vault 变化 → 防抖重建(视图自己的 registerEvent,关闭时自动清)
-      const dirty = debounce(() => this.reindexAndRender(), 350, true);
-      for (const ev of ["create", "delete", "modify", "rename"]) {
-        this.registerEvent(this.app.vault.on(ev, () => dirty()));
-      }
       this.registerEvent(this.app.workspace.on("css-change", () => {
         this.readThemeColors();
         this.bgGrad = null;
@@ -1979,6 +482,10 @@ function createPlugin(obsidian) {
 
     async onClose() {
       cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+      if (this.statusTimer) { window.clearTimeout(this.statusTimer); this.statusTimer = null; }
+      this.closeMenu();
+      this.graphModeIndicator?.dispose();
       if (this.ro) { this.ro.disconnect(); this.ro = null; }
       if (this.canvas) { this.canvas.width = 0; this.canvas.height = 0; }
       this.bgGrad = null;
@@ -1986,29 +493,46 @@ function createPlugin(obsidian) {
       this.simEdges = [];
       this.simById.clear();
       this.posCache.clear();
+      this.sub = null;
+      this.timelineColumns = [];
+      this.hoverSim = null;
+      this.hoverEdge = null;
+      this.dragSim = null;
+      this.panStart = null;
+      this.linkSource = null;
+      this.selEdge = null;
+      this.directions = null;
+      this.neighborCache = null;
+      this.cardRecords = null;
+      this.ctx = null;
       this.index = null;
       this.contentEl.empty();
     }
 
     /* ---------- 数据 ---------- */
 
-    async reindex() {
+    async reindex(snapshot) {
       if (this.reindexPromise) return this.reindexPromise;
       this.reindexPromise = (async () => {
-        let state = await libraryService(this.plugin).snapshot();
-        if (state.records.length === 0) state = await libraryService(this.plugin).ensurePaperStructure();
+        const state = snapshot || await libraryService(this.plugin).snapshot({ reuseRecords: true });
         this.schema = state.schema;
         this.index = state.index;
+        this.cardRecords = new Map(state.records.filter(record => state.index.nodes.get(record.path)?.kind === "paper")
+          .map(record => [record.path, record.content]));
         this.directions = directionCatalog(libraryService(this.plugin), state);
         await this.readPaletteAsync();
+        for (const item of [...this.directions.domains, ...this.directions.directions]) {
+          const node = this.index.nodes.get(item.path);
+          if (node) item.color = this.nodeColor(node);
+        }
+        this.graphScope?.setCatalog(this.directions);
         if (!this.index.root) {
-          new Notice("找不到研究库入口，请在设置中选择根笔记。" );
+          if (state.records.length) new Notice("找不到研究库入口，请在设置中选择根笔记。" );
           return;
         }
         if (!this.selected || !this.index.nodes.has(this.selected)) {
           this.selected = this.index.root.path;
           this.focused = this.selected;
-          this.expanded = new Set([this.selected]);
         }
         if (this.focused && !this.index.nodes.has(this.focused)) this.focused = this.selected;
       })();
@@ -2016,8 +540,8 @@ function createPlugin(obsidian) {
       finally { this.reindexPromise = null; }
     }
 
-    async reindexAndRender() {
-      await this.reindex();
+    async reindexAndRender(state) {
+      await this.reindex(state);
       if (!this.index || !this.index.root) return;
       this.renderTree();
       this.selectNode(this.selected, { keepFocus: true, keepView: true });
@@ -2065,12 +589,14 @@ function createPlugin(obsidian) {
     }
 
     readThemeColors() {
+      const dark = document.body.classList?.contains("theme-dark");
       const cs = getComputedStyle(document.body);
+      const viewCs = this.contentEl ? getComputedStyle(this.contentEl) : cs;
       this.theme = {
-        bg: cs.getPropertyValue("--background-primary").trim() || "#ffffff",
-        text: cs.getPropertyValue("--text-normal").trim() || "#333",
-        faint: cs.getPropertyValue("--text-faint").trim() || "#999",
-        accent: cs.getPropertyValue("--interactive-accent").trim() || "#7c3aed",
+        bg: cs.getPropertyValue("--background-primary").trim() || (dark ? "#202020" : "#ffffff"),
+        text: cs.getPropertyValue("--text-normal").trim() || (dark ? "#dddddd" : "#222222"),
+        faint: cs.getPropertyValue("--text-faint").trim() || "#888888",
+        accent: viewCs.getPropertyValue("--pnx-accent").trim() || (dark ? "#91bea2" : "#456b55"),
       };
     }
 
@@ -2142,9 +668,6 @@ function createPlugin(obsidian) {
       }
       return merged;
     }
-    readingMeta(key) {
-      return this.readingStates().find((s) => s.key === key) || UNREAD;
-    }
     /** 库里出现过但没登记过的 reading 值:自动收编,免得标了却看不见 */
     async adoptUnknownReadings() {
       if (!this.index) return;
@@ -2164,56 +687,191 @@ function createPlugin(obsidian) {
       await this.plugin.saveData(this.plugin.settings);
     }
 
-    /** 库里实际用到的标签(详情卡的标签选择器用它当候选) */
-    allTags() {
-      const counts = new Map();
-      for (const n of this.index.nodes.values()) {
-        for (const t of n.tags || []) counts.set(t, (counts.get(t) || 0) + 1);
-      }
-      return [...counts.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
-    }
-    tagColor(tag) {
-      const saved = (this.plugin.settings.tagColors || {})[tag];
-      if (saved) return saved;
-      const i = this.allTags().findIndex(([t]) => t === tag);
-      return CHIP_PALETTE[(i < 0 ? tag.length : i) % CHIP_PALETTE.length];
-    }
-
     /* ---------- 选择与子图 ---------- */
 
     selectNode(path, opts = {}) {   // opts.keepView / opts.keepFocus(见下)
       if (!this.index || !this.index.root) return;
       const node = this.index.nodes.get(path);
       if (!node) return;
+      if (opts.history !== false && this.selected && this.selected !== path) this.captureNavigation();
+      if (this.selected !== path && opts.history !== false) this.timelineYear = "";
       this.selected = path;
       if (!opts.keepFocus || !this.focused || !this.index.nodes.has(this.focused)) this.focused = path;
-      this.expanded.add(path);
-      // 展开选中节点的全部祖先,树里能看到它在哪
-      let p = node.parent;
-      while (p) { this.expanded.add(p); p = this.index.nodes.get(p) ? this.index.nodes.get(p).parent : null; }
       // 画布 = **选中节点的连接子图**:点谁,谁就是中心;索引 = 整棵子树,论文 = ego 图。
-      // 同一个节点从任何入口进来(左树/「进入」/面包屑/画布双击/编辑器跟随)子图一致 ——
-      // 「进入」不再是"一跳视图"(那与左树点击出图不一致,且单遍拖人有传染 bug,2026-10-27 退场)。
+      // 目录、范围选择、面包屑和画布入口使用同一套子图语义。
       // 与选中没有任何连接(层级/关系/归属/正文链接)的节点不上画布。
       // 共享节点沿用 posCache 旧坐标,切视图不整体重排;开局选中根,所以整库都在。
-      this.sub = computeSubGraph(this.index, path, {
-        includeHierarchy: this.showHier,
-        includeAttribution: this.showAttr,
-        overview: !this.showFullGraph,
-      });
+      this.sub = this.currentSubGraph(path);
       this.savePosCache();
-      this.initSim();
-      if (!opts.keepView) this.centerOn(path);   // 视口里看不到就平移过去(不改缩放)
+      this.initSim(opts.animateLayout);
       this.renderTree();
       this.renderCrumbs();
       this.renderLegend();
       this.renderCard(this.index.nodes.get(this.focused));
+      if (!opts.keepView) this.centerOn(path);
       this.emptyEl.hide();
+      this.updateNavigationControls();
+      this.requestDraw();
+      this.plugin.trackAiLeaf(this.leaf, false);
+    }
+
+    currentSubGraph(path) {
+      const mode = this.graphMode;
+      const raw = computeSubGraph(this.index, path, { includeExternal: mode !== "timeline" });
+      const graph = graphPerspective(this.index, raw, mode, REL_KEYS, 220, this.timelineYear);
+      const hidden = graph.omitted || 0;
+      this.graphCount?.setText(graph.noRelations ? "" : mode === "timeline" && graph.paperCount
+        ? `显示 ${graph.nodes.length} / ${graph.paperCount} 篇`
+        : hidden ? `显示 ${graph.nodes.length} 个节点 · 其余 ${hidden} 个可从目录查看` : "");
+      this.renderGraphContext(graph, mode);
+      return graph;
+    }
+
+    openScopedPapers(year = "") {
+      const node = this.index.nodes.get(this.selected);
+      const scope = node?.kind === "paper" ? node.parent : node?.path;
+      return this.plugin.activateLibrary("papers", { year, scope:
+        this.directions?.byPath.has(scope) || this.directions?.byDomain.has(scope) ? scope : "" });
+    }
+
+    updateGraphModes() {
+      for (const [mode, button] of this.graphModeButtons || []) {
+        button.toggleClass("is-on", mode === this.graphMode);
+        button.setAttribute("aria-pressed", String(mode === this.graphMode));
+      }
+      this.graphModeIndicator?.sync();
+    }
+
+    changeGraphMode(mode) {
+      if (mode === this.graphMode || !this.selected) return;
+      this.captureNavigation();
+      this.graphMode = mode;
+      this.updateGraphModes();
+      this.selectNode(this.selected, { keepView: true, keepFocus: true, history: false, animateLayout: true });
+      this.fitView();
+    }
+
+    renderGraphOptions() {
+      const panel = this.graphOptionsEl;
+      panel.empty();
+      const section = (label, options) => {
+        const group = panel.createDiv({ cls: "pnx-graph-option-group", attr: { role: "group", "aria-label": label } });
+        if (options.length > 1) group.createDiv({ cls: "pnx-graph-option-label", text: label });
+        for (const [text, checked, action, color] of options) {
+          const button = group.createEl("button", { attr: { type: "button", "aria-label": text, "aria-pressed": String(checked) } });
+          if (color) button.createSpan({ cls: "pnx-swatch", attr: { "aria-hidden": "true" } }).style.backgroundColor = color;
+          button.createSpan({ text });
+          button.addEventListener("click", () => {
+            action();
+            this.renderGraphOptions();
+            Array.from(panel.querySelectorAll("button")).find(item => item.getAttribute("aria-label") === text)?.focus();
+          });
+        }
+      };
+      section("显示", [
+        ["图例", this.showGraphLegend, () => { this.showGraphLegend = !this.showGraphLegend; this.renderLegend(); }],
+      ]);
+      section("论文关系", REL_KEYS.map(type => [REL_META[type].label, !this.hiddenTypes.has(type),
+        () => this.toggleGraphEdge(type), REL_META[type].color]));
+    }
+
+    toggleGraphEdge(type) {
+      if (!REL_KEYS.includes(type)) return;
+      if (this.hiddenTypes.has(type)) this.hiddenTypes.delete(type);
+      else this.hiddenTypes.add(type);
+      this.neighborCache?.clear();
+      this.renderLegend();
       this.requestDraw();
     }
 
+    renderGraphContext(graph, mode) {
+      this.yearBar.empty();
+      this.graphEmpty.empty();
+      this.yearBar.toggle(Boolean(graph.years?.length));
+      const empty = graph.noRelations || (mode === "timeline" && !graph.paperCount);
+      this.graphEmpty.toggle(empty);
+      this.stageEl.toggleClass("has-graph-empty", empty);
+      if (graph.years?.length) {
+        const groups = this.yearBar.createDiv({ cls: "pnx-graph-years", attr: { role: "group", "aria-label": "按年份浏览" } });
+        for (const { year, count } of graph.years) {
+          const label = year === "unknown" ? "年份待补" : year;
+          const button = groups.createEl("button", { attr: { type: "button", "aria-pressed": String(this.timelineYear === year), "data-year": year } });
+          button.createEl("b", { text: label });
+          button.createSpan({ text: `${count} 篇` });
+          button.addEventListener("click", () => {
+            this.timelineYear = this.timelineYear === year ? "" : year;
+            this.refreshSubGraph();
+            this.fitView();
+            Array.from(this.yearBar.querySelectorAll("button")).find(item => item.getAttribute("data-year") === year)?.focus();
+          });
+        }
+        if (this.timelineYear && this.timelineYear !== "unknown" && graph.years.some(item => item.year === this.timelineYear)) {
+          this.yearBar.createEl("button", { cls: "pnx-graph-year-all", text: "查看该年论文", attr: { type: "button" } })
+            .addEventListener("click", () => this.openScopedPapers(this.timelineYear));
+        }
+      }
+      if (!graph.noRelations && (mode !== "timeline" || graph.paperCount)) return;
+      const inner = this.graphEmpty.createDiv();
+      setIcon(inner.createSpan({ cls: "pnx-transfer-emblem", attr: { "aria-hidden": "true" } }), mode === "timeline" ? "calendar" : "network");
+      inner.createEl("h3", { text: graph.paperCount ? "这里还没有论文关系" : "这里还没有收录论文" });
+      inner.createEl("p", { text: graph.paperCount
+        ? `此范围有 ${graph.paperCount} 篇论文。建立继承、使用、竞争或冲突关系后，可以在这里一起浏览。`
+        : "添加论文后，就能从这里浏览对应的研究记录。" });
+      const actions = inner.createDiv({ cls: "pnx-graph-empty-actions" });
+      if (!graph.paperCount) {
+        actions.createEl("button", { text: "添加论文", cls: "mod-cta" }).addEventListener("click", () => this.openAddPaper().catch(error => new Notice(error.message)));
+        return;
+      }
+      actions.createEl("button", { text: "查看论文列表" }).addEventListener("click", () => this.openScopedPapers());
+      actions.createEl("button", { text: "添加关系", cls: "mod-cta" }).addEventListener("click", () => {
+        const selection = this.index.nodes.get(this.selected);
+        if (selection?.kind === "paper") return this.openRelPicker(selection, null);
+        const list = [];
+        const collect = node => {
+          if (node.kind === "paper") list.push({ label: entityLabel(node), value: node.path });
+          for (const child of node.children) { const next = this.index.nodes.get(child); if (next) collect(next); }
+        };
+        if (selection) collect(selection);
+        new PickModal(this.app, "选择源论文", list, path => this.openRelPicker(this.index.nodes.get(path), null)).open();
+      });
+    }
+
+    navigationState() {
+      return { path: this.selected, focus: this.focused, mode: this.graphMode, year: this.timelineYear, k: this.k, tx: this.tx, ty: this.ty };
+    }
+
+    updateNavigationControls() {
+      this.backButton?.setAttribute("aria-disabled", String(!this.backStack.length));
+      this.forwardButton?.setAttribute("aria-disabled", String(!this.forwardStack.length));
+    }
+
+    captureNavigation() {
+      if (!this.selected) return;
+      this.backStack.push(this.navigationState());
+      if (this.backStack.length > 40) this.backStack.shift();
+      this.forwardStack.length = 0;
+    }
+
+    navigateGraph(step) {
+      const source = step < 0 ? this.backStack : this.forwardStack;
+      const target = step < 0 ? this.forwardStack : this.backStack;
+      while (source.length) {
+        const item = source.pop();
+        if (!this.index?.nodes.has(item.path)) continue;
+        target.push(this.navigationState());
+        this.graphMode = item.mode;
+        this.timelineYear = item.year || "";
+        this.updateGraphModes();
+        this.focused = item.focus;
+        this.k = item.k; this.tx = item.tx; this.ty = item.ty;
+        this.selectNode(item.path, { history: false, keepFocus: true, keepView: true });
+        break;
+      }
+      this.updateNavigationControls();
+    }
+
     savePosCache() {
-      if (!this.simNodes) return;
+      if (!this.simNodes || this.timelineColumns?.length) return;
       for (const n of this.simNodes) this.posCache.set(n.id, { x: n.x, y: n.y });
     }
 
@@ -2231,162 +889,215 @@ function createPlugin(obsidian) {
       this.selectNode(file.path);
     }
 
-    /* ---------- 树 ---------- */
+    setFoldButton(button, folded, label) {
+      button.setText(folded ? "+" : "−");
+      button.setAttribute("aria-expanded", String(!folded));
+      button.setAttribute("aria-label", (folded ? "展开" : "收起") + label);
+      button.setAttribute("title", (folded ? "展开" : "收起") + label);
+    }
+
+    setGraphCardFold(folded) {
+      this.cardFolded = folded;
+      this.cardEl.toggleClass("is-collapsed", folded);
+      this.setFoldButton(this.cardFold, folded, "论文卡片");
+      this.clampGraphCardPosition();
+    }
+
+    setDirectoryFold(folded) {
+      this.directoryFolded = folded;
+      this.directoryCurrent.toggle(!folded);
+      this.setFoldButton(this.directoryFold, folded, "研究目录");
+      if (folded) this.closeDirectory();
+    }
+
+    openDirectory() {
+      if (!this.index?.root || this.directoryFolded || this.directoryOpen) return;
+      this.directoryOpen = true;
+      this.directoryCurrent.setAttribute("aria-expanded", "true");
+      this.directoryPanel.show();
+      this.renderTree();
+    }
+
+    closeDirectory(returnFocus = false) {
+      if (!this.directoryOpen) return;
+      this.directoryOpen = false;
+      this.directoryCurrent.setAttribute("aria-expanded", "false");
+      this.directoryPanel.hide();
+      this.treeEl.empty();
+      this.directoryColumns = [];
+      this.directoryStart = null;
+      this.searchEl.value = this.searchQ = "";
+      if (returnFocus) this.directoryCurrent.focus();
+    }
+
+    directoryLabel(node) {
+      const group = this.directions?.byPath.get(node.path) || this.directions?.byDomain.get(node.path);
+      return group?.label || (node.kind === "paper" ? paperDisplayTitle(entityLabel(node)) : entityLabel(node));
+    }
 
     renderTree() {
+      const current = this.index?.nodes.get(this.focused || this.selected) || this.index?.root;
+      if (!current) return;
+      const label = this.directoryLabel(current);
+      this.directoryName.setText(label);
+      this.directoryCurrent.setAttribute("title", label);
+      this.directoryDot.style.backgroundColor = this.nodeColor(current);
+      if (!this.directoryOpen) return;
       this.treeEl.empty();
-      if (!this.index || !this.index.root) return;
-      if (this.libraryStats) this.libraryStats.setText(
-        [...this.index.nodes.values()].filter((n) => n.kind === "paper").length + " 篇论文");
-      const q = this.searchQ.trim().toLowerCase();
-      const self = this;
-
-      function matches(node) {
-        if (!q) return true;
-        return node.basename.toLowerCase().includes(q) || node.title.toLowerCase().includes(q) || entityLabel(node).toLowerCase().includes(q) ||
-          (node.tags || []).some((t) => t.toLowerCase().includes(q));
-      }
-      function subtreeMatches(node) {
-        if (matches(node)) return true;
-        return node.children.some((c) => {
-          const cn = self.index.nodes.get(c);
-          return cn ? subtreeMatches(cn) : false;
+      this.directoryColumns = [];
+      const terms = this.searchQ.trim().toLowerCase().split(/\s+/u).filter(Boolean);
+      if (terms.length) {
+        const matches = [...this.index.nodes.values()].filter(node => {
+          const text = [node.basename, this.directoryLabel(node), ...(node.authors || []), ...(node.tags || [])].join(" ").toLowerCase();
+          return terms.every(term => text.includes(term));
         });
+        const results = this.treeEl.createDiv({ cls: "pnx-directory-column pnx-directory-search-results" });
+        if (!matches.length) results.createDiv({ cls: "pnx-graph-tree-empty", text: "没有匹配的论文或分类" });
+        for (const node of matches) this.renderDirectoryRow(results, node);
+        return;
       }
+      const start = this.index.nodes.get(this.directoryStart) ||
+        (current.children.length ? current : this.index.nodes.get(current.parent)) || this.index.root;
+      this.renderDirectoryColumn(start, 0);
+    }
 
-      const render = (node, depth, container) => {
-        const hasKids = node.children.length > 0;
-        const row = container.createDiv({ cls: "pnx-row" });
-        row.setAttr("data-path", node.path);
-        const open = q ? subtreeMatches(node) : this.expanded.has(node.path);
-        if (node.path === this.selected) row.addClass("is-selected");
-        if (node.path === this.focused && node.path !== this.selected) row.addClass("is-active");
-        if (q && !subtreeMatches(node)) row.addClass("is-dim");
-
-        const tw = row.createDiv({ cls: "pnx-twisty" + (hasKids ? "" : " is-leaf") + (open && hasKids ? " is-open" : "") });
-        if (hasKids) setIcon(tw, "chevron-right");
-
-        const dot = row.createDiv({ cls: "pnx-dot" + (this.isIndexNode(node) ? " is-group" : "") });
-        dot.style.backgroundColor = this.nodeColor(node);
-
-        // 显示 title(人看的名字,【年份】+ 英文原题),不是 slug;整条放进去让 CSS 省略号截断
-        const label = row.createDiv({ cls: "pnx-label" });
-        const researchGroup = this.directions?.byPath.get(node.path) || this.directions?.byDomain.get(node.path);
-        const displayName = researchGroup?.label || entityLabel(node);
-        label.setText(displayName);
-        label.title = node.kind === "paper" && node.title ? `${node.title}\n${node.basename}` : displayName;
-        if (this.isIndexNode(node)) {
-          row.createDiv({ cls: "pnx-count" }).setText(String(researchGroup?.count ?? node.descCount));
-        } else {
-          // 叶子行右侧:状态徽标(有进度轴的 kind 才画)+ 重要性(1–5,图上球的大小)。
-          // 轴由 schema 的 status_field 决定(reading=论文阅读 / stage=想法阶段;专题页没有)。
-          const axis = this.statusAxis(node);
-          if (axis) {
-            const st = axis.states.find((x) => x.key === axis.value)
-              || { key: axis.dim, label: axis.dim, color: "#8B949E" };
-            const readTag = row.createDiv({ cls: "pnx-badge" + (st.key === axis.dim ? " is-dim" : "") });
-            readTag.setText(st.label);
-            readTag.style.color = st.color;
-            readTag.title = `${axis.label}:${st.label}(详情卡或笔记属性里改)`;
-          }
-          const impTag = row.createDiv({ cls: "pnx-badge pnx-badge-imp" });
-          impTag.setText(String(node.importance || IMPORTANCE_MIN));
-          impTag.title = `重要度：${node.importance || IMPORTANCE_MIN}/5，数值越高，节点越大`;
-        }
-        if (node.boundary) {
-          const b = row.createDiv({ cls: "pnx-badge pnx-boundary-badge" });
-          b.setText("◌");
-          b.title = `边界节点：内部自由管理（depth: ${node.effectiveDepth}）`;
-        }
-        if (node.resourceOk === false) {
-          const bad = row.createDiv({ cls: "pnx-badge pnx-badge-error" });
-          bad.setText("!");
-          bad.title = `资源不可达：${node.resourceError || "未知错误"}（${node.locator}）`;
-        }
-
-        // ── 拖动换方向:论文行可拖,方向/专题行可接收 ──────────────────────
-        if (!this.isIndexNode(node)) {
-          row.setAttr("draggable", "true");
-          row.addEventListener("dragstart", (e) => {
-            this.dragPath = node.path;
-            e.dataTransfer.effectAllowed = "move";
-            e.dataTransfer.setData("text/plain", node.path);
-          });
-          row.addEventListener("dragend", () => { this.dragPath = null; });
-        }
-        if (this.isIndexNode(node)) {
-          row.addEventListener("dragover", (e) => {
-            if (!this.dragPath || !this.canMoveTo(node)) return;
-            e.preventDefault();
-            e.dataTransfer.dropEffect = "move";
-            row.addClass("is-drop");
-          });
-          row.addEventListener("dragleave", () => row.removeClass("is-drop"));
-          row.addEventListener("drop", (e) => {
-            row.removeClass("is-drop");
-            if (!this.dragPath || !this.canMoveTo(node)) return;
-            e.preventDefault();
-            const src = this.dragPath;
-            this.dragPath = null;
-            // 延到 drag 流程结束(下个 tick)再开确认层 —— 在 dragstart/drop 期间
-            // 重建 DOM 会踩到浏览器拖动状态机,容易报奇怪的 DOM 错
-            setTimeout(() => this.confirmMove(src, node, { x: e.clientX, y: e.clientY }), 0);
-          });
-        }
-
-        if (!this.isIndexNode(node)) {
-          row.addEventListener("contextmenu", (e) => {
-            e.preventDefault();
-            this.openNodeMenu(node, { x: e.clientX, y: e.clientY });
-          });
-        } else {
-          // 索引节点右键:同一套节点菜单(新建方向/新建论文也收在里面)
-          row.addEventListener("contextmenu", (e) => {
-            e.preventDefault();
-            this.openNodeMenu(node, { x: e.clientX, y: e.clientY });
-          });
-        }
-        row.addEventListener("click", (e) => {
-          if (e.target === tw || tw.contains(e.target)) {
-            // 点箭头只折叠/展开
-            if (this.expanded.has(node.path)) this.expanded.delete(node.path);
-            else this.expanded.add(node.path);
+    renderDirectoryColumn(node, depth, trigger, focus = false) {
+      const previous = this.directoryColumns[depth];
+      if (previous?.path === node.path) {
+        if (focus) previous.element.querySelector("button")?.focus();
+        return;
+      }
+      this.trimDirectory(depth);
+      const element = this.treeEl.createDiv({ cls: "pnx-directory-column", attr: { role: "group", "aria-label": this.directoryLabel(node) } });
+      this.directoryColumns.push({ path: node.path, element, trigger });
+      trigger?.setAttribute("aria-expanded", "true");
+      const header = element.createDiv({ cls: "pnx-directory-level" });
+      if (depth === 0 && node.parent) {
+        const parent = this.index.nodes.get(node.parent);
+        if (parent) {
+          const back = header.createEl("button", { attr: { type: "button", "aria-label": "上一级：" + this.directoryLabel(parent) } });
+          setIcon(back, "chevron-left");
+          back.addEventListener("click", () => {
+            this.directoryStart = parent.path;
             this.renderTree();
-            return;
-          }
-          // 再点一次已选中的行 = 打开笔记;首点 = 选中出子图
-          if (node.path === this.selected && !this.isIndexNode(node)) {
-            this.openNote(node);
-            return;
-          }
-          this.selectNode(node.path);
-        });
-
-        if (hasKids && open) {
-          const kids = row.parentElement ? container.createDiv({ cls: "pnx-kids" }) : container.createDiv({ cls: "pnx-kids" });
-          kids.style.marginLeft = "14px";
-          for (const c of node.children) {
-            const cn = this.index.nodes.get(c);
-            if (cn) render(cn, depth + 1, kids);
-          }
+            this.treeEl.querySelector("button")?.focus();
+          });
         }
-      };
-      render(this.index.root, 0, this.treeEl);
+      }
+      header.createEl("button", { text: this.directoryLabel(node), cls: "pnx-directory-level-name", attr: { type: "button" } })
+        .addEventListener("click", () => { this.closeDirectory(true); this.selectNode(node.path); });
+      for (const path of node.children) {
+        const child = this.index.nodes.get(path);
+        if (child) this.renderDirectoryRow(element, child, depth);
+      }
+      if (!node.children.length) element.createDiv({ cls: "pnx-graph-tree-empty", text: "此目录暂无条目" });
+      if (focus) element.querySelector("button")?.focus();
+    }
+
+    trimDirectory(from) {
+      for (const column of this.directoryColumns.splice(from)) {
+        column.trigger?.setAttribute("aria-expanded", "false");
+        column.element.remove();
+      }
+    }
+
+    renderDirectoryRow(parent, node, depth) {
+      const row = parent.createDiv({ cls: "pnx-row", attr: { "data-path": node.path } });
+      row.toggleClass("is-selected", node.path === this.focused);
+      const dot = row.createSpan({ cls: "pnx-dot" + (this.isIndexNode(node) ? " is-group" : ""), attr: { "aria-hidden": "true" } });
+      dot.style.backgroundColor = this.nodeColor(node);
+      const title = this.directoryLabel(node);
+      const label = row.createEl("button", { cls: "pnx-label", text: title, attr: {
+        type: "button", title, "aria-current": String(node.path === this.focused),
+      } });
+      const group = this.directions?.byPath.get(node.path) || this.directions?.byDomain.get(node.path);
+      if (this.isIndexNode(node)) row.createSpan({ cls: "pnx-count", text: String(group?.count ?? node.descCount) });
+      else {
+        const axis = this.statusAxis(node);
+        if (axis) {
+          const status = axis.states.find((x) => x.key === axis.value);
+          if (status) row.createSpan({ cls: "pnx-badge", text: status.label }).style.color = status.color;
+        }
+      }
+      if (node.resourceOk === false) row.createSpan({ cls: "pnx-badge pnx-badge-error", text: "!", attr: { title: node.resourceError || "资源不可达" } });
+      if (depth !== undefined && node.children.length) {
+        const next = row.createEl("button", { cls: "pnx-directory-next", attr: {
+          type: "button", "aria-expanded": "false", "aria-label": "展开 " + title,
+        } });
+        setIcon(next, "chevron-right");
+        const show = focus => this.renderDirectoryColumn(node, depth + 1, next, focus);
+        row.addEventListener("pointerenter", event => { if (event.pointerType !== "touch") show(false); });
+        row.addEventListener("dragenter", () => {
+          if (this.dragPath && depth >= this.directoryDragDepth) show(false);
+        });
+        next.addEventListener("click", event => { event.stopPropagation(); show(true); });
+        label.addEventListener("keydown", event => {
+          if (event.key !== "ArrowRight") return;
+          event.preventDefault();
+          show(true);
+        });
+      } else if (depth !== undefined) {
+        row.addEventListener("pointerenter", event => { if (event.pointerType !== "touch") this.trimDirectory(depth + 1); });
+      }
+      label.addEventListener("click", () => {
+        this.closeDirectory(true);
+        if (node.path === this.selected && !this.isIndexNode(node)) this.openNote(node);
+        else this.selectNode(node.path);
+      });
+      if (node.kind === "paper") {
+        row.setAttribute("draggable", "true");
+        row.addEventListener("dragstart", event => {
+          this.dragPath = node.path;
+          this.directoryDragDepth = depth ?? -1;
+          event.dataTransfer.effectAllowed = "move";
+          event.dataTransfer.setData("text/plain", title);
+        });
+        row.addEventListener("dragend", () => { this.dragPath = null; });
+      }
+      if (this.directions?.byPath.has(node.path)) {
+        bindPdfDrop(row, files => this.openAddPaper({ files, directionPath: node.path }), { onError: error => new Notice(error.message) });
+        row.addEventListener("dragover", event => {
+          if (!this.canMoveTo(node)) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "move";
+          row.addClass("is-drop");
+        });
+        row.addEventListener("dragleave", () => row.removeClass("is-drop"));
+        row.addEventListener("drop", event => {
+          row.removeClass("is-drop");
+          if (!this.canMoveTo(node)) return;
+          event.preventDefault();
+          const src = this.dragPath;
+          this.dragPath = null;
+          setTimeout(() => this.moveGraphPaper(src, node.path), 0);
+        });
+      }
+      row.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        this.openNodeMenu(node, { x: e.clientX, y: e.clientY });
+      });
     }
 
     renderCrumbs() {
       this.crumbsEl.empty();
       if (!this.index || !this.selected) return;
-      const chain = [];
-      let cur = this.index.nodes.get(this.selected);
-      while (cur) { chain.unshift(cur); cur = cur.parent ? this.index.nodes.get(cur.parent) : null; }
-      chain.forEach((n, i) => {
-        if (i > 0) this.crumbsEl.createDiv({ cls: "pnx-sep" }).setText("›");
-        const c = this.crumbsEl.createDiv({ cls: "pnx-crumb" + (i === chain.length - 1 ? " is-current" : "") });
-        c.setText(entityLabel(n));
-        c.title = n.basename;
-        if (i < chain.length - 1) c.addEventListener("click", () => this.selectNode(n.path));
-      });
+      const node = this.index.nodes.get(this.selected);
+      if (!node) return;
+      let scope = node;
+      while (scope && !this.directions?.byPath.has(scope.path) && !this.directions?.byDomain.has(scope.path)) {
+        scope = this.index.nodes.get(scope.parent);
+      }
+      this.graphScope.value = scope?.path || "";
+      if (node === scope || node === this.index.root) return;
+      const parent = this.index.nodes.get(node.parent);
+      if (parent && parent !== scope && parent !== this.index.root) {
+        const title = entityLabel(parent);
+        this.crumbsEl.createEl("button", { cls: "pnx-crumb", text: title, attr: { type: "button", title } })
+          .addEventListener("click", () => this.selectNode(parent.path));
+        this.crumbsEl.createSpan({ cls: "pnx-sep", text: "›", attr: { "aria-hidden": "true" } });
+      }
+      const title = node.kind === "paper" ? paperDisplayTitle(entityLabel(node)) : entityLabel(node);
+      this.crumbsEl.createSpan({ cls: "pnx-crumb is-current", text: title, attr: { title, "aria-current": "location" } });
     }
 
     /* ---------- 图例 / 详情卡 ---------- */
@@ -2401,17 +1112,14 @@ function createPlugin(obsidian) {
       if (!structTypes.length && !relTypes.length) { this.legendEl.hide(); return; }
 
       const addRow = (type, label, color) => {
-        const row = this.legendEl.createDiv({ cls: "pnx-legend-row" + (this.hiddenTypes.has(type) ? " is-off" : "") });
+        const togglable = REL_KEYS.includes(type);
+        const row = this.legendEl.createDiv({ cls: "pnx-legend-row" + (this.hiddenTypes.has(type) ? " is-off" : "") +
+          (togglable ? " is-interactive" : "") });
         const sw = row.createDiv({ cls: "pnx-swatch" });
         sw.style.backgroundColor = color;
         row.createDiv({ cls: "pnx-legend-name" }).setText(label);
         row.createDiv({ cls: "pnx-legend-num" }).setText(String(counts.get(type)));
-        row.addEventListener("click", () => {
-          if (this.hiddenTypes.has(type)) this.hiddenTypes.delete(type);
-          else this.hiddenTypes.add(type);
-          this.renderLegend();
-          this.requestDraw();
-        });
+        if (togglable) row.addEventListener("click", () => this.toggleGraphEdge(type));
       };
       structTypes.forEach((t, i) => {
         if (i > 0) this.legendEl.createDiv({ cls: "pnx-legend-sep" });
@@ -2424,226 +1132,41 @@ function createPlugin(obsidian) {
     }
 
     renderCard(node) {
-      const savedPos = this.plugin.settings.cardPos;
-      if (savedPos && this.cardEl.style.right !== "auto") {
-        // 位置一应用就把锚点切到 left/top,之后不会被再次覆盖
-        const maxX = Math.max((this.w || 0) - 260, 4), maxY = Math.max((this.h || 0) - 180, 4);
-        this.cardEl.style.left = Math.max(4, Math.min(savedPos.x, maxX)) + "px";
-        this.cardEl.style.top = Math.max(4, Math.min(savedPos.y, maxY)) + "px";
-        this.cardEl.style.right = "auto";
-        this.cardEl.style.bottom = "auto";
-      }
       this.cardBodyEl.empty();
+      this.cardActionsEl.empty();
       this.cardEl.removeClass("is-shown");
-      if (!node || !this.sub) return;
+      if (!node || !this.sub || node.kind === "root") return;
       const changedNode = this.cardNodePath !== node.path;
       this.cardNodePath = node.path;
-      this.cardBodyEl.createEl("h4").setText(entityLabel(node));
-      if (node.venue) this.cardBodyEl.createDiv({ cls: "pnx-venue" }).setText(node.venue);
-      if (node.summary) this.cardBodyEl.createDiv({ cls: "pnx-card-sum" }).setText(node.summary);
-      // 作者:原文事实,只读展示(自由文本,不是可选词表)
-      // 年份 + 作者同一行(像引用格式);年份从 basename 的 【YYYY】 兜底,避免字段缺失时显示空
-      const year = node.year || (node.basename.match(/^【(\d{4})】/) || [])[1] || "";
-      const infoLine = [year, ...(node.authors || [])].filter(Boolean).join(" · ");
-      if (infoLine) this.cardBodyEl.createDiv({ cls: "pnx-card-authors" }).setText(infoLine);
-      // 进度轴 + 重要性 + 标签:点一下直接写 frontmatter。
-      // 只给叶子笔记(索引/容器笔记是导航节点,不参与进度);
-      // 轴由 schema 的 status_field 决定(reading=阅读 / stage=阶段;专题页等未声明的 kind 没有状态行)。
-      if (!this.isIndexNode(node)) {
-        const meta = this.cardBodyEl.createDiv({ cls: "pnx-card-meta" });
-        const axis = this.statusAxis(node);
-        // 字段为空时不给任何芯片点亮,并把它们画成虚线框 —— 一眼看出"这里可以填"
-        const readingEmpty = axis ? !axis.value : false;
-        const impEmpty = !node.importance;
-
-        if (axis) {
-          const rdRow = meta.createDiv({ cls: "pnx-card-row" });
-          rdRow.createSpan({ cls: "pnx-card-key" }).setText(axis.label);
-          // 芯片放进**可换行**容器:直接挂在这一行里时 flex 会先压缩它们
-          // (窄卡片/不同缩放下的"阅读变两行、芯片变大方块"就是这么来的)
-          const rdWrap = rdRow.createDiv({ cls: "pnx-card-tagwrap" });
-          for (const s of axis.states) {
-            const chip = rdWrap.createSpan({
-              cls: "pnx-chip" + (axis.value === s.key ? " is-on" : readingEmpty ? " is-todo" : ""),
-            });
-            chip.setText(s.label);
-            if (s.color) chip.style.borderColor = s.color;
-            if (axis.value === s.key) chip.style.backgroundColor = s.color;   // 同样按轴切换
-            chip.addEventListener("click", () => this.setField(node, axis.field, s.key));
-          }
-          if (axis.field === "reading") {   // 自定义状态只开给阅读轴(想法的档位是固定词表)
-            const addState = rdWrap.createSpan({ cls: "pnx-chip pnx-chip-add", attr: { "aria-label": "加一个自定义阅读状态" } });
-            addState.setText("＋");
-            addState.addEventListener("click", (e) => this.openStateEditor({ x: e.clientX, y: e.clientY }));
-          }
-        }
-
-
-        const imRow = meta.createDiv({ cls: "pnx-card-row" });
-        imRow.createSpan({ cls: "pnx-card-key" }).setText("重要");
-        const imWrap = imRow.createDiv({ cls: "pnx-card-tagwrap" });
-        for (let i = IMPORTANCE_MIN; i <= IMPORTANCE_MAX; i++) {
-          const chip = imWrap.createSpan({
-            cls: "pnx-chip" + (node.importance === i ? " is-on" : impEmpty ? " is-todo" : ""),
-          });
-          chip.setText(String(i));
-          chip.title = "重要度越高，图中的节点越大";
-          chip.addEventListener("click", () => this.setField(node, "importance", i));
-        }
-
-        // 主方向(唯一,跟着文件夹走) + 子方向(可加多个,写在正文的链接)
-        const dirRow = meta.createDiv({ cls: "pnx-card-row" });
-        dirRow.createSpan({ cls: "pnx-card-key" }).setText("方向");
-        const dirWrap = dirRow.createDiv({ cls: "pnx-card-tagwrap" });
-        const primary = node.parent ? this.index.nodes.get(node.parent) : null;
-        if (primary) {
-          const chip = dirWrap.createSpan({ cls: "pnx-card-tag" });
-          chip.style.borderColor = this.nodeColor(primary);
-          chip.createSpan().setText(truncate(entityLabel(primary), 18));
-          chip.title = `主方向:${entityLabel(primary)}(双击进入)`;
-          // 双击才进:单击就跳走太容易误触,尤其在看卡片的时候
-          chip.addEventListener("dblclick", () => this.selectNode(primary.path));
-        }
-        for (const dirPath of node.secondary || []) {
-          const dirNode = this.index.nodes.get(dirPath);
-          if (!dirNode) continue;
-          const chip = dirWrap.createSpan({ cls: "pnx-card-tag pnx-card-sub" });
-          chip.style.borderColor = this.nodeColor(dirNode);
-          chip.createSpan().setText(truncate(entityLabel(dirNode), 16));
-          chip.title = `子方向:${entityLabel(dirNode)}(双击进入)`;
-          chip.addEventListener("dblclick", () => this.selectNode(dirNode.path));
-          const x = chip.createSpan({ cls: "pnx-card-del" });
-          x.setText("✕");
-          x.title = "取消这个子方向(从正文里删掉那条链接)";
-          x.addEventListener("click", (e) => {
-            e.stopPropagation();
-            this.removeSecondaryDir(node, dirNode);
-          });
-          x.addEventListener("dblclick", (e) => e.stopPropagation());   // 连点两下删除时别顺带跳走
-        }
-        const addDir = dirWrap.createSpan({ cls: "pnx-card-tag pnx-chip-add" });
-        addDir.setText("＋");
-        addDir.title = "关联到另一个方向(子方向)";
-        addDir.addEventListener("click", (e) => {
-          e.stopPropagation();
-          this.openDirPicker(node, { x: e.clientX, y: e.clientY });
-        });
-
-        const tgRow = meta.createDiv({ cls: "pnx-card-row" });
-        tgRow.createSpan({ cls: "pnx-card-key" }).setText("标签");
-        const wrap = tgRow.createDiv({ cls: "pnx-card-tagwrap" });
-        for (const t of node.tags || []) {
-          const chip = wrap.createSpan({ cls: "pnx-card-tag" });
-          chip.style.borderColor = this.tagColor(t);
-          chip.createSpan().setText(t);
-          const x = chip.createSpan({ cls: "pnx-card-del" });
-          x.setText("✕");
-          x.addEventListener("click", () => this.setTag(node, t, false));
-        }
-        const addTag = wrap.createSpan({ cls: "pnx-card-tag pnx-chip-add" });
-        addTag.setText("＋");
-        addTag.addEventListener("click", (e) => this.openTagPicker(node, { x: e.clientX, y: e.clientY }));
-      }
-      // 关系:出边按本名,入边按派生反向名;只列当前子图里画出来的。
-      // 编辑模式:每条出边带 ✕(删)和类型下拉(改)
-      const relEdges = this.sub.edges.filter(
-        (e) => e.type !== HIER_TYPE && e.type !== ATTR_TYPE && (e.src === node.path || e.dst === node.path)
-      );
-      for (const t of REL_KEYS) {
-        const out = relEdges.filter((e) => e.type === t && e.src === node.path);
-        const inn = relEdges.filter((e) => e.type === t && e.dst === node.path);
-        if (!out.length && !inn.length) continue;
-        const meta = REL_META[t];
-        const rel = this.cardBodyEl.createDiv({ cls: "pnx-card-rel" });
-        if (out.length) {
-          rel.createEl("b").setText(meta.label + " → ");
-          this.appendRelTargets(rel, out.map((e) => e.dst), node, t);
-          if (inn.length) rel.createSpan().setText("　");
-        }
-        if (inn.length) {
-          rel.createEl("b").setText((INVERSE_LABEL[t] || t) + " ← ");
-          this.appendRelTargets(rel, inn.map((e) => e.src), node, t);
+      const paper = node.kind === "paper";
+      const rawTitle = entityLabel(node);
+      const title = paper ? paperDisplayTitle(rawTitle) : rawTitle;
+      this.cardFoldTitle.setText(title);
+      this.cardFoldTitle.setAttribute("title", title);
+      this.cardBodyEl.createEl("h4", { text: title, attr: { title } });
+      if (paper) {
+        const publication = paperPublication(node.venue, node.year, rawTitle);
+        const byline = paperAuthorByline(node.authors);
+        if (publication || byline) {
+          const identity = this.cardBodyEl.createDiv({ cls: "pnx-graph-card-identity" });
+          if (publication) identity.createSpan({ cls: "pnx-graph-card-venue", text: publication });
+          if (byline) identity.createSpan({ cls: "pnx-card-authors", text: byline });
         }
       }
-      if (node.boundary) {
-        const row = this.cardBodyEl.createDiv({ cls: "pnx-card-row" });
-        row.createSpan({ cls: "pnx-card-key" }).setText("内部");
-        const wrap = row.createDiv({ cls: "pnx-card-tagwrap" });
-        const stat = adapters ? adapters.statResource(node.locator || "") : null;
-        const note = wrap.createSpan({ cls: "pnx-boundary-note" });
-        note.setText(node.locator && stat ? adapters.describeStat(stat)
-          : `内部自由管理（depth: ${node.effectiveDepth}，未声明 locator）`);
-        if (node.resourceOk === false) note.addClass("is-error");
-        if (node.locator) {
-          const btn = wrap.createEl("button", { cls: "pnx-card-mini" });
-          btn.setText("打开所在位置");
-          btn.addEventListener("click", () => this.openNodeResource(node));
-        }
-      }
-      const acts = this.cardBodyEl.createDiv({ cls: "pnx-card-acts" });
-      const btnOpen = acts.createEl("button");
-      btnOpen.addClass("is-primary");     // 主操作:按钮样式与上面的芯片区分开
-      btnOpen.setText(node.kind === "paper" ? "打开论文卡片" : "打开笔记");
-      btnOpen.addEventListener("click", () => this.openNote(node));
-      if (node.kind === "paper") {
-        const note = acts.createEl("button"); note.setText("打开论文笔记");
-        note.addEventListener("click", () => this.plugin.openPaperNote(this.app.vault.getAbstractFileByPath(node.path)));
-      }
-      // 「进入」= 把这个节点选为画布中心,子图与左树点击完全一致(2026-10-27 定稿:
-      // 索引 = 整棵子树 + 幽灵,叶子 = ego 图)。与「回到上层」成一对:进 / 回。
-      const btnInto = acts.createEl("button");
-      btnInto.setText("进入");
-      btnInto.title = this.isIndexNode(node)
-        ? `进入「${truncate(entityLabel(node), 24)}」:整个子树 + 它们的连接`
-        : `进入「${truncate(entityLabel(node), 24)}」:以它为中心看关系图`;
-      btnInto.addEventListener("click", () => this.selectNode(node.path));
-      // 回到上层 = 退到**当前画布的根**的父节点(论文 → 所属方向;方向 → 论文库;…→ 总览)。
-      // 两个要点:
-      //  · 基准取 this.selected(画布当前根)而不是卡里这篇 —— 否则连点两下会卡在同一层;
-      //  · keepFocus:换根之后**卡里那篇仍是焦点**(它就画在父层里,还带着焦点环),
-      //    不会自动跳成上层索引的卡片。
-      const canvasRoot = this.index.nodes.get(this.selected) || node;
-      const up = canvasRoot.parent ? this.index.nodes.get(canvasRoot.parent) : null;
-      if (up) {
-        const btnUp = acts.createEl("button");
-        btnUp.setText("回到上层");
-        btnUp.title = `回到「${truncate(entityLabel(up), 24)}」`;
-        btnUp.addEventListener("click", () => this.selectNode(up.path, { keepFocus: true }));
-      }
-      this.wireCardResize();          // 每次重绘保证有且只有一个手柄
-      if (this.editMode) {
-        const btnRel = acts.createEl("button");
-        btnRel.setText("+ 关系");
-        btnRel.addEventListener("click", (e) => this.openRelPicker(node, { x: e.clientX, y: e.clientY }));
-      }
-      this.cardEl.addClass("is-shown");
-      if (changedNode) animateContent(this.cardBodyEl);
-    }
-
-    /** 编辑模式:关系目标后面的 ✕;写回 = 删源笔记 frontmatter 里这条 */
-    appendRelTargets(container, paths, srcNode, fieldType) {
-      paths.forEach((p, i) => {
-        if (i > 0) container.createSpan().setText("、");
-        const n = this.index.nodes.get(p);
-        if (!n) return;
-        if (this.sub.nodes.some((x) => x.path === p)) {
-          const a = container.createEl("a");
-          a.setText(n.kind === "paper" ? n.basename : entityLabel(n));
-          a.addEventListener("click", () => this.focusNode(n.path));
-        } else {
-          container.createSpan().setText(n.kind === "paper" ? n.basename : entityLabel(n));
-        }
-        if (this.editMode && srcNode && fieldType) {
-          // 只在「这是源侧出边」时给 ✕(入边归属另一篇,去那篇删)
-          const isOutEdge = this.index.edges.some(
-            (e) => e.src === srcNode.path && e.dst === p && e.type === fieldType);
-          if (isOutEdge) {
-            const x = container.createSpan({ cls: "pnx-card-del", attr: { "aria-label": "删除这条关系" } });
-            x.setText("✕");
-            x.addEventListener("click", () => this.removeEdge({ a: { node: srcNode }, b: { node: n }, type: fieldType }));
-          }
-        }
+      const record = paper ? this.cardRecords?.get(node.path) : null;
+      const overview = record ? paperOverviewExcerpt(browseNoteSnapshot(record).overview) : "";
+      const preview = overview || paperOverviewExcerpt(node.summary || "");
+      if (preview) this.cardBodyEl.createEl("p", { cls: "pnx-graph-card-intro", text: preview });
+      const acts = this.cardActionsEl;
+      acts.createEl("button", { text: "聚焦", attr: { type: "button" } }).addEventListener("click", () => {
+        if (node.path !== this.selected) this.selectNode(node.path);
+        this.fitView();
       });
+      acts.createEl("button", { text: paper ? "打开卡片" : "打开笔记", cls: "is-primary", attr: { type: "button" } })
+        .addEventListener("click", () => this.openNote(node).catch(error => new Notice(error.message)));
+      this.cardEl.addClass("is-shown");
+      this.clampGraphCardPosition();
+      if (changedNode) animateContent(this.cardBodyEl);
     }
 
     focusNode(path) {
@@ -2652,53 +1175,8 @@ function createPlugin(obsidian) {
       this.focused = path;
       this.renderCard(node);
       this.renderTree();
-    }
-
-    /** 写标量字段(reading):点一下就落盘,不用进编辑模式 */
-    async setField(node, field, value) {
-      const file = this.app.vault.getAbstractFileByPath(node.path);
-      if (!(file instanceof TFile)) return;
-      try {
-        await this.app.vault.process(file, (text) => patchScalarField(text, field, value));
-        await this.plugin.trackActivityFile(file);
-        if (field === "reading") node.reading = value || READING_UNREAD;
-        else if (field === STAGE_FIELD) node.stage = value || IDEA_STAGES[0].key;
-        else if (field === "importance") node.importance = value || IMPORTANCE_MIN;
-        // 半径/透明度可能变了:用 posCache 重算子图,节点位置不跳
-        this.refreshSubGraph();
-        // 通知要说对轴:按 schema 的 status_field 给字段起轴名(未知字段回落到字段名本身)
-        const axisName = field === "importance" ? "重要度"
-          : field === STAGE_FIELD ? "阶段"
-          : field === "reading" ? "阅读" : field;
-        const shown = field === "importance" ? node.importance + " 分"
-          : field === STAGE_FIELD ? node.stage
-          : field === "reading" ? this.readingMeta(node.reading).label : value;
-        new Notice(`${node.basename}:${axisName} = ${shown}`);
-      } catch (err) {
-        new Notice("写入失败:" + err.message);
-      }
-    }
-
-    /** 详情卡里改一个标签(增/删),顺带给新标签记个颜色 */
-    async setTag(node, tag, on) {
-      const file = this.app.vault.getAbstractFileByPath(node.path);
-      if (!(file instanceof TFile)) return;
-      try {
-        await this.app.vault.process(file, (text) =>
-          patchTags(text, on ? { add: tag } : { remove: tag }));
-        await this.plugin.trackActivityFile(file);
-        node.tags = on ? [...(node.tags || []), tag] : (node.tags || []).filter((t) => t !== tag);
-        if (on && !this.plugin.settings.tagColors[tag]) {
-          this.plugin.settings.tagColors[tag] = this.tagColor(tag);
-          await this.plugin.saveData(this.plugin.settings);
-        }
-        const dirPath = this.paperDirectionDir(node.path);
-        if (dirPath) await this.regenerateIndexFor(dirPath);   // 「关键词」列来自 tags
-        this.renderCard(node);
-        this.renderTree();
-      } catch (err) {
-        new Notice("标签写入失败:" + err.message);
-      }
+      this.centerOn(path);
+      this.plugin.trackAiLeaf(this.leaf, false);
     }
 
     /**
@@ -2717,7 +1195,7 @@ function createPlugin(obsidian) {
         document.removeEventListener("keydown", onKey, true);
       };
       setTimeout(() => {
-        if (!this.menuEl) return;      // 期间已被关掉
+        if (this.menuEl !== menu) return;      // 期间已被关掉或被新菜单替换
         document.addEventListener("pointerdown", outside, true);
         document.addEventListener("keydown", onKey, true);
       }, 0);
@@ -2738,81 +1216,6 @@ function createPlugin(obsidian) {
       };
       menu.center = () => menu.at(null);
       return menu;
-    }
-
-    /** 标签选择器:库里在用的标签点一下增删,输入新名字可新建(并选颜色) */
-    openTagPicker(node, point) {
-      const menu = this.openPanel(point);
-      menu.createDiv({ cls: "pnx-menu-title" }).setText(`「${truncate(node.basename, 22)}」的标签`);
-      const input = menu.createEl("input", { cls: "pnx-menu-input", type: "search", placeholder: "搜标签 / 输入新标签…" });
-      const colorRow = menu.createDiv({ cls: "pnx-menu-row pnx-menu-newcolor" });
-      colorRow.createSpan().setText("新标签颜色");
-      const colorInput = colorRow.createEl("input", { type: "color" });
-      colorInput.value = CHIP_PALETTE[(node.tags || []).length % CHIP_PALETTE.length];
-      const list = menu.createDiv({ cls: "pnx-menu-list" });
-      const renderList = (q) => {
-        list.empty();
-        const own = new Set(node.tags || []);
-        const all = this.allTags().filter(([t]) => !q || t.includes(q));
-        for (const [t, count] of all.slice(0, 40)) {
-          const row = list.createDiv({ cls: "pnx-menu-row" });
-          const dot = row.createDiv({ cls: "pnx-menu-dot" });
-          dot.style.backgroundColor = this.tagColor(t);
-          row.createSpan().setText(t);
-          const tail = row.createSpan({ cls: "pnx-menu-tail" });
-          tail.setText(own.has(t) ? "✓ 已加" : count + " 篇");
-          if (own.has(t)) row.addClass("is-on");
-          row.addEventListener("click", () => { this.closeMenu(); this.setTag(node, t, !own.has(t)); });
-        }
-        const exact = all.some(([t]) => t === q);
-        if (q && !exact) {
-          const row = list.createDiv({ cls: "pnx-menu-row pnx-menu-new" });
-          const dot = row.createDiv({ cls: "pnx-menu-dot" });
-          dot.style.backgroundColor = colorInput.value;
-          row.createSpan().setText(`新建标签「${q}」`);
-          row.title = "会写进 frontmatter;记得把新标签登记进 tools/tag_vocabulary.yml,否则 lint 告警";
-          row.addEventListener("click", async () => {
-            this.closeMenu();
-            await this.setTag(node, q, true);
-            this.plugin.settings.tagColors[q] = colorInput.value;
-            await this.plugin.saveData(this.plugin.settings);
-            new Notice(`已加标签 ${q};记得登记 tools/tag_vocabulary.yml`);
-          });
-        }
-        const hint = list.createDiv({ cls: "pnx-menu-hint" });
-        hint.setText("新标签要登记进 tools/tag_vocabulary.yml,否则 lint 会告警");
-      };
-      renderList("");
-      input.addEventListener("input", () => renderList(input.value.trim()));
-      setTimeout(() => input.focus(), 0);
-      menu.at(point);
-    }
-
-    /** 自定义阅读状态:输入名字(英文 kebab-case)+ 选颜色 */
-    openStateEditor(point) {
-      const menu = this.openPanel(point);
-      menu.createDiv({ cls: "pnx-menu-title" }).setText("新增阅读状态");
-      const input = menu.createEl("input", { cls: "pnx-menu-input", type: "text", placeholder: "状态名,如 待复核 / 只读摘要" });
-      const colorRow = menu.createDiv({ cls: "pnx-menu-row pnx-menu-newcolor" });
-      colorRow.createSpan().setText("颜色");
-      const colorInput = colorRow.createEl("input", { type: "color" });
-      colorInput.value = CHIP_PALETTE[this.readingStates().length % CHIP_PALETTE.length];
-      const acts = menu.createDiv({ cls: "pnx-card-acts" });
-      const ok = acts.createEl("button");
-      ok.setText("添加");
-      ok.addEventListener("click", async () => {
-        const key = input.value.trim();
-        if (!key || key.length > 12) { new Notice("状态名 1–12 个字"); return; }
-        if (this.readingStates().some((s) => s.key === key)) { new Notice("已经有这个状态了"); return; }
-        this.plugin.settings.readingStates.push({ key, label: key, color: colorInput.value, alpha: 1 });
-        await this.plugin.saveData(this.plugin.settings);
-        this.closeMenu();
-        this.renderCard(this.index.nodes.get(this.focused));
-        this.requestDraw();
-        new Notice(`已加阅读状态 ${key}`);
-      });
-      setTimeout(() => input.focus(), 0);
-      menu.at(point);
     }
 
     /** 节点颜色:给单个节点(主要是索引/容器,默认统一灰)覆盖一个显示色。
@@ -2881,87 +1284,105 @@ function createPlugin(obsidian) {
       menu.at(point);
     }
 
-    /** 顶部拖动条:移动卡片。位置存进设置,下次沿用;双击回到默认角落 */
+    applyGraphCardFrame(position, size) {
+      const card = this.cardEl;
+      card.toggleClass("is-positioned", Boolean(position));
+      card.toggleClass("is-sized", Boolean(size?.w && size?.h));
+      card.style.left = position ? position.x + "px" : "";
+      card.style.top = position ? position.y + "px" : "";
+      card.style.width = size?.w ? size.w + "px" : "";
+      card.style.height = size?.h ? size.h + "px" : "";
+      this.clampGraphCardPosition();
+    }
+
+    clampGraphCardPosition() {
+      const card = this.cardEl;
+      if (!card?.style.left || !card.style.top) return;
+      const stage = this.stageEl.getBoundingClientRect();
+      if (stage.width <= 0 || stage.height <= 0) return;
+      const width = card.offsetWidth || card.getBoundingClientRect().width;
+      const height = card.offsetHeight || card.getBoundingClientRect().height;
+      const keepInView = (value, limit) => Math.max(4, Math.min(Number.parseFloat(value), limit - 4)) + "px";
+      card.style.left = keepInView(card.style.left, stage.width - width);
+      card.style.top = keepInView(card.style.top, stage.height - height);
+    }
+
     wireCardMove() {
       const head = this.cardHeadEl;
-      const anchorTo = (x, y) => {
-        const sr = this.stageEl.getBoundingClientRect();
-        const cr = this.cardEl.getBoundingClientRect();
-        this.cardEl.style.left = Math.max(4, Math.min(x, Math.max(sr.width - cr.width - 4, 4))) + "px";
-        this.cardEl.style.top = Math.max(4, Math.min(y, Math.max(sr.height - Math.min(cr.height, sr.height) - 4, 4))) + "px";
-        this.cardEl.style.right = "auto";
-        this.cardEl.style.bottom = "auto";
-      };
-      head.addEventListener("pointerdown", (e) => {
-        e.preventDefault();
-        const sr = this.stageEl.getBoundingClientRect();
-        const cr = this.cardEl.getBoundingClientRect();
-        const x0 = cr.left - sr.left, y0 = cr.top - sr.top;
-        anchorTo(x0, y0);
-        head.setPointerCapture(e.pointerId);
-        head.addClass("is-dragging");
-        const move = (ev) => anchorTo(x0 + (ev.clientX - e.clientX), y0 + (ev.clientY - e.clientY));
-        const up = (ev) => {
-          head.releasePointerCapture(ev.pointerId);
-          head.removeClass("is-dragging");
-          head.removeEventListener("pointermove", move);
-          head.removeEventListener("pointerup", up);
-          const r = this.cardEl.getBoundingClientRect();
-          this.plugin.settings.cardPos = { x: Math.round(r.left - sr.left), y: Math.round(r.top - sr.top) };
-          this.plugin.saveData(this.plugin.settings);
-        };
-        head.addEventListener("pointermove", move);
-        head.addEventListener("pointerup", up);
+      head.addEventListener("pointerdown", event => {
+        this.dragGraphCard(event, head, "");
       });
       head.addEventListener("dblclick", () => {
-        this.cardEl.style.left = "auto";
-        this.cardEl.style.top = "auto";
-        this.cardEl.style.right = "10px";
-        this.cardEl.style.bottom = "10px";
         this.plugin.settings.cardPos = null;
-        this.plugin.saveData(this.plugin.settings);
-        this.setStatus("详情卡已回到默认位置", "muted");
+        this.applyGraphCardFrame(null, this.plugin.settings.cardSize);
+        this.plugin.saveData(this.plugin.settings).catch(error => new Notice(error.message));
       });
     }
 
-    /** 右下角手柄:拖动改卡片宽高(指针左/上移 = 变大,因为卡片锚在右下角) */
     wireCardResize() {
-      // 手柄挂在外壳(不随内容滚动),所以 renderCard 清内层时不会顺手把它删掉 ——
-      // 每次重绘前先摘掉旧的,否则会叠加出一堆手柄、拖拽事件也会重复触发。
-      const old = this.cardEl.querySelector(".pnx-card-grip");
-      if (old) old.remove();
-      const grip = this.cardEl.createDiv({ cls: "pnx-card-grip", attr: { "aria-label": "拖动调整卡片大小" } });
-      grip.addEventListener("pointerdown", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const sr = this.stageEl.getBoundingClientRect();
-        const cr = this.cardEl.getBoundingClientRect();
-        // 先换成 left/top 定位再拖:卡片原本锚在右下角,不换锚点被拖的角不会跟手
-        this.cardEl.style.left = (cr.left - sr.left) + "px";
-        this.cardEl.style.top = (cr.top - sr.top) + "px";
-        this.cardEl.style.right = "auto";
-        this.cardEl.style.bottom = "auto";
-        this.cardEl.style.width = cr.width + "px";
-        this.cardEl.style.maxHeight = cr.height + "px";
-        grip.setPointerCapture(e.pointerId);
-        let w = cr.width, h = cr.height;
-        const move = (ev) => {
-          w = Math.max(240, Math.min(cr.width + (ev.clientX - e.clientX), sr.width - 24));
-          h = Math.max(160, Math.min(cr.height + (ev.clientY - e.clientY), sr.height - 28));
-          this.cardEl.style.width = Math.round(w) + "px";
-          this.cardEl.style.maxHeight = Math.round(h) + "px";
-        };
-        const up = (ev) => {
-          grip.releasePointerCapture(ev.pointerId);
-          grip.removeEventListener("pointermove", move);
-          grip.removeEventListener("pointerup", up);
-          this.plugin.settings.cardSize = { w: Math.round(w), h: Math.round(h) };
-          this.plugin.saveData(this.plugin.settings);
-          this.setStatus(`详情卡尺寸 ${Math.round(w)}×${Math.round(h)}`, "muted");
-        };
-        grip.addEventListener("pointermove", move);
-        grip.addEventListener("pointerup", up);
-      });
+      for (const edge of ["n", "ne", "e", "se", "s", "sw", "w", "nw"]) {
+        const handle = this.cardEl.createDiv({ cls: "pnx-card-resize", attr: { "data-edge": edge, "aria-hidden": "true" } });
+        handle.addEventListener("pointerdown", event => this.dragGraphCard(event, handle, edge));
+      }
+    }
+
+    dragGraphCard(event, handle, edge) {
+      if (event.button !== 0 || (edge && this.cardFolded)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const stage = this.stageEl.getBoundingClientRect();
+      const rect = this.cardEl.getBoundingClientRect();
+      const x = rect.left - stage.left;
+      const y = rect.top - stage.top;
+      const position = this.plugin.settings.cardPos;
+      const size = this.plugin.settings.cardSize;
+      const bound = (value, lower, upper) => Math.min(Math.max(value, lower), Math.max(lower, upper));
+      let nextPosition, nextSize = size;
+
+      handle.setPointerCapture(event.pointerId);
+      handle.addClass("is-dragging");
+      const move = next => {
+        if (next.pointerId !== event.pointerId) return;
+        const dx = next.clientX - event.clientX;
+        const dy = next.clientY - event.clientY;
+        if (!nextPosition && !dx && !dy) return;
+        if (edge) {
+          const right = x + rect.width;
+          const bottom = y + rect.height;
+          const minWidth = Math.min(210, rect.width);
+          const minHeight = Math.min(110, rect.height);
+          const left = edge.includes("w") ? bound(x + dx, 4, right - minWidth) : x;
+          const top = edge.includes("n") ? bound(y + dy, 4, bottom - minHeight) : y;
+          const newRight = edge.includes("e") ? bound(right + dx, left + minWidth, stage.width - 4) : right;
+          const newBottom = edge.includes("s") ? bound(bottom + dy, top + minHeight, stage.height - 4) : bottom;
+          nextPosition = { x: left, y: top };
+          nextSize = { w: newRight - left, h: newBottom - top };
+        } else {
+          nextPosition = { x: x + dx, y: y + dy };
+        }
+        this.applyGraphCardFrame(nextPosition, nextSize);
+      };
+      const finish = next => {
+        if (next.pointerId !== event.pointerId) return;
+        handle.removeEventListener("pointermove", move);
+        handle.removeEventListener("pointerup", finish);
+        handle.removeEventListener("pointercancel", finish);
+        handle.removeEventListener("lostpointercapture", finish);
+        handle.removeClass("is-dragging");
+        if (handle.hasPointerCapture(next.pointerId)) handle.releasePointerCapture(next.pointerId);
+        if (!nextPosition) return;
+        if (next.type !== "pointerup") {
+          this.applyGraphCardFrame(position, size);
+          return;
+        }
+        this.plugin.settings.cardPos = { x: Math.round(Number.parseFloat(this.cardEl.style.left)), y: Math.round(Number.parseFloat(this.cardEl.style.top)) };
+        if (edge) this.plugin.settings.cardSize = { w: Math.round(nextSize.w), h: Math.round(nextSize.h) };
+        this.plugin.saveData(this.plugin.settings).catch(error => new Notice(error.message));
+      };
+      handle.addEventListener("pointermove", move);
+      handle.addEventListener("pointerup", finish);
+      handle.addEventListener("pointercancel", finish);
+      handle.addEventListener("lostpointercapture", finish);
     }
 
     async openNote(node) {
@@ -3012,85 +1433,6 @@ function createPlugin(obsidian) {
       return srcDir !== dstDir && this.inPaperRoot(dstDir);
     }
 
-    /** 加一个子方向:写进 frontmatter 的 `sub_directions`(wikilink 数组,同 §3.1 关系字段) */
-    async addSecondaryDir(node, dirNode) {
-      // 待归档与方向互斥:它只能当主方向(把整篇放进去),不能当子方向。
-      // 选择器已经过滤掉了,这里是兜底(别的入口也调这个方法时同样拦住)。
-      if (dirNode.basename === UNFILED_INDEX_BASENAME) {
-        new Notice("「待归档」是互斥的分区,不能作为子方向 —— 要归档请直接移动整篇论文。");
-        return;
-      }
-      // 反过来也不行:待在待归档里的论文还没有主方向,先定方向再说子方向。
-      if (posixDirname(posixDirname(node.path)) === this.unfiledDir()) {
-        new Notice("这篇还在「待归档」里,先把它移到一个方向,再加子方向。");
-        return;
-      }
-      const file = this.app.vault.getAbstractFileByPath(node.path);
-      if (!(file instanceof TFile)) { new Notice(`路径解析不到:${node.path}`); return; }
-      try {
-        await this.app.vault.process(file, (text) =>
-          patchRelation(text, { add: { field: SUB_DIRS_FIELD, target: dirNode.basename } }));
-      } catch (err) {
-        new Notice("加子方向失败:" + err.message);
-        this.setStatus(`加子方向失败 — ${err.message}`, "error");
-        return;
-      }
-      await this.reindexAndRender();
-      new Notice(`已把「${truncate(node.basename, 20)}」关联到子方向 ${entityLabel(dirNode)}`);
-      this.setStatus(`子方向 +${entityLabel(dirNode)} ✓`, "ok");
-    }
-
-    /** 去掉一个子方向(从 frontmatter 字段里删那条;正文里若也写了,一并删掉) */
-    async removeSecondaryDir(node, dirNode) {
-      const file = this.app.vault.getAbstractFileByPath(node.path);
-      if (!(file instanceof TFile)) return;
-      try {
-        await this.app.vault.process(file, (text) => {
-          let out = text;
-          try {
-            out = patchRelation(out, { remove: { field: SUB_DIRS_FIELD, target: dirNode.basename } });
-          } catch (e) { /* 字段里没有 → 可能只写在正文里 */ }
-          // 正文里的那种写法也清掉,免得"删了还在"
-          const kept = out.split("\n").filter((line) => {
-            if (!line.includes("](")) return true;
-            return !bodyNoteLinks(line, node.basename).includes(dirNode.basename);
-          });
-          return kept.join("\n");
-        });
-      } catch (err) {
-        new Notice("删子方向失败:" + err.message);
-        return;
-      }
-      await this.reindexAndRender();
-      this.setStatus(`子方向 −${entityLabel(dirNode)} ✓`, "ok");
-    }
-
-    /** 选一个方向当子方向:列出除主方向外的所有方向 */
-    openDirPicker(node) {
-      if (posixDirname(posixDirname(node.path)) === this.unfiledDir()) {
-        new Notice("请先为待归档论文选择主方向。");
-        return;
-      }
-      const catalog = directionCatalog(libraryService(this.plugin), { index: this.index, schema: this.schema });
-      const excluded = new Set([node.parent, ...(node.secondary || [])]);
-      catalog.other = catalog.other.filter(dir => !excluded.has(dir.path));
-      for (const domain of catalog.domains) domain.directions = domain.directions.filter(dir => !excluded.has(dir.path));
-      const modal = new Modal(this.app);
-      styleModal(modal);
-      modal.setTitle("添加附加方向");
-      const apply = modal.contentEl.createEl("button", { text: "添加", cls: "mod-cta" });
-      apply.disabled = true;
-      const select = directionPicker(modal.contentEl, catalog, { allowUnfiled: false, onChange: () => { apply.disabled = false; } });
-      apply.addEventListener("click", async () => {
-        if (!select.value || apply.disabled) return;
-        apply.disabled = true;
-        const target = this.index.nodes.get(select.value);
-        if (target) await this.addSecondaryDir(node, target);
-        modal.close();
-      });
-      modal.open();
-    }
-
     /* ---------- 树节点右键:统一菜单(打开/重命名/删除/复制/移动/新建) ---------- */
 
     /** 菜单里的一行:图标 + 文字 + 可选右侧提示;danger 用红字 */
@@ -3127,7 +1469,7 @@ function createPlugin(obsidian) {
 
       if (kind === "paper") {
         this.menuRow(menu, "file-text", "打开论文卡片", () => { this.closeMenu(); this.openNote(node); });
-        for (const [label, icon, action] of this.plugin.paperActions(node.path, { edit: () => this.plugin.openBrowse(node.path, false, null, { mode: "graph", editMetadata: true }) })) {
+        for (const [label, icon, action] of this.plugin.paperActions(node.path).filter(Boolean)) {
           this.menuRow(menu, icon, label, () => {
             this.closeMenu();
             Promise.resolve().then(action).catch(error => new Notice(error.message));
@@ -3443,45 +1785,30 @@ function createPlugin(obsidian) {
     }
 
 
-    confirmMove(srcPath, targetNode, point) {
-      const src = this.index.nodes.get(srcPath);
-      const srcDir = posixDirname(posixDirname(srcPath)).replace(this.paperRoot() + "/", "");
-      const dstDir = posixDirname(targetNode.path).replace(this.paperRoot() + "/", "");
-      const menu = this.openPanel(point);
-      menu.createDiv({ cls: "pnx-menu-title" })
-        .setText(`把「${truncate(src.title || src.basename, 30)}」从 ${srcDir} 移到 ${dstDir}?`);
-      const row = menu.createDiv({ cls: "pnx-menu-row" });
-      row.createSpan().setText(`移到「${dstDir}」(笔记 + PDF 一起走,指向它的链接自动改)`);
-      row.addEventListener("click", async () => {
-        this.closeMenu();
-        await this.moveNote(srcPath, targetNode);
-      });
-      const cancel = menu.createDiv({ cls: "pnx-menu-row" });
-      cancel.createSpan().setText("取消");
-      cancel.addEventListener("click", () => this.closeMenu());
-      menu.at(point);
+    async moveGraphPaper(path, target) {
+      if (target === this.directions?.byPaper.get(path)?.path) return;
+      const followPaper = this.selected === path;
+      let currentPath = path;
+      try {
+        await this.plugin.movePapersDirect([path], target, { afterMove: results => {
+          const moved = results.find(result => result.path === currentPath);
+          if (!moved || !this.index?.nodes.has(moved.notePath)) return;
+          currentPath = moved.notePath;
+          if (followPaper && this.selected === this.index.root.path && !this.index.nodes.has(moved.path)) {
+            this.selectNode(moved.notePath, { history: false });
+          }
+        } });
+      } catch (error) {
+        new Notice(error.message);
+      }
     }
 
     async openAddPaper(opts = {}) {
       const node = this.index?.nodes.get(this.selected);
-      const directionPath = isPaperContainer(node || {}, this.schema || DEFAULT_SCHEMA) ? node.path : undefined;
-      return new LibraryActions(this.app, this.plugin).openAddPaper({ directionPath, ...opts });
-    }
-
-    async moveNote(srcPath, targetNode) {
-      try {
-        const result = await libraryService(this.plugin).movePaper(srcPath, targetNode.path);
-        new Notice(result.skipped ? "这篇论文已经在这个方向。" : "论文和附件已归档，方向索引已更新。" );
-      } catch (error) { new Notice(error.message); this.setStatus(error.message, "error"); }
-      await this.reindexAndRender();
-    }
-
-    /** 空库自举:建最小骨架(根笔记 + papers 入口 + _unfiled 分区)。
-     *  新用户"只装插件、从空白 vault 开始"的路径 —— 建完 reindex 会重新扫描,
-     *  树/图立刻有东西可看。与 tools/make_template.py 生成的 template/ 同一套内容。 */
-    async bootstrapSkeleton() {
-      await libraryService(this.plugin).ensurePaperStructure();
-      return true;
+      const directionPath = this.directions?.byPaper.get(node?.path)?.path ||
+        (isPaperContainer(node || {}, this.schema || DEFAULT_SCHEMA) ? node.path : undefined);
+      const domainPath = node?.kind === "domain" ? node.path : undefined;
+      return new LibraryActions(this.app, this.plugin).openAddPaper({ directionPath, domainPath, ...opts });
     }
 
     /** 重建某个方向索引的 `## 论文` 段落(生成逻辑见纯函数 buildIndexSection) */
@@ -3504,6 +1831,7 @@ function createPlugin(obsidian) {
     setEditMode(on) {
       this.editMode = on;
       this.btnEdit.toggleClass("is-on", on);
+      this.btnEdit.setAttribute("aria-pressed", String(on));
       this.stageEl.toggleClass("is-editing", on);
       this.cancelLink();
       this.selectEdge(null);
@@ -3647,7 +1975,7 @@ function createPlugin(obsidian) {
         document.removeEventListener("keydown", onKey, true);
       };
       setTimeout(() => {
-        if (!this.menuEl) return;
+        if (this.menuEl !== menu) return;
         document.addEventListener("pointerdown", outside, true);
         document.addEventListener("keydown", onKey, true);
       }, 0);
@@ -3854,14 +2182,10 @@ function createPlugin(obsidian) {
     /** 编辑写盘后的局部重算:按当前选中与展开深度重算,保留节点位置 */
     refreshSubGraph() {
       if (!this.selected) return;
-      this.sub = computeSubGraph(this.index, this.selected, {
-        includeHierarchy: this.showHier,
-        includeAttribution: this.showAttr,
-        overview: !this.showFullGraph,
-      });
+      this.sub = this.currentSubGraph(this.selected);
       this.savePosCache();
       this.initSim();           // initSim 优先用 posCache,位置不跳
-      this.alpha = Math.max(this.alpha, 0.25);
+      if (this.graphMode !== "timeline") this.alpha = Math.max(this.alpha, 0.25);
       this.renderLegend();
       this.renderCard(this.index.nodes.get(this.focused));
       this.startLoop();
@@ -3930,29 +2254,34 @@ function createPlugin(obsidian) {
       renderList("");
       input.addEventListener("input", () => renderList(input.value.trim().toLowerCase()));
       setTimeout(() => input.focus(), 0);
-      // 贴鼠标(没有坐标才居中) + 点外部关闭
+      // openTypeMenu 已挂载统一由 menuCleanup 清理的外部点击与 Esc 监听
       if (typeof menu.at === "function") menu.at(point);
-      const outside = (ev) => {
-        if (menu.contains(ev.target)) return;
-        document.removeEventListener("pointerdown", outside, true);
-        this.closeMenu();
-      };
-      setTimeout(() => document.addEventListener("pointerdown", outside, true), 0);
     }
 
     /* ---------- 力导向画布 ---------- */
 
-    initSim() {
+    initSim(animateLayout = false) {
       this.savePosCache();
+      const old = this.simById;
       this.simNodes = layoutNodes(this.sub, { prev: this.posCache });
+      this.timelineColumns = this.graphMode === "timeline" ? timelineLayout(this.simNodes) : [];
       this.simById = new Map(this.simNodes.map((n) => [n.id, n]));
+      this.nodeMotion = null;
+      if (animateLayout && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+        const moving = this.simNodes.flatMap(node => {
+          const from = old.get(node.id);
+          return from && (from.x !== node.x || from.y !== node.y) ? [{ node, from, x: node.x, y: node.y }] : [];
+        });
+        if (moving.length) this.nodeMotion = { moving, start: null };
+      }
       this.simEdges = [];
       for (const e of this.sub.edges) {
         const a = this.simById.get(e.src);
         const b = this.simById.get(e.dst);
         if (a && b) this.simEdges.push({ src: e.src, dst: e.dst, type: e.type, a, b });
       }
-      this.alpha = 1;
+      this.neighborCache = new Map();
+      this.alpha = this.timelineColumns.length ? 0 : 1;
       this.startLoop();
     }
 
@@ -3964,8 +2293,9 @@ function createPlugin(obsidian) {
     step() {
       const a = this.alpha;
       const N = this.simNodes;
-      // 斥力(O(n²),子图 ≤ 150 节点,没问题)
-      for (let i = 0; i < N.length; i++) {
+      if (this.timelineColumns?.length) { this.alpha = 0; return; }
+      if (N.length > 180) repelNodes(N, a, REPULSION);
+      else for (let i = 0; i < N.length; i++) {
         for (let j = i + 1; j < N.length; j++) {
           const p = N[i], q = N[j];
           let dx = p.x - q.x, dy = p.y - q.y;
@@ -4001,11 +2331,28 @@ function createPlugin(obsidian) {
 
     startLoop() {
       cancelAnimationFrame(this.rafId);
-      const loop = () => {
+      const loop = (time) => {
         const active = this.alpha > 0.02 || this.dragSim || this.panStart;
-        if (active) this.step();
+        const motion = this.nodeMotion;
+        if (motion) {
+          const progress = this.dragSim || this.panStart ? 1 : Math.min(1, (time - (motion.start ??= time)) / 350);
+          const blend = 1 - Math.pow(1 - progress, 3);
+          for (const { node, from, x, y } of motion.moving) {
+            node.x = from.x + (x - from.x) * blend;
+            node.y = from.y + (y - from.y) * blend;
+          }
+          if (progress === 1) this.nodeMotion = null;
+        } else if (active) this.step();
+        const pan = this.centerMotion;
+        if (pan && !this.dragSim && !this.panStart) {
+          const progress = Math.min(1, (time - (pan.start ??= time)) / 340);
+          const blend = 1 - Math.pow(1 - progress, 3);
+          this.tx = pan.x + (pan.targetX - pan.x) * blend;
+          this.ty = pan.y + (pan.targetY - pan.y) * blend;
+          if (progress === 1) this.centerMotion = null;
+        } else this.centerMotion = null;
         this.draw();
-        if (active) this.rafId = requestAnimationFrame(loop);
+        if (active || this.centerMotion || this.nodeMotion) this.rafId = requestAnimationFrame(loop);
         else this.rafId = 0;
       };
       this.rafId = requestAnimationFrame(loop);
@@ -4029,6 +2376,7 @@ function createPlugin(obsidian) {
       this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       this.w = rect.width;
       this.h = rect.height;
+      this.clampGraphCardPosition();
       if (this.simNodes.length) { this.fitView(); this.requestDraw(); }
     }
 
@@ -4039,15 +2387,24 @@ function createPlugin(obsidian) {
       const sn = this.simById && this.simById.get(path);
       if (!sn) return;
       const sx = sn.x * this.k + this.tx, sy = sn.y * this.k + this.ty;
-      const pad = 60;
-      if (sx > pad && sx < this.w - pad && sy > pad && sy < this.h - pad) return;  // 已经在视口里
-      this.tx = this.w / 2 - sn.x * this.k;
-      this.ty = this.h / 2 - sn.y * this.k;
-      this.requestDraw();
+      const bounds = this.stageEl.getBoundingClientRect();
+      const card = this.cardEl.getBoundingClientRect();
+      const compact = this.contentEl.getBoundingClientRect().width < 720;
+      const bottom = compact && this.cardEl.classList.contains("is-shown") && card.height > 0
+        ? Math.max(90, card.top - bounds.top) : this.h;
+      const pad = Math.min(55, bottom / 4, this.w / 4);
+      if (sx > pad && sx < this.w - pad && sy > pad && sy < bottom - pad) return;
+      const targetX = this.w / 2 - sn.x * this.k, targetY = bottom / 2 - sn.y * this.k;
+      if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+        this.tx = targetX; this.ty = targetY; this.requestDraw(); return;
+      }
+      this.centerMotion = { x: this.tx, y: this.ty, targetX, targetY };
+      this.startLoop();
     }
 
     fitView() {
       if (!this.simNodes.length || !this.w) return;
+      this.centerMotion = null;
       let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
       for (const n of this.simNodes) {
         minx = Math.min(minx, n.x); maxx = Math.max(maxx, n.x);
@@ -4064,12 +2421,12 @@ function createPlugin(obsidian) {
 
     wireCanvas() {
       const cv = this.canvas;
-      const toWorld = (cx, cy) => {
-        const r = cv.getBoundingClientRect();
+      const toWorld = (cx, cy, rect) => {
+        const r = rect || cv.getBoundingClientRect();
         return { x: (cx - r.left - this.tx) / this.k, y: (cy - r.top - this.ty) / this.k };
       };
-      const pick = (cx, cy) => {
-        const w = toWorld(cx, cy);
+      const pick = (cx, cy, rect) => {
+        const w = toWorld(cx, cy, rect);
         for (let i = this.simNodes.length - 1; i >= 0; i--) {
           const n = this.simNodes[i];
           const dx = w.x - n.x, dy = w.y - n.y;
@@ -4079,10 +2436,10 @@ function createPlugin(obsidian) {
         return null;
       };
       // 边拾取:点到线段距离(屏幕像素)
-      const pickEdge = (cx, cy) => {
-        const r = cv.getBoundingClientRect();
+      const pickEdge = (cx, cy, rect) => {
+        const r = rect || cv.getBoundingClientRect();
         const mx = cx - r.left, my = cy - r.top;
-        let best = null, bestD = 7;
+        let best = null, bestD = 7, bestD2 = 49;
         for (const e of this.simEdges) {
           if (this.hiddenTypes.has(e.type)) continue;
           // 结构边(层级/归属)不参与编辑,也不该抢节点的点击
@@ -4090,19 +2447,22 @@ function createPlugin(obsidian) {
           if (this.editMode && (e.type === HIER_TYPE || e.type === ATTR_TYPE)) continue;
           const ax = e.a.x * this.k + this.tx, ay = e.a.y * this.k + this.ty;
           const bx = e.b.x * this.k + this.tx, by = e.b.y * this.k + this.ty;
+          if (mx < Math.min(ax, bx) - bestD || mx > Math.max(ax, bx) + bestD ||
+              my < Math.min(ay, by) - bestD || my > Math.max(ay, by) + bestD) continue;
           const dx = bx - ax, dy = by - ay;
           const len2 = dx * dx + dy * dy;
           let t = len2 ? ((mx - ax) * dx + (my - ay) * dy) / len2 : 0;
           t = Math.max(0, Math.min(1, t));
-          const px = ax + dx * t, py = ay + dy * t;
-          const d = Math.hypot(mx - px, my - py);
-          if (d < bestD) { bestD = d; best = e; }
+          const ex = mx - (ax + dx * t), ey = my - (ay + dy * t);
+          const d2 = ex * ex + ey * ey;
+          if (d2 < bestD2) { bestD2 = d2; bestD = Math.sqrt(d2); best = e; }
         }
         return best;
       };
 
       cv.addEventListener("pointerdown", (e) => {
-        const hit = pick(e.clientX, e.clientY);
+        const hit = this.spacePan ? null : pick(e.clientX, e.clientY);
+        cv.focus();
         cv.setPointerCapture(e.pointerId);
         this.downClient = { x: e.clientX, y: e.clientY };
         this.moved = false;
@@ -4116,15 +2476,18 @@ function createPlugin(obsidian) {
       });
 
       cv.addEventListener("pointermove", (e) => {
+        const r = cv.getBoundingClientRect();
         // 连线预览:记住鼠标位置画虚线
         if (this.linkSource) {
-          const w = toWorld(e.clientX, e.clientY);
+          const w = toWorld(e.clientX, e.clientY, r);
           this.mouseX = w.x; this.mouseY = w.y;
         }
         if (this.dragSim) {
-          const w = toWorld(e.clientX, e.clientY);
-          this.dragSim.x = w.x;
-          this.dragSim.y = w.y;
+          const w = toWorld(e.clientX, e.clientY, r);
+          if (!this.timelineColumns?.length) {
+            this.dragSim.x = w.x;
+            this.dragSim.y = w.y;
+          }
           if (Math.abs(e.clientX - this.downClient.x) + Math.abs(e.clientY - this.downClient.y) > 3) this.moved = true;
           this.requestDraw();
           return;
@@ -4136,19 +2499,22 @@ function createPlugin(obsidian) {
           return;
         }
         // 悬停:高亮邻居 + 提示(编辑模式下边也可悬停变粗)
-        const hit = pick(e.clientX, e.clientY);
-        this.hoverEdge = hit ? null : (this.editMode ? pickEdge(e.clientX, e.clientY) : null);
-        if (hit !== this.hoverSim) {
+        const prevHover = this.hoverSim;
+        const hit = pick(e.clientX, e.clientY, r);
+        this.hoverEdge = hit ? null : (this.editMode ? pickEdge(e.clientX, e.clientY, r) : null);
+        if (hit !== prevHover) {
           this.hoverSim = hit;
           this.requestDraw();
         } else if (this.hoverEdge) {
           this.requestDraw();
         }
         if (hit) {
-          const r = cv.getBoundingClientRect();
-          this.tipEl.setText(entityLabel(hit.node));
-          this.tipEl.addClass("is-shown");
-          const tw = this.tipEl.offsetWidth;
+          if (hit !== prevHover) {
+            this.tipEl.setText(entityLabel(hit.node));
+            this.tipEl.addClass("is-shown");
+            this.tipWidth = this.tipEl.offsetWidth;
+          }
+          const tw = this.tipWidth || 0;
           this.tipEl.style.left = Math.min(Math.max(e.clientX - r.left + 14, 4), Math.max(this.w - tw - 4, 4)) + "px";
           this.tipEl.style.top = (e.clientY - r.top + 16) + "px";
           cv.style.cursor = "pointer";
@@ -4185,6 +2551,17 @@ function createPlugin(obsidian) {
         this.panStart = null;
       });
 
+      const cancelPointer = () => {
+        if (this.dragSim) {
+          this.dragSim.fixed = false;
+          this.dragSim = null;
+          this.alpha = Math.max(this.alpha, 0.25);
+        }
+        this.panStart = null;
+        this.moved = false;
+      };
+      cv.addEventListener("pointercancel", cancelPointer);
+
       cv.addEventListener("pointerleave", () => {
         if (!this.dragSim && !this.panStart) {
           this.hoverSim = null;
@@ -4216,12 +2593,16 @@ function createPlugin(obsidian) {
     }
 
     neighborsOf(id) {
+      if (!this.neighborCache) this.neighborCache = new Map();
+      const cached = this.neighborCache.get(id);
+      if (cached) return cached;
       const s = new Set([id]);
       for (const e of this.simEdges) {
         if (this.hiddenTypes.has(e.type)) continue;
         if (e.src === id) s.add(e.dst);
         else if (e.dst === id) s.add(e.src);
       }
+      this.neighborCache.set(id, s);
       return s;
     }
 
@@ -4249,6 +2630,17 @@ function createPlugin(obsidian) {
       ctx.translate(this.tx, this.ty);
       ctx.scale(this.k, this.k);
 
+      for (const column of this.timelineColumns || []) {
+        const top = -this.ty / this.k;
+        const bottom = (H - this.ty) / this.k;
+        ctx.strokeStyle = mixHex(this.theme.bg, this.theme.text, 0.24);
+        ctx.lineWidth = 1 / this.k;
+        ctx.beginPath(); ctx.moveTo(column.x, top + 25 / this.k); ctx.lineTo(column.x, bottom); ctx.stroke();
+        ctx.fillStyle = this.theme.text;
+        ctx.font = `${12 / this.k}px sans-serif`;
+        ctx.textAlign = "center";
+        ctx.fillText(column.year, column.x, top + 17 / this.k);
+      }
       const hoverId = this.hoverSim ? this.hoverSim.id : null;
       const nb = hoverId ? this.neighborsOf(hoverId) : null;
       const focusId = this.focused;
@@ -4378,9 +2770,14 @@ function createPlugin(obsidian) {
         }
         if (isFocus) {
           ctx.beginPath();
-          ctx.arc(n.x, n.y, r + 5, 0, Math.PI * 2);
+          ctx.arc(n.x, n.y, r + 6 / this.k, 0, Math.PI * 2);
           ctx.strokeStyle = this.theme.accent;
-          ctx.globalAlpha = base * 0.9;
+          ctx.globalAlpha = base * 0.24;
+          ctx.lineWidth = Math.min(5 / this.k, n.r * 0.48);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(n.x, n.y, r + 5 / this.k, 0, Math.PI * 2);
+          ctx.globalAlpha = base * 0.92;
           ctx.lineWidth = Math.min(1.8 / this.k, n.r * 0.22);
           ctx.stroke();
         }
@@ -4425,7 +2822,8 @@ function createPlugin(obsidian) {
       for (const it of items) {
         if (drawn >= 42) break;                               // 上限:再多就必然互相盖(避让会兜住)
         const { n, isHover, isFocus, isIndex } = it;
-        const label = truncate(entityLabel(n.node), isIndex ? 28 : 24);
+        const title = n.node.kind === "paper" ? paperDisplayTitle(entityLabel(n.node)) : entityLabel(n.node);
+        const label = truncate(title, isIndex ? 28 : 24);
         const font = (isIndex || isHover || isFocus ? "600 " : "") + "11px -apple-system, 'PingFang SC', sans-serif";
         ctx.font = font;
         const wpx = ctx.measureText(label).width;
@@ -4535,6 +2933,7 @@ function createPlugin(obsidian) {
     }
     async addPaperFromPdf(payload) {
       const result = await libraryService(this.plugin).importPaper(payload);
+      if (payload.newDirection) await this.plugin.ensureDirectionColor(result.direction.name);
       try { await this.plugin.refreshBrowseViews(); }
       catch (error) { new Notice("论文已保存，刷新页面后即可看到。" ); }
       return result;
@@ -4544,11 +2943,15 @@ function createPlugin(obsidian) {
     showUnreachable() { return showLibraryResources(this.app, this.index); }
   }
 
-  const HomeView = createHomeView({ ItemView, Notice, TFile, setIcon, HOME_VIEW_TYPE, PINAKES_ICON_ID, READING_UNREAD, homeArtwork, LibraryActions, libraryService, paperSearch, activityLog, pickBrowsePaper, animateContent, viewDirectionCatalog,
+  const HomeView = createHomeView({ ItemView, Notice, setIcon, HOME_VIEW_TYPE, PINAKES_ICON_ID, READING_UNREAD, homeArtwork, LibraryActions, libraryService, paperSearch, activityLog, animateContent, viewDirectionCatalog, discoveryInput,
     readOverview: text => browseNoteSnapshot(text).overview });
 
   /** Native collection view. Works without templates, Dataview, or pre-created index notes. */
-  const LibraryView = createLibraryView({ ItemView, Notice, Modal, debounce, setIcon, LIBRARY_VIEW_TYPE, PINAKES_ICON_ID, READING_UNREAD, DEFAULT_SCHEMA, LibraryActions, libraryService, parseFrontmatter, kindOfPath, mkBtn, styleModal, viewDirectionCatalog, animateContent, Component, MarkdownRenderer, splitFrontmatter, patchScalarField, hasReadableSection, IDEA_STAGES });
+  const LibraryView = createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE, PINAKES_ICON_ID, READING_UNREAD, DEFAULT_SCHEMA, LibraryActions, libraryService, parseFrontmatter, kindOfPath, mkBtn, styleModal, viewDirectionCatalog, animateContent, Component, MarkdownRenderer, splitFrontmatter, patchScalarField, hasReadableSection, IDEA_STAGES });
+  const AiChatView = createAiChatView({ ItemView, Modal, styleModal, setIcon, Notice, renderMath: obsidian.renderMath,
+    finishRenderMath: obsidian.finishRenderMath, loadMathJax: obsidian.loadMathJax });
+  const AiEditView = createAiEditView({ ItemView, setIcon, animateContent, renderMath: obsidian.renderMath,
+    finishRenderMath: obsidian.finishRenderMath, loadMathJax: obsidian.loadMathJax });
 
   /** 选择题弹窗:列出候选,回车/点击即选中(Obsidian 的原生属性面板没有下拉类型,用它补) */
   class PickModal extends SuggestModal {
@@ -4591,11 +2994,25 @@ function createPlugin(obsidian) {
     }
   }
 
+  async function fetchDoiMeta(doi) {
+    try {
+      const result = await requestUrl({ url: `https://api.crossref.org/works/${encodeURIComponent(doi)}` });
+      const metadata = result.status === 200 ? result.json?.message : null;
+      if (!metadata) return null;
+      const title = typeof metadata.title?.[0] === "string" ? metadata.title[0].replace(/<[^>]+>/g, " ").trim() : "";
+      const year = metadata.published?.["date-parts"]?.[0]?.[0] ?? metadata.issued?.["date-parts"]?.[0]?.[0];
+      const authors = Array.isArray(metadata.author) ? metadata.author.map(author =>
+        [author.given, author.family].filter(Boolean).join(" ") || author.name || "").filter(Boolean).join(", ") : "";
+      return title ? { title, year: Number.isInteger(year) ? String(year) : "", authors } : null;
+    } catch (_) { return null; }
+  }
+
   function paperClassificationFields(box, domains, domainPath = "") {
     const field = (label, tag, attr) => {
       const area = box.createEl("label", { cls: "pnx-field" });
       area.createSpan({ cls: "pnx-field-label" }).setText(label);
-      return { area, input: area.createEl(tag, { cls: "pnx-form-input", attr }) };
+      const control = tag === "select" ? area.createSpan({ cls: "pnx-select-wrap" }) : area;
+      return { area, input: control.createEl(tag, { cls: "pnx-form-input", attr }) };
     };
     const select = domains.length ? field("大类别", "select", { "aria-label": "大类别" }).input : null;
     if (select) {
@@ -4610,24 +3027,36 @@ function createPlugin(obsidian) {
     return () => ({ domainPath: select?.value || "", domain: domain.input.value.trim(), direction: direction.value.trim() });
   }
 
-  const AddPaperModal = createAddPaperModal({ Modal, Notice, setIcon, styleModal, paperClassificationFields, guessFromPdf, extractPaperInfo, fetchArxivMeta });
+  const AddPaperModal = createAddPaperModal({ Modal, Notice, setIcon, styleModal, paperClassificationFields, guessFromPdf, extractPaperInfo, fetchArxivMeta, fetchDoiMeta });
+
+  async function rememberDirection(plugin, direction) {
+    const history = plugin.settings.recentDirections || [];
+    plugin.settings.recentDirections = [direction.path, ...history.filter(path => path !== direction.path)].slice(0, 5);
+    try { await plugin.saveData(plugin.settings); }
+    catch (error) { console.warn("Pinakes: could not save recent directions", error); }
+  }
 
   async function openPaperImport(plugin, onSubmit, opts = {}) {
     const service = libraryService(plugin);
-    const state = await service.ensurePaperStructure();
-    const catalog = directionCatalog(service, state);
+    const state = await service.snapshot();
+    const catalog = await viewDirectionCatalog(plugin, state);
     const firstPaper = ![...state.index.nodes.values()].some(node => node.kind === "paper");
-    const modal = new AddPaperModal(plugin.app, catalog, async (payload, direction) => {
+    const modal = new AddPaperModal(plugin.app, catalog, async payload => {
       const result = await onSubmit(payload);
-      const history = plugin.settings.recentDirections || [];
-      plugin.settings.recentDirections = [direction.path, ...history.filter(path => path !== direction.path)].slice(0, 5);
-      try { await plugin.saveData(plugin.settings); }
-      catch (error) { console.warn("Pinakes: could not save recent directions", error); }
+      await rememberDirection(plugin, result.direction);
       return result;
     }, {
       ...opts, firstPaper, recents: plugin.settings.recentDirections || [],
-      createClassification: (classification) => plugin.createPaperClassification(classification, { reveal: false }),
       openPaper: (path) => plugin.openBrowse(path),
+      attachPdf: (path, file) => plugin.openPdfDialog(path, file),
+      batchImport: payload => service.importPaper(payload),
+      batchImported: async direction => {
+        if (direction) {
+          await plugin.ensureDirectionColor(direction.name).catch(console.warn);
+          await rememberDirection(plugin, direction);
+        }
+        await plugin.refreshBrowseViews().catch(console.warn);
+      },
     });
     modal.open();
     return modal;
@@ -4671,7 +3100,7 @@ function createPlugin(obsidian) {
   }
 
   /** 独立阅读弹窗，不依赖图谱是否打开。 */
-  const PaperCardModal = createPaperCardModal({ Modal, Notice, Component, TFile, MarkdownRenderer, setIcon, styleModal, VIEW_TYPE, READING_UNREAD, readingSession, animateContent, hasReadableSection, browseNoteSnapshot, patchBrowseNote, parseFrontmatter, splitFrontmatter, patchScalarField, posixDirname, pickBrowsePaper, libraryService, yamlValue,
+  const PaperCardModal = createPaperCardModal({ Modal, Notice, Component, TFile, MarkdownRenderer, setIcon, styleModal, VIEW_TYPE, READING_UNREAD, readingSession, paperDrafts: plugin => plugin.paperDrafts ||= createPaperDrafts(plugin.app.vault), editConflict, animateContent, hasReadableSection, browseNoteSnapshot, patchBrowseNote, parseFrontmatter, splitFrontmatter, patchScalarField, posixDirname, libraryService, yamlValue,
     saveTitle: (title, year) => year ? `【${year}】${title.replace(/^【\d{4}】\s*/, "")}` : title });
 
   class ExplorerSettingTab extends PluginSettingTab {
@@ -4690,19 +3119,145 @@ function createPlugin(obsidian) {
           this.plugin.settings.rootNote = v.trim() || DEFAULT_SETTINGS.rootNote;
           await this.plugin.saveData(this.plugin.settings);
         }));
-    new Setting(containerEl)
+      containerEl.createEl("h3", { text: "AI 对话" });
+      new Setting(containerEl).setName("保存到本机")
+        .setDesc("关闭后新聊天只在内存中保留，重新开启也不会补写这些聊天。")
+        .addToggle(toggle => toggle.setValue(this.plugin.settings.aiSaveChats !== false).onChange(async value => {
+          this.plugin.settings.aiSaveChats = value;
+          this.plugin.chatSessions.setPersistence(value);
+          for (const { view } of this.plugin.app.workspace.getLeavesOfType(AI_CHAT_VIEW_TYPE)) {
+            if (view.session && !value && !view.session.temporary) view.showSession(this.plugin.chatSessions.get(view.context));
+          }
+          await this.plugin.saveData(this.plugin.settings);
+        }));
+      new Setting(containerEl).setName("清除对话记录")
+        .setDesc("清除本库的对话、归档和草稿。")
+        .addButton(button => button.setButtonText("清除记录…").onClick(() => this.plugin.confirmClearAiChats()));
+      const activeProvider = this.plugin.settings.aiProvider === "openai" ? "openai" : "codex";
+      new Setting(containerEl)
+        .setName("模型服务方式")
+        .setDesc("选择本机 Codex CLI，或任意 OpenAI 兼容 HTTP API（支持独立网页/App 同源配置）。")
+        .addDropdown(dropdown => dropdown
+          .addOption("codex", "本机 Codex CLI")
+          .addOption("openai", "OpenAI 兼容 API")
+          .setValue(activeProvider)
+          .onChange(async value => {
+            this.plugin.settings.aiProvider = value;
+            await this.plugin.saveData(this.plugin.settings);
+            this.display();
+          }));
+      if (activeProvider === "openai") {
+        new Setting(containerEl)
+          .setName("API Base URL")
+          .setDesc("填写兼容端点地址，通常以 /v1 结尾，例如 https://api.openai.com/v1。")
+          .addText(input => input.setPlaceholder("https://api.openai.com/v1").setValue(this.plugin.settings.aiApiBaseUrl || "").onChange(async value => {
+            this.plugin.settings.aiApiBaseUrl = value.trim();
+            await this.plugin.saveData(this.plugin.settings);
+          }));
+        new Setting(containerEl)
+          .setName("API Key")
+          .setDesc("仅保存在本机插件设置中，不会随导出包或版本库分享。")
+          .addText(input => {
+            input.inputEl.type = "password";
+            input.setPlaceholder("sk-...").setValue(this.plugin.settings.aiApiKey || "").onChange(async value => {
+              this.plugin.settings.aiApiKey = value.trim();
+              await this.plugin.saveData(this.plugin.settings);
+            });
+          });
+        new Setting(containerEl)
+          .setName("默认模型")
+          .setDesc("例如 gpt-4o-mini、deepseek-chat 或本地 Ollama 模型名。")
+          .addText(input => input.setPlaceholder("gpt-4o-mini").setValue(this.plugin.settings.aiApiModel || "").onChange(async value => {
+            this.plugin.settings.aiApiModel = value.trim();
+            await this.plugin.saveData(this.plugin.settings);
+          }));
+      } else {
+        new Setting(containerEl)
+          .setName("Codex CLI 路径")
+          .setDesc("留空时自动查找本机 Codex。")
+          .addText(input => input.setPlaceholder("自动查找").setValue(this.plugin.settings.aiExecutable).onChange(async value => {
+            this.plugin.settings.aiExecutable = value.trim();
+            await this.plugin.saveData(this.plugin.settings);
+          }));
+        new Setting(containerEl)
+          .setName("Codex 配置目录")
+          .setDesc("留空时沿用 Codex 默认目录。使用自定义目录时填写绝对路径。")
+          .addText(input => input.setPlaceholder("默认目录").setValue(this.plugin.settings.aiConfigDirectory).onChange(async value => {
+            this.plugin.settings.aiConfigDirectory = value.trim();
+            await this.plugin.saveData(this.plugin.settings);
+          }));
+        new Setting(containerEl)
+          .setName("模型")
+          .setDesc("留空时沿用 Codex 配置。推理使用 Codex 登录的账号和模型服务。")
+          .addText(input => input.setPlaceholder("默认模型").setValue(this.plugin.settings.aiModel).onChange(async value => {
+            this.plugin.settings.aiModel = value.trim();
+            await this.plugin.saveData(this.plugin.settings);
+          }));
+      }
+      const probe = new Setting(containerEl).setName("连接检查").setDesc("检查当前模型服务配置和可用模型。模型试答会发送一条样例消息。");
+      probe.addButton(button => {
+        button.setButtonText("检查连接").onClick(async () => {
+          button.setDisabled(true);
+          let client;
+          try {
+            client = this.plugin.createAiClient();
+            await client.connect();
+            const result = await client.listModels();
+            new Notice(`连接与配置可用。已读取 ${result.models.length} 个模型。`);
+          } catch (error) { new Notice(error.message); }
+          finally { client?.close(); button.setDisabled(false); }
+        });
+      }).addButton(button => {
+        button.setButtonText("模型试答").onClick(async () => {
+          button.setDisabled(true);
+          let client;
+          try {
+            client = this.plugin.createAiClient();
+            let probeModel = "";
+            let autoPicked = false;
+            if (activeProvider === "openai" && !String(this.plugin.settings.aiApiModel || "").trim()) {
+              const catalog = await client.listModels();
+              probeModel = catalog.defaultModel || catalog.models[0]?.id || "";
+              if (!probeModel) throw new Error("未读取到可用模型，请先填写默认模型名。");
+              autoPicked = true;
+            }
+            const reply = await client.ask("Reply with OK only. This is a connection test.", undefined, probeModel ? { model: probeModel } : {});
+            if (!reply.text) throw new Error("模型未返回文字。");
+            new Notice(autoPicked ? `模型 ${probeModel} 已返回样例回复。` : "当前模型已返回样例回复。");
+          } catch (error) { new Notice(error.message); }
+          finally { client?.close(); button.setDisabled(false); }
+        });
+      });
+      new Setting(containerEl)
         .setName("欢迎与功能介绍")
         .setDesc("功能总览 + 三步上手 + 添加第一篇论文")
         .addButton((b) => {
-          b.setText("显示欢迎页");
+          b.setButtonText("显示欢迎页");
           b.onClick(() => this.plugin.showWelcome());
         });
     }
   }
 
   class ExplorerPlugin extends Plugin {
+    get discovery() { return this.paperDiscovery ||= createPaperDiscovery(this, Math.random); }
+
     async onload() {
       this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+      if (Object.hasOwn(this.settings, "libraryDensity") || Object.hasOwn(this.settings, "aiLauncher")) {
+        delete this.settings.libraryDensity;
+        delete this.settings.aiLauncher;
+        this.saveData(this.settings).catch(error => console.warn("Pinakes: could not clear retired preferences", error));
+      }
+      this.chatSessions = createChatSessions(this.app.vault, {
+        persist: this.settings.aiSaveChats, onError: message => new Notice(message),
+      });
+      this.paperDrafts = createPaperDrafts(this.app.vault);
+      this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
+        if (!oldPath) return;
+        this.chatSessions.rename(oldPath, file.path);
+        this.discovery.rekey(oldPath, file.path).catch(() => {});
+        return this.paperDrafts.rename(oldPath, file.path).catch(console.warn);
+      }));
       try { await activityLog(this).init(); }
       catch (error) { this.reportActivityError(error); }
       this.registerEvent(this.app.vault.on("create", file => activityLog(this).schedule(file, true)));
@@ -4710,16 +3265,29 @@ function createPlugin(obsidian) {
       this.registerEvent(this.app.vault.on("rename", (file, oldPath) => activityLog(this).rename(file, oldPath)));
       this.registerEvent(this.app.vault.on("delete", file => activityLog(this).remove(file)));
       this.register(() => {
+        this.chatSessions.close();
+        this.app.workspace.detachLeavesOfType?.(AI_CHAT_VIEW_TYPE);
         if (this.paperSearch && typeof this.paperSearch.clear === "function") this.paperSearch.clear();
+        this.library?.clear?.();
+        this.directionCatalog = null;
+        this.cachedSchema = null;
         activityLog(this).dispose().catch(error => this.reportActivityError(error));
       });
+      let libraryRefresh;
+      this.register(() => clearTimeout(libraryRefresh));
       for (const event of ["create", "modify", "delete", "rename"]) {
-        this.registerEvent(this.app.vault.on(event, () => {
+        this.registerEvent(this.app.vault.on(event, (file, oldPath) => {
+          if (file?.extension !== "md" && !oldPath && !(file?.children && event === "delete")) return;
+          libraryService(this).invalidateRecord(file, oldPath);
           paperSearch(this).invalidate();
-          for (const leaf of this.app.workspace.getLeavesOfType(HOME_VIEW_TYPE)) {
-            const home = leaf.view;
-            if (home.search?.getAttribute("aria-expanded") === "true") home.scheduleSuggestions();
-          }
+          clearTimeout(libraryRefresh);
+          libraryRefresh = setTimeout(async () => {
+            try { await this.refreshBrowseViews(); }
+            catch (error) { console.warn("Pinakes: refresh after vault change failed", error); }
+            for (const { view: home } of this.app.workspace.getLeavesOfType(HOME_VIEW_TYPE)) {
+              if (home.search?.getAttribute("aria-expanded") === "true") home.scheduleSuggestions();
+            }
+          }, 250);
         }));
       }
       if (typeof addIcon === "function") addIcon(PINAKES_ICON_ID, PINAKES_ICON_SVG);
@@ -4727,6 +3295,55 @@ function createPlugin(obsidian) {
       this.registerView(VIEW_TYPE, (leaf) => new ExplorerView(leaf, this));
       this.registerView(HOME_VIEW_TYPE, (leaf) => new HomeView(leaf, this));
       this.registerView(LIBRARY_VIEW_TYPE, (leaf) => new LibraryView(leaf, this));
+      this.registerView(AI_CHAT_VIEW_TYPE, leaf => new AiChatView(leaf, this));
+      this.registerView(AI_EDIT_VIEW_TYPE, leaf => new AiEditView(leaf, this));
+      const workspace = this.app.workspace;
+      this.register(() => workspace.detachLeavesOfType?.(AI_EDIT_VIEW_TYPE));
+      this.registerEvent(workspace.on("active-leaf-change", leaf => this.trackAiLeaf(leaf)));
+      this.registerEvent(workspace.on("file-open", file => {
+        const recent = workspace.getMostRecentLeaf?.(workspace.rootSplit);
+        const leaf = [workspace.activeLeaf, recent].find(candidate => candidate?.view?.file === file);
+        if (leaf) this.trackAiLeaf(leaf);
+      }));
+      this.app.workspace.onLayoutReady(() => {
+        const saveAiChats = () => this.chatSessions.flush();
+        document.defaultView?.addEventListener("pagehide", saveAiChats);
+        this.trackAiLeaf(workspace.getMostRecentLeaf?.(workspace.rootSplit) || workspace.activeLeaf);
+        const selectionChanged = () => {
+          const leaf = this.aiContentLeaf;
+          if (leaf === workspace.activeLeaf && leaf) {
+            const context = this.contextFromLeaf(leaf);
+            if (context?.selection) this.setAiContext(context, leaf);
+          }
+        };
+        let scrollRefresh;
+        const contentScrolled = event => {
+          const leaf = this.aiContentLeaf;
+          if (!leaf?.view?.contentEl?.contains(event.target)) return;
+          clearTimeout(scrollRefresh);
+          scrollRefresh = setTimeout(() => this.trackAiLeaf(leaf, false), 140);
+        };
+        const contentClicked = event => {
+          if (event.target?.closest?.(".pnx-chat, .modal-container")) return;
+          if (!event.target?.closest?.(".workspace-split.mod-root .workspace-tab-header, .workspace-leaf-content > .view-content")) return;
+          globalThis.requestAnimationFrame(() => {
+            const active = workspace.activeLeaf;
+            if (active?.view?.contentEl?.contains(event.target) || event.target.closest(".workspace-split.mod-root .workspace-tab-header")) {
+              this.trackAiLeaf(workspace.getMostRecentLeaf?.(workspace.rootSplit) || active);
+            }
+          });
+        };
+        document.addEventListener("selectionchange", selectionChanged);
+        document.addEventListener("scroll", contentScrolled, true);
+        document.addEventListener("pointerup", contentClicked, true);
+        this.register(() => {
+          clearTimeout(scrollRefresh);
+          document.removeEventListener("selectionchange", selectionChanged);
+          document.removeEventListener("scroll", contentScrolled, true);
+          document.removeEventListener("pointerup", contentClicked, true);
+          document.defaultView?.removeEventListener("pagehide", saveAiChats);
+        });
+      });
       this.addRibbonIcon(PINAKES_ICON_ID, "Pinakes 首页", () => this.activateHome());
       this.addCommand({ id: "open-home", name: "打开首页", callback: () => this.activateHome() });
       this.addCommand({ id: "search-home", name: "搜索论文与研究方向", hotkeys: [{ modifiers: ["Mod"], key: "K" }],
@@ -4737,7 +3354,7 @@ function createPlugin(obsidian) {
           return true;
         },
       });
-      this.addCommand({ id: "browse-papers", name: "刷一刷论文", callback: () => this.openBrowse() });
+      this.addCommand({ id: "browse-papers", name: "刷一刷论文", callback: () => this.openDiscovery() });
       this.noteCardActions = new Map();
       const refreshNoteCards = () => this.refreshNoteCardActions();
       for (const event of ["file-open", "active-leaf-change", "layout-change"])
@@ -4759,7 +3376,14 @@ function createPlugin(obsidian) {
       this.addCommand({ id: "open-paper-index", name: "打开论文分类索引", callback: () => this.openPaperIndex() });
       this.addCommand({ id: "create-paper-classification", name: "新建研究方向", callback: () => this.openPaperClassification() });
       this.addCommand({ id: "attach-current-library", name: "导入与导出", callback: () => this.openLibraryAttachment() });
-      this.addCommand({ id: "ai-guide", name: "AI 协作", callback: () => this.openAiGuide() });
+      this.addCommand({ id: "ai-guide", name: "高级：复制论文收录指令", callback: () => this.openAiGuide() });
+      this.addCommand({ id: "copy-paper-ai-task", name: "高级：复制当前论文的 AI 指令", checkCallback: checking => {
+        const path = this.browseModal?.file?.path || this.readAiContext()?.path;
+        if (!path || !["paper", "pdf"].includes(this.readAiContext()?.type)) return false;
+        if (!checking) this.openPaperAiTask(path);
+        return true;
+      } });
+      this.addCommand({ id: "ai-chat", name: "打开 AI 对话", callback: () => this.revealAiChat() });
       this.addCommand({ id: "check-library", name: "检查论文库", callback: () => this.openLibraryCheck() });
       this.addCommand({ id: "open-queue", name: "打开阅读队列", callback: () => this.activateLibrary("queue") });
       this.addCommand({ id: "recover-operations", name: "恢复未完成操作", callback: () => this.openRecovery() });
@@ -4773,9 +3397,15 @@ function createPlugin(obsidian) {
         const fm = this.app.metadataCache?.getFileCache(file)?.frontmatter || {};
         if ((fm.kind || kindOfPath(this.cachedSchema || DEFAULT_SCHEMA, file.path)) !== "paper") return;
         const state = typeof view.getState === "function" ? view.getState() : {};
-        const next = { path: file.path, title: fm.title || file.basename,
-          position: { kind: "markdown", state: { mode: state.mode || "preview", ...(Number.isFinite(state.scroll) ? { scroll: state.scroll } : {}) } } };
-        if (JSON.stringify(next) === JSON.stringify(this.nativeReading)) return;
+        const title = fm.title || file.basename;
+        const mode = state.mode || "preview";
+        const scroll = Number.isFinite(state.scroll) ? state.scroll : undefined;
+        const prev = this.nativeReading;
+        const prevState = prev?.position?.state;
+        if (prev && prev.path === file.path && prev.title === title &&
+            prevState?.mode === mode && prevState?.scroll === scroll) return;
+        const next = { path: file.path, title,
+          position: { kind: "markdown", state: { mode, ...(scroll !== undefined ? { scroll } : {}) } } };
         this.nativeReading = next;
         readingSession(this).remember(file.path, this.nativeReading.title, this.nativeReading.position).catch((error) => new Notice("阅读位置暂未保存：" + error.message));
       };
@@ -4789,12 +3419,21 @@ function createPlugin(obsidian) {
         const history = this.settings.readingHistory || [];
         if (history.some((entry) => entry.path === oldPath || entry.path.startsWith(oldPath + "/")))
           readingSession(this).rekey(oldPath, file.path).catch((error) => new Notice("阅读记录路径暂未保存：" + error.message));
+        const domains = this.settings.homeDomainOrder;
+        if (Array.isArray(domains) && domains.some(path => typeof path === "string" && (path === oldPath || path.startsWith(oldPath + "/")))) {
+          const order = domains.map(path => typeof path === "string" && (path === oldPath || path.startsWith(oldPath + "/"))
+            ? file.path + path.slice(oldPath.length) : path);
+          this.saveHomeDomainOrder(order).catch(error => new Notice("首页分类顺序暂未保存：" + error.message));
+        }
       }));
       this.register(() => { if (this.browseModal) this.browseModal.close(); });
       // 首次使用直接进入首页；恢复旧图谱工作区时也以首页作为研究入口。
       if (!this.settings.welcomed) {
+        let welcomeTimer = null;
+        this.register(() => { if (welcomeTimer) window.clearTimeout(welcomeTimer); });
         this.app.workspace.onLayoutReady(() => {
-          window.setTimeout(() => {
+          welcomeTimer = window.setTimeout(() => {
+            welcomeTimer = null;
             if (this.settings.welcomed) return;      // 弹窗前用户自己开过就不打扰
             this.activateHome();
           }, 1200);
@@ -4963,23 +3602,62 @@ function createPlugin(obsidian) {
 
     openBrowse(initialPath = null, resume = false, initialPosition = null, context = {}) {
       if (this.browseModal) return;
+      context = { mode: initialPath ? "library" : "shuffle", ...context };
       this.nativeReading = null;
+      const prior = { context: this.readAiContext(), leaf: this.aiContentLeaf };
       this.browseModal = new PaperCardModal(this.app, this, initialPath, resume, initialPosition, context);
+      this.browseModal.aiReturn = prior;
       this.browseModal.open();
       return this.browseModal;
     }
 
+    restoreAiAfterCard(card) {
+      if (!card.aiReturn || card.aiKeepContext) return;
+      const { leaf, context } = card.aiReturn;
+      this.setAiContext(this.contextFromLeaf(leaf) || context, leaf);
+    }
+
     async browseSchema() { this.cachedSchema = await libraryService(this).schema(); return this.cachedSchema; }
 
-    async openPaperNote(file, resume = false, cardPosition = null) {
+    async openSearchMatch(path, match, context = {}, kind = "paper") {
+      const file = this.app.vault.getAbstractFileByPath(path);
+      if (!(file instanceof TFile)) throw new Error("笔记已移动或删除，请重新搜索。");
+      if (kind === "paper" && !match) return this.openBrowse(path, false, null, { mode: "search", ...context });
+      const text = await this.app.vault.read(file);
+      const location = findSearchLine(text, match);
+      if (kind === "paper") {
+        if (!location) return this.openBrowse(path, false, null, { mode: "search", ...context });
+        const parsed = browseNoteSnapshot(text);
+        for (const name of ["overview", "notes"]) {
+          const section = parsed[name + "Section"];
+          if (section && location.offset >= section.start && location.offset < section.end)
+            return this.openBrowse(path, false, null, { mode: "search", ...context, searchTarget: { name, term: match.term } });
+        }
+      }
+      return this.openPaperNote(file, false, null, location ? match : null);
+    }
+
+    async openPaperNote(file, resume = false, cardPosition = null, match = null) {
       if (!file) throw new Error("笔记已移动或删除，请刷新列表。" );
       const saved = resume ? readingSession(this).position(file.path) : null;
       const leaf = this.app.workspace.getLeaf("tab");
-      await leaf.openFile(file, saved?.kind === "markdown" ? { state: saved.state } : undefined);
+      await leaf.openFile(file, match ? { state: { mode: "source" } }
+        : saved?.kind === "markdown" ? { state: saved.state } : undefined);
+      const editor = leaf.view?.editor;
+      if (match && editor) {
+        const position = findSearchLine(editor.getValue(), match);
+        if (position) {
+          const from = { line: position.line, ch: 0 };
+          const to = { line: position.line, ch: position.length };
+          editor.setSelection(from, to);
+          editor.scrollIntoView({ from, to }, true);
+        }
+      }
       this.refreshNoteCardActions();
       const cardAction = this.noteCardActions?.get(leaf.view);
       if (cardAction) cardAction.position = cardPosition;
       const fm = parseFrontmatter(await this.app.vault.read(file));
+      this.trackAiLeaf(leaf);
       const state = leaf.view && typeof leaf.view.getState === "function" ? leaf.view.getState() : {};
       const position = saved?.kind === "markdown" ? saved : { kind: "markdown", state: {
         mode: state.mode || "preview", ...(Number.isFinite(state.scroll) ? { scroll: state.scroll } : {}),
@@ -4989,18 +3667,26 @@ function createPlugin(obsidian) {
       return leaf;
     }
 
-    async browsePapers() {
-      const schema = await this.browseSchema();
-      const scan = schema.scan || DEFAULT_SCHEMA.scan;
-      const files = this.app.vault.getMarkdownFiles().filter((f) =>
-        !f.path.split("/").some((s) => (scan.skip_dirs || []).includes(s)) &&
-        !(scan.skip_files || []).includes(f.basename));
-      const papers = await Promise.all(files.map(async (file) => {
-        const fm = parseFrontmatter(await this.app.vault.read(file));
-        return { file, path: file.path, kind: fm.kind || kindOfPath(schema, file.path),
-          reading: fm.reading, importance: fm.importance };
-      }));
-      return papers.filter((p) => p.kind === "paper");
+    async paperDiscoveryInput() {
+      const state = await libraryService(this).snapshot({ reuseRecords: true });
+      return discoveryInput(state, await viewDirectionCatalog(this, state), this.app.vault);
+    }
+
+    async discoverInScope(scope) {
+      const home = await this.activateHome({ preserveCurrent: true });
+      home.selectDiscovery({ scope });
+      home.featured.scrollIntoView?.({ block: "nearest" });
+      home.featured.focus();
+    }
+
+    async openDiscovery() {
+      const home = await this.activateHome({ preserveCurrent: true });
+      if (home.featuredPath) return home.openDiscovery();
+      home.featured.focus();
+    }
+
+    refreshDiscoveryHome() {
+      for (const { view } of this.app.workspace.getLeavesOfType(HOME_VIEW_TYPE)) view.refresh().catch(console.warn);
     }
 
     async openPaperIndex() {
@@ -5013,13 +3699,19 @@ function createPlugin(obsidian) {
 
     async createPaperClassification(category, { reveal = true } = {}) {
       const result = await libraryService(this).createPaperClassification(category);
+      await this.ensureDirectionColor(result.dirName);
+      if (reveal) await this.refreshBrowseViews().catch(console.warn);
+      return result;
+    }
+
+    async ensureDirectionColor(dirName) {
       const adapter = this.app.vault.adapter;
       const graphPath = `${this.app.vault.configDir || ".obsidian"}/graph.json`;
       try {
         if (await adapter.exists(graphPath)) {
           const graph = JSON.parse(await adapter.read(graphPath));
           const groups = graph.colorGroups ||= [];
-          const query = `path:"${result.dirName}"`;
+          const query = `path:"${dirName}"`;
           if (!groups.some((group) => group.query === query)) {
             const used = groups.map((group) => group.color?.rgb).filter((color) => typeof color === "number").map(rgbIntToHex);
             const hex = pickGraphColor(used);
@@ -5030,10 +3722,6 @@ function createPlugin(obsidian) {
           }
         }
       } catch (_) { /* Graph appearance is optional; the indexes are already saved. */ }
-      if (reveal) {
-        try { await this.refreshBrowseViews(); } catch (_) { /* the indexes are already saved */ }
-      }
-      return result;
     }
 
     openResearchAction(entry, action) {
@@ -5042,10 +3730,58 @@ function createPlugin(obsidian) {
         libraryService(this), entry, action);
     }
 
-    openResearchNoteForm(kind, parentPath = "") {
+    async addPapersToTopic(path, paths) {
+      const result = await libraryService(this).addTopicPapers(path, paths);
+      if (result.added) this.offerUndo(`已为专题关联 ${result.added} 篇论文`, async () => {
+        await result.undo();
+        await this.refreshBrowseViews().catch(console.warn);
+      });
+      await this.refreshBrowseViews().catch(console.warn);
+    }
+
+    async openTopicForPapers(paths) {
+      const service = libraryService(this);
+      return openManagementDialog(this.app, managementDeps, "加入专题", async dialog => {
+        const { content, el, button, closeButton, close, isOpen } = dialog;
+        const state = await service.snapshot({ reuseRecords: true });
+        if (!isOpen()) return;
+        const row = el(content, "label", "pnx-field");
+        el(row, "span", "pnx-field-label", `为 ${paths.length} 篇论文选择专题`);
+        const select = el(row, "select", "pnx-form-input");
+        select.createEl("option", { text: "新建专题", attr: { value: "" } });
+        for (const node of state.index.nodes.values()) {
+          if (node.kind === "topic") {
+            const record = state.records.find(item => item.path === node.path);
+            if (record && !parseFrontmatter(record.content).archived)
+              select.createEl("option", { text: entityLabel(node), attr: { value: node.path } });
+          }
+        }
+        closeButton();
+        button(dialog.footerActions, "继续", async () => {
+          if (!select.value) {
+            close();
+            this.openResearchNoteForm("topic", "", { paperPaths: paths });
+            return;
+          }
+          const path = select.value;
+          await this.addPapersToTopic(path, paths);
+          close();
+        }, { primary: true });
+      });
+    }
+
+    openResearchNoteForm(kind, parentPath = "", seed = {}) {
       const modal = new Modal(this.app); styleModal(modal);
       modal.setTitle(kind === "topic" ? "新建专题" : "记录想法");
       const input = modal.contentEl.createEl("input", { type: "text", cls: "pnx-prompt-input", attr: { "aria-label": "名称", placeholder: kind === "topic" ? "想研究的问题" : "想法名称" } });
+      if (seed.paperPaths?.length) modal.contentEl.createDiv({ text: `关联 ${seed.paperPaths.length} 篇论文` });
+      let readingNotes;
+      if (kind === "idea" && seed.readingNotes?.trim()) {
+        const row = modal.contentEl.createEl("label", { cls: "pnx-field" });
+        row.createSpan({ text: "摘录阅读随记" });
+        readingNotes = row.createEl("textarea", { cls: "pnx-research-notes" });
+        readingNotes.value = seed.readingNotes.trim();
+      }
       const parentRow = modal.contentEl.createDiv({ cls: "pnx-form-row" });
       parentRow.createSpan({ cls: "pnx-form-key" }).setText("所属上级");
       const parentSelect = parentRow.createEl("select", { attr: { "aria-label": "所属上级" } });
@@ -5094,6 +3830,8 @@ function createPlugin(obsidian) {
           path = await libraryService(this).createResearchNote(kind, input.value, {
             parentPath: parentSelect.value,
             asPackage: pkgCheck.checked,
+            paperPaths: seed.paperPaths,
+            readingNotes: readingNotes?.value,
           });
         } catch (e) {
           error.setText(e.message);
@@ -5115,6 +3853,7 @@ function createPlugin(obsidian) {
         submit();
       });
       modal.open(); input.focus();
+      return modal;
     }
 
     async openPaperClassification(domainPath = "") {
@@ -5145,10 +3884,18 @@ function createPlugin(obsidian) {
 
     async refreshBrowseViews() {
       const workspace = this.app.workspace;
+      const graph = workspace.getLeavesOfType(VIEW_TYPE);
+      const home = workspace.getLeavesOfType(HOME_VIEW_TYPE);
+      const library = workspace.getLeavesOfType(LIBRARY_VIEW_TYPE);
+      if (!graph.length && !home.length && !library.length) return;
+      const version = (this.browseRefreshVersion || 0) + 1;
+      this.browseRefreshVersion = version;
+      const state = await libraryService(this).snapshot({ reuseRecords: true });
+      if (version !== this.browseRefreshVersion) return;
       await Promise.all([
-        ...workspace.getLeavesOfType(VIEW_TYPE).map(leaf => leaf.view.reindexAndRender?.()),
-        ...workspace.getLeavesOfType(HOME_VIEW_TYPE).map(leaf => leaf.view.refresh?.()),
-        ...workspace.getLeavesOfType(LIBRARY_VIEW_TYPE).map(leaf => leaf.view.refresh?.()),
+        ...graph.map(leaf => leaf.view.reindexAndRender?.(state)),
+        ...home.map(leaf => leaf.view.refresh?.(state)),
+        ...library.map(leaf => leaf.view.refresh?.(state)),
       ]);
     }
 
@@ -5189,6 +3936,7 @@ function createPlugin(obsidian) {
         else await leaf.view.refresh();
       }
       await this.app.workspace.revealLeaf(leaf);
+      this.trackAiLeaf(leaf);
       return leaf.view;
     }
 
@@ -5198,6 +3946,328 @@ function createPlugin(obsidian) {
 
     openAiGuide() {
       return openAiGuide(this, managementDeps, libraryService(this));
+    }
+
+    createAiClient() {
+      return createAiProvider(this.settings);
+    }
+
+    async aiConnectionVersion() {
+      return aiProviderVersion(this.settings);
+    }
+
+    openAiSettings() {
+      this.app.setting.open();
+      this.app.setting.openTabById(this.manifest.id);
+    }
+
+    confirmClearAiChats() {
+      const modal = new Modal(this.app);
+      styleModal(modal);
+      modal.setTitle("清除本库的 AI 对话");
+      modal.onOpen = () => {
+        modal.contentEl.createEl("p", { text: "所有对话、归档和未发送草稿都会删除。此操作无法撤销。" });
+        const actions = modal.contentEl.createDiv({ cls: "pnx-form-actions" });
+        actions.createEl("button", { text: "取消" }).addEventListener("click", () => modal.close());
+        actions.createEl("button", { text: "清除记录", cls: "mod-warning" }).addEventListener("click", () => {
+          try {
+            this.chatSessions.clear();
+            for (const { view } of this.app.workspace.getLeavesOfType(AI_CHAT_VIEW_TYPE)) {
+              if (view.session) view.showSession(this.chatSessions.get(view.context));
+            }
+            modal.close();
+            new Notice("已清除本库的 AI 对话记录。");
+          } catch (_) { new Notice("无法清除全部记录，请检查本地文件权限后重试。"); }
+        });
+      };
+      modal.open();
+    }
+
+    identifyAiFile(file) {
+      const fm = this.app.metadataCache?.getFileCache(file)?.frontmatter || {};
+      const title = fm.title || file.basename;
+      return { path: file.path, title: typeof title === "string" ? title : file.basename, basename: file.basename,
+        kind: fm.kind || kindOfPath(this.cachedSchema || DEFAULT_SCHEMA, file.path) };
+    }
+
+    contextFromLeaf(leaf) {
+      const view = leaf?.view;
+      const type = view?.getViewType?.();
+      if (type === HOME_VIEW_TYPE) return GENERAL;
+      if (type === LIBRARY_VIEW_TYPE) return libraryContext(view);
+      if (type === VIEW_TYPE) return nodeContext(view.index?.nodes.get(view.focused || view.selected));
+      if (type === "markdown" || type === "pdf") return fileContext(view, this.app, file => this.identifyAiFile(file)) || (view.file ? GENERAL : null);
+      return null;
+    }
+
+    setAiContext(context, leaf = null) {
+      if (!context) return;
+      this.aiContext = context;
+      this.aiContentLeaf = leaf;
+      const view = this.app.workspace.getLeavesOfType(AI_CHAT_VIEW_TYPE)[0]?.view;
+      if (view?.input) view.setContext(this.aiContext);
+    }
+
+    trackAiLeaf(leaf, interacted = true) {
+      if (!leaf || this.browseModal) return;
+      if (!interacted && leaf !== this.app.workspace.activeLeaf && leaf !== this.aiContentLeaf) return;
+      const context = this.contextFromLeaf(leaf);
+      if (context) this.setAiContext(context, leaf);
+    }
+
+    readAiContext() {
+      const card = this.browseModal;
+      if (card?.file) {
+        const selection = card.contentEl.ownerDocument?.getSelection?.();
+        const selected = selection?.anchorNode && card.contentEl.contains(selection.anchorNode) &&
+          card.contentEl.contains(selection.focusNode) ? selection.toString().trim().slice(0, 5000) : "";
+        return { ...nodeContext({ ...this.identifyAiFile(card.file), title: card.title?.textContent || card.file.basename, kind: "paper" }), selection: selected };
+      }
+      const workspace = this.app.workspace;
+      const leaf = this.aiContentLeaf || (!this.aiContext && (workspace.getMostRecentLeaf?.(workspace.rootSplit) || workspace.activeLeaf));
+      const refreshed = this.contextFromLeaf(leaf);
+      if (!refreshed) return this.aiContext || GENERAL;
+      const prior = this.aiContext;
+      const retainSelection = prior?.type === refreshed.type && prior.pdf === refreshed.pdf &&
+        contextKey(prior) === contextKey(refreshed) && this.app.workspace.activeLeaf !== this.aiContentLeaf;
+      return refreshed.selection || !retainSelection ? refreshed : { ...refreshed, selection: prior.selection, selectionPage: prior.selectionPage };
+    }
+
+    async buildAiTurn(context, question, attachments, previous, editTarget, { skill } = {}) {
+      const { vault } = this.app;
+      let plan;
+      let noteText;
+      const edit = wantsNoteEdit(context, question, skill);
+      if (edit) {
+        const target = editTarget || context;
+        const file = target.path && vault.getAbstractFileByPath(target.path);
+        const kind = file?.extension === "md" && this.identifyAiFile(file).kind;
+        if (!file || !["paper", "topic", "direction"].includes(kind))
+          throw new Error("请先打开要编辑的论文笔记、专题或方向综述。");
+        noteText = await vault.read(file);
+        plan = noteEditPlan({ ...target, type: target.type === "pdf" ? "pdf" : kind }, question, file, noteText);
+      }
+      const allowedAttachments = edit ? attachments.filter(item => item.type !== "idea") : attachments;
+      const prepared = await buildChatTurn({ service: libraryService(this), vault, parseFrontmatter }, context, question, allowedAttachments, previous);
+      if (allowedAttachments.length !== attachments.length)
+        prepared.warnings = [...(prepared.warnings || []), "私人想法摘录未用于此次正文修改。"];
+      if (["paper", "pdf"].includes(context.type) && (edit || wantsFullPaper(question) || skill?.requiresFullPdf)) {
+        const note = context.path && vault.getAbstractFileByPath(context.path);
+        const text = note?.extension === "md" ? edit && plan?.file === note ? noteText : await vault.read(note) : "";
+        const name = text && parseFrontmatter(text).pdf;
+        const path = context.pdf || (typeof name === "string" && name && !/[\\/]/.test(name) && posixDirname(note.path) + "/" + name);
+        const pdf = path && vault.getAbstractFileByPath(path);
+        if (pdf?.extension === "pdf") prepared.fullPdf = { path: pdf.path, title: context.title, file: pdf };
+      }
+      if (plan) prepared.editPlan = plan;
+      return prepared;
+    }
+
+    readAiFullPdf(descriptor) {
+      if (this.app.vault.getAbstractFileByPath(descriptor.path) !== descriptor.file)
+        throw new Error("关联 PDF 已移动或被替换，请重新确认资料范围。");
+      return indexPdf(this.app.vault, { path: descriptor.path, title: descriptor.title });
+    }
+
+    async getAiSkills() {
+      const custom = await loadCustomSkills(this.app.vault, obsidian.parseYaml);
+      return mergeSkills(custom);
+    }
+
+    capturePdfPageCanvas(pdfPath, page) {
+      try {
+        const leaves = this.app.workspace.getLeavesOfType?.("pdf") || [];
+        const leaf = leaves.find(item => item.view?.file?.path === pdfPath || item.getViewState?.()?.state?.file === pdfPath);
+        const container = leaf?.view?.contentEl;
+        const canvas = container?.querySelector?.(`.page[data-page-number="${page}"] canvas`);
+        if (!canvas || !canvas.width || !canvas.height) return null;
+        const maxWidth = 1400;
+        if (canvas.width > maxWidth && typeof document !== "undefined") {
+          const scaled = document.createElement("canvas");
+          const ratio = maxWidth / canvas.width;
+          scaled.width = maxWidth;
+          scaled.height = Math.round(canvas.height * ratio);
+          const ctx = scaled.getContext("2d");
+          if (ctx) {
+            ctx.drawImage(canvas, 0, 0, scaled.width, scaled.height);
+            return scaled.toDataURL("image/jpeg", 0.82);
+          }
+        }
+        return canvas.toDataURL("image/jpeg", 0.82);
+      } catch (_) {
+        return null;
+      }
+    }
+
+    renderAiPdfPageImage(pdfPath, page) {
+      return renderPdfPageImage(this.app.vault, pdfPath, page, {
+        captureDomCanvas: (targetPath, targetPage) => this.capturePdfPageCanvas(targetPath, targetPage),
+      });
+    }
+
+    async openPdfPage(pdfPath, page) {
+      const { vault, workspace } = this.app;
+      const pdf = pdfPath && vault.getAbstractFileByPath(pdfPath);
+      if (pdf?.extension !== "pdf") throw new Error("找不到对应的关联 PDF。");
+      const existing = workspace.getLeavesOfType("pdf")
+        .find(leaf => leaf.view?.file === pdf || leaf.getViewState?.()?.state?.file === pdf.path);
+      const leaf = existing || workspace.getLeaf("tab");
+      await leaf.openFile(pdf, { eState: { subpath: `#page=${page}` } });
+      await workspace.revealLeaf(leaf);
+      this.trackAiLeaf(leaf);
+    }
+
+    async openAiReadingPane(context, mode) {
+      const { vault, workspace } = this.app;
+      const note = context.path && vault.getAbstractFileByPath(context.path);
+      if (mode === "note") {
+        if (note?.extension !== "md") throw new Error("没有关联的论文笔记。");
+        const existing = workspace.getLeavesOfType("markdown").find(leaf => leaf.view?.file === note);
+        if (existing) {
+          await workspace.revealLeaf(existing);
+          this.trackAiLeaf(existing);
+          return;
+        }
+        return this.openPaperNote(note);
+      }
+      const name = !context.pdf && note?.extension === "md" && parseFrontmatter(await vault.read(note)).pdf;
+      const path = context.pdf || (typeof name === "string" && name && !/[\\/]/.test(name) && posixDirname(note.path) + "/" + name);
+      const pdf = path && vault.getAbstractFileByPath(path);
+      if (pdf?.extension !== "pdf") throw new Error("没有可打开的关联 PDF。");
+      const pdfLeaves = workspace.getLeavesOfType("pdf").filter(leaf => leaf.view?.file === pdf || leaf.getViewState?.()?.state?.file === pdf.path);
+      if (mode === "compare" && note?.extension === "md") {
+        let noteLeaf = workspace.getLeavesOfType("markdown").find(leaf => leaf.view?.file === note);
+        if (!noteLeaf) noteLeaf = await this.openPaperNote(note);
+        await workspace.revealLeaf(noteLeaf);
+        const available = noteLeaf.view?.contentEl?.getBoundingClientRect().width || 0;
+        const parallel = pdfLeaves.find(leaf => leaf.parent !== noteLeaf.parent);
+        if (parallel) {
+          await workspace.revealLeaf(parallel);
+          await workspace.revealLeaf(noteLeaf);
+          this.trackAiLeaf(noteLeaf);
+          return;
+        }
+        if (available >= 760 && workspace.createLeafBySplit) {
+          const raw = workspace.createLeafBySplit(noteLeaf, "vertical", true);
+          const previous = pdfLeaves[0]?.getViewState?.();
+          if (previous) await raw.setViewState(previous);
+          else await raw.openFile(pdf);
+          await workspace.revealLeaf(noteLeaf);
+          this.trackAiLeaf(noteLeaf);
+          return;
+        }
+      }
+      const raw = pdfLeaves[0] || workspace.getLeaf("tab");
+      if (pdfLeaves.length) await workspace.revealLeaf(raw);
+      else await raw.openFile(pdf);
+      this.trackAiLeaf(raw);
+    }
+
+    async pickAiEditTopic(onChoose) {
+      const state = await libraryService(this).snapshot({ reuseRecords: true });
+      const records = new Map(state.records.map(item => [item.path, item.content]));
+      const choices = [...state.index.nodes.values()].filter(node => node.kind === "topic" && !parseFrontmatter(records.get(node.path) || "").archived)
+        .map(node => ({ label: entityLabel(node), value: nodeContext(node) }));
+      if (!choices.length) throw new Error("暂时没有可更新的专题。");
+      new PickModal(this.app, "选择要更新的专题", choices, onChoose).open();
+    }
+
+    async showAiNoteEdit(turn, update) {
+      const { workspace } = this.app;
+      let leaf = workspace.getLeavesOfType(AI_EDIT_VIEW_TYPE).find(item => item.view.edit === turn.edit);
+      if (!leaf) {
+        const note = workspace.getLeavesOfType("markdown").find(item => item.view?.file === turn.edit.file);
+        if (note) await workspace.revealLeaf(note);
+        leaf = workspace.getLeaf("tab");
+        await leaf.setViewState({ type: AI_EDIT_VIEW_TYPE });
+      }
+      await workspace.revealLeaf(leaf);
+      leaf.view.showEdit(turn, update);
+    }
+
+    async listAiReferences(focusPath) {
+      const state = await libraryService(this).snapshot({ reuseRecords: true });
+      const records = new Map(state.records.map(item => [item.path, item.content]));
+      const recent = new Map((this.settings.readingHistory || []).map((item, i) => [item.path, i]));
+      const related = new Set(state.index.edges.filter(edge => REL_KEYS.includes(edge.type) && (edge.src === focusPath || edge.dst === focusPath))
+        .map(edge => edge.src === focusPath ? edge.dst : edge.src));
+      return [...state.index.nodes.values()]
+        .filter(node => ["paper", "direction"].includes(node.kind) ||
+          (node.kind === "topic" && !parseFrontmatter(records.get(node.path) || "").archived))
+        .map(node => ({ ...nodeContext(node), key: node.path, search: [node.basename, ...(node.authors || [])].join(" ") }))
+        .sort((a, b) => (recent.get(a.path) ?? Infinity) - (recent.get(b.path) ?? Infinity) ||
+          Number(related.has(b.path)) - Number(related.has(a.path)) || a.title.localeCompare(b.title));
+    }
+
+    async suggestAiRelatedPaper(path) {
+      const { index } = await libraryService(this).snapshot({ reuseRecords: true });
+      for (const edge of index.edges) {
+        if (!REL_KEYS.includes(edge.type) || (edge.src !== path && edge.dst !== path)) continue;
+        const other = index.nodes.get(edge.src === path ? edge.dst : edge.src);
+        if (other?.kind === "paper" && other.path !== path) return { ...nodeContext(other), key: other.path };
+      }
+    }
+
+    async openAiComparison(paths) {
+      const unique = [...new Set(paths)];
+      if (unique.length < 2 || unique.length > 12) throw new Error("请选择 2 到 12 篇论文进行对比。");
+      const state = await libraryService(this).snapshot({ reuseRecords: true });
+      const papers = unique.map(path => state.index.nodes.get(path));
+      if (papers.some(node => node?.kind !== "paper")) throw new Error("选中的论文已变更，请刷新列表。");
+      const chat = await this.revealAiChat();
+      chat?.comparePapers(papers.map(node => ({ ...nodeContext(node), key: node.path })));
+    }
+
+    saveAiReply(turn) {
+      return openSaveAiReply(this, turn, { Modal, Notice, styleModal }, libraryService(this));
+    }
+
+    async revealAiChat(directionPath) {
+      const { workspace } = this.app;
+      const next = typeof directionPath === "object" && directionPath ? directionPath :
+        typeof directionPath === "string" && directionPath ? (
+          this.aiContext?.path === directionPath ? this.readAiContext() :
+            { type: "direction", path: directionPath, title: this.directionCatalog?.byPath.get(directionPath)?.fullLabel ||
+              entityLabel({ basename: directionPath.split("/").pop().replace(/\.md$/, ""), kind: "direction" }) }) : this.readAiContext();
+      if (directionPath) this.setAiContext(next, typeof directionPath === "object" ? null : this.aiContentLeaf);
+      let leaf = workspace.getLeavesOfType(AI_CHAT_VIEW_TYPE)[0];
+      if (!leaf) {
+        this.pendingAiLeaf ||= (async () => {
+          const sidebar = workspace.getRightLeaf(false);
+          if (!sidebar) throw new Error("无法打开 AI 对话侧边栏。");
+          await sidebar.setViewState({ type: AI_CHAT_VIEW_TYPE });
+          return sidebar;
+        })();
+        try { leaf = await this.pendingAiLeaf; }
+        catch (error) { new Notice(error.message); return; }
+        finally { this.pendingAiLeaf = null; }
+      }
+      await workspace.revealLeaf(leaf);
+      const view = leaf.view;
+      view.setContext(next, Boolean(directionPath));
+      view.loadModels();
+      view.focusComposer();
+      if (!this.settings.aiPrivacySeen && typeof document !== "undefined") {
+        this.settings.aiPrivacySeen = true;
+        new Notice("发送消息时，当前公开资料和主动添加的内容可能交给远程模型处理。", 7000);
+        this.saveData(this.settings).catch(error => new Notice(error.message));
+      }
+      return view;
+    }
+
+    openAiChat(directionPath) { return this.revealAiChat(directionPath); }
+
+    async hasPaperAiChanges(path) {
+      const before = (this.settings.paperAiReview || []).find(item => item.path === path)?.review;
+      if (!before) return false;
+      const { review, classification } = await paperAiContext(this, libraryService(this), path,
+        { parseFrontmatter, browseNoteSnapshot, relationTypes: REL_KEYS });
+      return classification.mismatch || Object.entries(review).some(([key, value]) => key !== "personal" && key !== "version" && value !== before[key]) ||
+        Object.entries(before.personal || {}).some(([key, value]) => review.personal[key] !== value);
+    }
+
+    openPaperAiTask(path, review = false) {
+      return openPaperAiTask(this, { ...managementDeps, parseFrontmatter, browseNoteSnapshot, relationTypes: REL_KEYS }, libraryService(this), path, { review });
     }
 
     openLibraryCheck() {
@@ -5222,12 +4292,13 @@ function createPlugin(obsidian) {
 
     paperActions(path, options = {}) {
       const openNote = () => this.openPaperNote(this.app.vault.getAbstractFileByPath(path));
-      return [
-        ["打开完整笔记", "book-open", options.openNote || openNote],
-        ["编辑", "pencil", options.edit || (() => this.openBrowse(path, false, null, { mode: "library", editMetadata: true }))],
+      const shortcuts = options.card ? [] : [
+        ["打开完整笔记", "book-open", openNote],
         ["修改研究方向", "folder-input", () => this.openMovePaper(path)],
-        ["补充或替换 PDF", "file-plus", () => this.openPdfDialog(path)],
-        ["在文件夹中显示", "folder-open", () => this.app.showInFolder?.(path)],
+      ];
+      return [
+        ...shortcuts,
+        ["加入专题", "book-open", () => this.openTopicForPapers([path])],
         ["复制引用", "link", async () => {
           const file = this.app.vault.getAbstractFileByPath(path);
           if (!file) throw new Error("论文已移动或删除。");
@@ -5236,6 +4307,8 @@ function createPlugin(obsidian) {
           await navigator.clipboard.writeText(citation);
           new Notice("已复制引用");
         }],
+        ["在文件夹中显示", "folder-open", () => this.app.showInFolder?.(path)],
+        null,
         ["删除论文", "trash-2", options.remove || (() => this.openDeletePaper(path))],
       ];
     }
@@ -5270,21 +4343,47 @@ function createPlugin(obsidian) {
       });
     }
 
-    openDirectionMenu(event, dir) {
+    openDirectionMenu(event, dir, anchor) {
       return this.showMenu(event, [
         ["添加论文", "plus", () => new LibraryActions(this.app, this).openAddPaper({ directionPath: dir.path })],
         ["编辑", "pencil", () => this.openClassificationEdit(dir.path, "direction")],
         ["移到其他大类别", "folder-input", () => this.openDirectionMove(dir.path)],
         ["打开笔记", "file-text", () => this.openPaperNote(this.app.vault.getAbstractFileByPath(dir.path))],
-      ]);
+      ], anchor);
     }
 
-    openDomainMenu(event, domain) {
+    openDomainMenu(event, domain, anchor) {
       return this.showMenu(event, [
         ["编辑", "pencil", () => this.openClassificationEdit(domain.path, "domain")],
         ["新建研究方向", "plus", () => this.openPaperClassification(domain.path)],
         ["打开笔记", "file-text", () => this.openPaperNote(this.app.vault.getAbstractFileByPath(domain.path))],
-      ]);
+      ], anchor);
+    }
+
+    async saveClassificationColor(path, color) {
+      const { catalog } = await this.paperDiscoveryInput();
+      if (!(catalog.byDomain.has(path) || catalog.byPath.has(path)) || !/^#[a-f0-9]{6}$/i.test(color))
+        throw new Error("无法更新这个分类的颜色。");
+      const old = this.settings.nodeColors;
+      this.settings.nodeColors = { ...old, [path]: color };
+      try { await this.saveData(this.settings); }
+      catch (error) { this.settings.nodeColors = old; throw error; }
+      await this.refreshBrowseViews().catch(console.warn);
+    }
+
+    async saveClassificationName(file, title, original) {
+      if (!title || title.startsWith("【索引】")) throw new Error("请输入显示名称，省略「【索引】」前缀。");
+      if (!(file instanceof TFile) || this.app.vault.getAbstractFileByPath(file.path) !== file)
+        throw new Error("该分类已移动或删除。");
+      const scalar = "'" + title.replace(/'/g, "''") + "'";
+      await this.app.vault.process(file, text => {
+        if (parseFrontmatter(text).title !== original) throw new Error("名称已在别处更新，请重新打开编辑。");
+        if (splitFrontmatter(text)) return patchScalarField(text, "title", scalar);
+        const emptyFrontmatter = /^---\r?\n---(?:\r?\n|$)/u;
+        return `---\ntitle: ${scalar}\n---\n` + text.replace(emptyFrontmatter, "");
+      });
+      paperSearch(this).invalidate();
+      await this.refreshBrowseViews().catch(console.warn);
     }
 
     openClassificationEdit(path, kind) {
@@ -5321,17 +4420,8 @@ function createPlugin(obsidian) {
           if (title === initial) { close(); return; }
           const current = requireIndex();
           if (current !== file) throw new Error("索引文件已改变，请重新打开编辑。");
-          const scalar = "'" + title.replace(/'/g, "''") + "'";
-          await this.app.vault.process(current, text => {
-            if (parseFrontmatter(text).title !== original) throw new Error("名称已在别处更新，请重新打开编辑。");
-            if (splitFrontmatter(text)) return patchScalarField(text, "title", scalar);
-            const emptyFrontmatter = /^---\r?\n---(?:\r?\n|$)/u;
-            return `---\ntitle: ${scalar}\n---\n` + text.replace(emptyFrontmatter, "");
-          });
+          await this.saveClassificationName(current, title, original);
           close();
-          await this.refreshBrowseViews().catch(console.warn);
-          paperSearch(this).invalidate();
-          new Notice("已保存");
         }, { primary: true });
         input.addEventListener("keydown", event => {
           if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
@@ -5343,10 +4433,88 @@ function createPlugin(obsidian) {
       });
     }
 
+    offerUndo(message, undo) {
+      if (typeof document === "undefined") { new Notice(message); return; }
+      const content = document.createDocumentFragment();
+      const text = document.createElement("span");
+      text.textContent = message + " ";
+      const button = document.createElement("button");
+      button.textContent = "撤销";
+      content.append(text, button);
+      const notice = new Notice(content, 12000);
+      button.addEventListener("click", async () => {
+        if (button.disabled) return;
+        button.disabled = true;
+        try { await undo(); notice.hide?.(); }
+        catch (error) { new Notice(error.message); button.disabled = false; }
+      });
+    }
+
+    async movePapersDirect(paths, target, { afterMove = () => {} } = {}) {
+      const service = libraryService(this);
+      const results = await service.movePapers(paths, target, { requireUndo: true });
+      const moved = results.filter(result => result.ok && !result.skipped);
+      const failed = results.filter(result => !result.ok);
+      const pending = moved.map(result => result.undo);
+      if (pending.length) {
+        const directory = this.app.vault.getAbstractFileByPath(target);
+        const label = this.directionCatalog?.byPath.get(target)?.label || entityLabel({ kind: "direction", basename: directory?.basename || target });
+        this.offerUndo(`已将 ${moved.length} 篇论文移至「${label}」`, async () => {
+          const failures = [];
+          const restored = [];
+          for (const undo of [...pending]) {
+            try {
+              const value = await service.undoPaperMove(undo);
+              pending.splice(pending.indexOf(undo), 1);
+              restored.push({ ...value, path: undo.notePath });
+            } catch (error) { failures.push(error.message); }
+          }
+          await this.refreshBrowseViews().catch(console.warn);
+          await afterMove(restored);
+          if (failures.length) throw new Error(failures[0]);
+        });
+      }
+      await this.refreshBrowseViews().catch(console.warn);
+      await afterMove(moved);
+      if (failed.length) throw new Error(failed.length > 1 ? `${failed.length} 篇未完成。 ${failed[0].error}` : failed[0].error);
+      return moved;
+    }
+
+    async updatePaperTags(path, { add = [], remove } = {}) {
+      const file = this.app.vault.getAbstractFileByPath(path);
+      if (!(file instanceof TFile)) throw new Error("论文已移动或删除。");
+      if (add.some(tag => !/^[\p{L}\p{M}\p{N}_/-]+$/u.test(tag))) throw new Error("标签可以使用文字、数字、下划线、连字符和斜杠。");
+      let before, after;
+      const saved = await this.app.vault.process(file, text => {
+        before = readTags(text);
+        after = [...new Set([...before.filter(tag => tag !== remove), ...add])];
+        return before.join("\0") === after.join("\0") ? text : patchScalarField(text, "tags", JSON.stringify(after));
+      });
+      const refresh = async () => {
+        const service = libraryService(this);
+        paperSearch(this).invalidate();
+        await service.rebuildDirection(posixDirname(posixDirname(file.path)), { allowMissing: true });
+        await this.trackActivityFile(file);
+        await this.refreshBrowseViews().catch(console.warn);
+      };
+      if (before.join("\0") !== after.join("\0")) {
+        await refresh();
+        if (remove) this.offerUndo(`已移除「${remove}」`, async () => {
+          await this.app.vault.process(file, text => {
+            const tags = readTags(text);
+            return tags.includes(remove) ? text : patchScalarField(text, "tags", JSON.stringify([...tags, remove]));
+          });
+          await refresh();
+          this.browseModal?.refreshPaperTags(file);
+        });
+      }
+      return parseFrontmatter(saved).tags || [];
+    }
+
     async openMovePaper(path, target = "") {
       const service = libraryService(this);
       const state = await service.snapshot();
-      const catalog = directionCatalog(service, state);
+      const catalog = await viewDirectionCatalog(this, state);
       const node = state.index.nodes.get(path);
       if (!node || node.kind !== "paper") throw new Error("论文已移动或删除。");
       const modal = new Modal(this.app);
@@ -5385,10 +4553,9 @@ function createPlugin(obsidian) {
       return this.showMenu(event, [
         ["导入与导出", "package", () => this.openLibraryAttachment()],
         null,
-        ["AI 协作", "sparkles", () => this.openAiGuide()],
+        ["AI 对话", "message-square", () => this.openAiChat()],
         ["检查论文库", "clipboard-check", () => this.openLibraryCheck()],
         ["设置", "settings", () => { this.app.setting.open(); this.app.setting.openTabById(this.manifest.id); }],
-        ["检查资源", "folder-search", async () => { const actions = new LibraryActions(this.app, this); await actions.reindex(); actions.showUnreachable(); }],
         ["刷新首页", "refresh-cw", refresh],
         null,
         ["使用帮助", "circle-help", () => this.showWelcome()],
@@ -5424,7 +4591,7 @@ function createPlugin(obsidian) {
       modal.open(); return modal;
     }
 
-    async openPdfDialog(notePath) {
+    async openPdfDialog(notePath, selectedFromImport = null, onSaved) {
       const file = this.app.vault.getAbstractFileByPath(notePath);
       if (!file) { new Notice("笔记已移动或删除，请刷新列表。" ); return; }
       const fm = parseFrontmatter(await this.app.vault.read(file));
@@ -5433,26 +4600,46 @@ function createPlugin(obsidian) {
       modal.contentEl.createEl("p").setText(fm.pdf ? "新文件会替换当前关联的 PDF，旧文件会先备份。笔记中的原文入口会同步更新。" : "选择原文 PDF，保存后会复制到论文目录，并自动关联笔记中的原文入口。" );
       const input = modal.contentEl.createEl("input", { type: "file", attr: { accept: ".pdf,application/pdf", "aria-label": "选择原文 PDF" } });
       const status = modal.contentEl.createDiv({ cls: "pnx-form-error", attr: { role: "status", "aria-live": "polite" } });
+      const duplicates = modal.contentEl.createDiv({ cls: "pnx-add-duplicates" });
       const actions = modal.contentEl.createDiv({ cls: "pnx-form-actions" });
-      const apply = actions.createEl("button", { cls: "mod-cta" }); apply.setText(fm.pdf ? "备份并替换" : "保存 PDF");
+      const initialLabel = fm.pdf ? "备份并替换" : "保存 PDF";
+      const apply = actions.createEl("button", { cls: "mod-cta", text: initialLabel });
+      let selection = selectedFromImport;
+      let confirmedDuplicates = [];
+      if (selection) status.setText(selection.name);
+      input.addEventListener("change", () => {
+        selection = input.files?.[0];
+        confirmedDuplicates = [];
+        duplicates.empty();
+        apply.setText(initialLabel);
+        status.setText("");
+      });
       const cancel = actions.createEl("button"); cancel.setText("取消"); cancel.addEventListener("click", () => modal.close());
       let busy = false;
       const close = modal.close.bind(modal); modal.close = () => { if (!busy) close(); };
       apply.addEventListener("click", async () => {
-        const selected = input.files && input.files[0];
+        const selected = input.files?.[0] || selection;
         if (!selected) { status.setText("请先选择一份 PDF。"); return; }
         if (busy) return; busy = true; input.disabled = true; apply.disabled = true; cancel.disabled = true;
         status.setText("正在保存…");
+        duplicates.empty();
         try {
-          const result = await libraryService(this).replacePdf(notePath, selected);
+          const result = await libraryService(this).replacePdf(notePath, selected, { confirmedDuplicates });
           status.setText(result.warning || "PDF 已保存，笔记中的原文入口已更新。");
           const open = actions.createEl("button"); open.setText("打开 PDF");
           open.addEventListener("click", async () => { const pdf = this.app.vault.getAbstractFileByPath(result.pdfPath); if (pdf) await this.app.workspace.getLeaf("tab").openFile(pdf); });
-          try { await this.refreshBrowseViews(); }
+          try { await this.refreshBrowseViews(); await onSaved?.(); }
           catch (error) { status.setText(status.textContent + " 文件已保存，界面刷新失败，请重新打开页面。"); }
           cancel.setText("完成");
         } catch (error) {
           status.setText(error.message); input.disabled = false; apply.disabled = false; apply.setText("重试保存");
+          if (error.duplicates?.length) {
+            confirmedDuplicates = [...confirmedDuplicates, ...error.duplicates.map(item => item.path)];
+            apply.setText("仍然保存");
+            for (const item of error.duplicates) {
+              duplicates.createEl("button", { text: item.title }).addEventListener("click", () => this.openBrowse(item.path));
+            }
+          }
         } finally { busy = false; cancel.disabled = false; }
       });
       modal.open(); return modal;
@@ -5509,12 +4696,19 @@ function createPlugin(obsidian) {
       return modal;
     }
 
-    async activateHome() {
+    saveHomeDomainOrder(order) {
+      this.settings.homeDomainOrder = order;
+      this.homeDomainSave = (this.homeDomainSave || Promise.resolve())
+        .catch(() => {}).then(() => this.saveData(this.settings));
+      return this.homeDomainSave;
+    }
+
+    async activateHome({ preserveCurrent = false } = {}) {
       const { workspace } = this.app;
       let leaf = workspace.getLeavesOfType(HOME_VIEW_TYPE)[0];
       if (!leaf) {
         const active = workspace.activeLeaf;
-        leaf = active && active.view && [VIEW_TYPE, LIBRARY_VIEW_TYPE].includes(active.view.getViewType())
+        leaf = !preserveCurrent && active && active.view && [VIEW_TYPE, LIBRARY_VIEW_TYPE].includes(active.view.getViewType())
           ? active : workspace.getLeaf("tab");
         await leaf.setViewState({ type: HOME_VIEW_TYPE, active: true });
       } else {
@@ -5526,6 +4720,7 @@ function createPlugin(obsidian) {
       leaf.view.suppressFocusRefresh = true;
       try { await workspace.revealLeaf(leaf); }
       finally { leaf.view.suppressFocusRefresh = false; }
+      this.trackAiLeaf(leaf);
       // 查看首页也算完成首次引导，避免之后再次自动打开。
       if (!this.settings.welcomed) {
         this.settings.welcomed = true;
@@ -5540,6 +4735,7 @@ function createPlugin(obsidian) {
       if (existing.length) {
         await existing[0].loadIfDeferred?.();
         await workspace.revealLeaf(existing[0]);
+        this.trackAiLeaf(existing[0]);
         return;
       }
       const active = workspace.activeLeaf;
@@ -5658,5 +4854,6 @@ if (obsidian) {
     isContainerNode, isPaperContainer, patchPdfReference, hasReadableSection,
     splitFrontmatter, groupFields,
     posixDirname, baseName, dirOf, rgbIntToHex, truncate,
+    createObsidianVaultPort,
   };
 }
