@@ -1,113 +1,99 @@
 <div align="center">
 
-**简体中文 · [English](README.en.md)**
+<img src="docs/showcase/mark.svg" width="72" alt="">
 
 # Pinakes
 
-**在 Obsidian 里整理研究方向，一次读一篇论文。**
+**从读论文到做研究，让想法在你与 AI 之间长出来。**
 
-[![Obsidian Desktop](https://img.shields.io/badge/Obsidian-Desktop-705A92?style=flat-square&logo=obsidian&logoColor=white)](https://obsidian.md)
-[![Release](https://img.shields.io/github/v/release/iWuji/Pinakes?style=flat-square&color=577662)](https://github.com/iWuji/Pinakes/releases)
-[![Markdown](https://img.shields.io/badge/Storage-Markdown-B28763?style=flat-square)](#数据与网络)
+[下载 Mac 版](https://github.com/iWuji/Pinakes/releases/download/macos-0.1.0-alpha.2/Pinakes-0.1.0-alpha.2-macOS-arm64.dmg)　·　[安装 Obsidian 插件](#安装)　·　[iPhone 与 iPad](#在不同设备上继续研究)　·　[English](README.en.md)
 
-[安装](#安装) · [开始使用](#开始使用) · [AI 对话](#ai-对话) · [备份与分享](#备份与分享) · [操作演示](docs/demo.md)
+[![Pinakes 演示节选，从论文原文、AI 追问到研究提纲。点击下载 80 秒完整影片。](docs/showcase/preview.gif)](https://github.com/iWuji/Pinakes/raw/refs/heads/main/docs/showcase/Pinakes-Research.mp4)
+
+**[▶ 80 秒完整演示](https://github.com/iWuji/Pinakes/raw/refs/heads/main/docs/showcase/Pinakes-Research.mp4)**　·　[30 秒短片](https://github.com/iWuji/Pinakes/raw/refs/heads/main/docs/showcase/Pinakes-30s.mp4)　·　[分镜与论文来源](docs/demo.md)
 
 </div>
 
-Pinakes 是一款 Obsidian 桌面插件。把 PDF 拖进研究方向，每篇论文都有一份可直接编辑的 Markdown 笔记。想找某篇论文时可以搜索，拿不定主意时就点「刷一刷」。读到一半关掉窗口，下次还能接着读、接着问。
+Pinakes 是一个本地优先的研究工作区。读 PDF 时随手记下的问题，可以带进下一篇论文、下一次 AI 对话，最后写进自己的研究提纲。论文笔记、专题和想法都是可直接编辑的 Markdown 文件。**不接 AI、不开同步，也可以读论文、做批注、整理资料。**
 
-整理、阅读和记录都可以在本地完成。**AI 可选**，支持本机 Codex CLI 和 OpenAI 兼容 API。
+| 选择入口 | 使用场景 | 当前版本 |
+| --- | --- | --- |
+| **Mac 独立应用** | 打开就试读四篇经典论文，原文和笔记并排看 | [Apple Silicon 预览版](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.2) · macOS 13+，临时签名，未公证 |
+| **Obsidian 桌面插件** | 在已有的知识库中继续研究，沿用双链和编辑习惯 | [0.1.1](https://github.com/iWuji/Pinakes/releases/tag/0.1.1) · macOS、Windows、Linux |
+| **iPhone 与 iPad** | 在路上记下问题，在平板上读原文、做批注 | 开发中 · 尚无公开安装包 |
 
+## 一条批注，怎么变成自己的研究？
 
+> 给大语言模型同样多的可训练参数，把它们都放在输入端，还是分到每一层，哪种做法更适合写摘要？
 
-> 演示使用公开论文展示操作流程。本页介绍当前源码中的功能，已发布版本请以 [Releases](https://github.com/iWuji/Pinakes/releases) 的说明为准。
+打开 Mac 版的示例库，就能沿着演示里的两篇论文试一遍。
+
+### 01　把问题留在原文旁边
+
+从首页「刷一刷」挑一篇论文，或把自己的 PDF 拖进研究方向。打开 **Prefix-Tuning**，在方法图旁划出多层前缀的描述，写下「如果只改输入端呢？」。下次点这条批注，就能回到原文所在页。
+
+![Mac 双栏阅读界面，左边是带高亮的 Prefix-Tuning 原文与方法图，右边是中文 Markdown 笔记](docs/showcase/reader.png)
+
+读到难处，可以只翻译选中的段落，也可以整页对照。Mac 版提供联网、本机和 AI 翻译，译文缓存在本机。Apple 本机翻译需要 macOS 26。
+
+### 02　两篇论文的分数，能直接比吗？
+
+沿关系图谱找到 **Prompt Tuning**。它把一串可学习的向量放在输入端，正好回应了刚才的问题。把两篇论文放进同一份专题，保留各自的研究方向。
+
+这时最容易犯的错是直接比较分数。演示选取的两组结果，一组用 BART 做摘要，另一组用 T5 做语言理解。模型和任务都变了，单看分数无法判断参数放在哪里更好。
+
+### 03　让 AI 追问，自己判断
+
+在 Mac 对话框输入 `/` 选择科研技能，也可以直接问。试着按顺序提出这三个问题。
+
+| 你想弄清什么 | 可以这样问 |
+| --- | --- |
+| 原文到底说了什么 | “请指出两篇论文分别在哪一节定义可训练参数，附上原文依据。” |
+| 哪一步推理站不住 | “先别给我方案。一次只问一个问题，帮我找出这个比较里没控制住的变量。” |
+| 还缺什么证据 | “找用同一模型、同一数据集比较这两种方法的工作。区分只有摘要的线索和已核对的结果。” |
+
+看论文时可以直接输入 `/annotate 训练时哪些参数参与更新？`，逐条回到 PDF 核对，再勾选要保留的旁注。想系统梳理一篇论文，用 `/ingest` 让模型分批阅读可提取的全文并起草笔记。发送前请确认资料适合交给所选模型。
+
+**Deep Research** 可以联网检索文献，生成带来源的专题草稿。沿引用核对题录和原文，把值得精读的参考论文直接拖进论文库。检索结果可能只有摘要，引用仍需人工核实。
+
+### 04　把判断和理由一起留下来
+
+在 **Ideas** 里保留最初的问题，另开子想法记录不同解释。把「为什么放弃直接比分数」写进这条想法的研究记忆。下次讨论时，就能从「还要控制哪些变量」接着聊。
+
+往后，实验计划、观察结果和写作提纲可以放在同一条想法下。成稿时回看，哪些是论文结论、哪些是自己的推测、哪些还缺证据，一目了然。片中的实验是待验证的设计示例。
+
+## 在不同设备上继续研究
+
+<p align="center">
+  <img src="docs/showcase/ipad.png" width="49%" alt="iPad 开发版的侧栏、阅读队列和研究方向">
+  &nbsp;&nbsp;
+  <img src="docs/showcase/iphone.png" width="33%" alt="iPhone 开发版的全屏论文关系图谱">
+</p>
+
+**Mac** 适合集中整理和写作。**iPad** 用侧栏切换方向，留出大块空间看图表和标注原文。**iPhone** 可以翻阅队列、查看图谱、记下一闪而过的想法。上图为移动端开发版。
+
+- **按内容同步。** Mac 可通过共享文件夹、Git 或 GitHub 私有仓库同步。使用 Git 时，可把论文与笔记、专题调研、研究想法分别放进不同仓库，先预览变更再确认。
+- **原文单独管理。** Git 同步包含笔记和论文批注，PDF 原文、译文缓存、聊天记录和服务密钥文件不上传。换设备后需要另行补齐 PDF。笔记正文中的私人内容会随文件同步。
+- **按设备选择 AI。** Mac 和插件可用本机 Codex CLI 或 OpenAI 兼容 API。移动开发版通过 API 接入，不复用 Mac 的 Codex 登录。联网检索会发送查询词，模型服务可能收到问题、历史和所选资料。Mac 的 Codex 完全访问允许执行命令和改写库外文件，请谨慎开启。
 
 ## 安装
 
-适用于 macOS、Windows 和 Linux 上的 **Obsidian 桌面版 1.7.0+**。插件可独立运行，无需安装 Python 或其他社区插件。
+### Mac 独立应用
 
-1. 从 [GitHub Releases](https://github.com/iWuji/Pinakes/releases) 下载同一版本的 `main.js`、`manifest.json` 和 `styles.css`。
-2. 在要使用的 Obsidian 知识库中创建 `.obsidian/plugins/pinakes-explorer/`，把三个文件直接放入该目录。
-3. 重启 Obsidian，在「设置 → 第三方插件」中启用 **Pinakes**。点击左侧 Pinakes 图标，或在命令面板搜索「打开首页」。
+1. [下载 DMG](https://github.com/iWuji/Pinakes/releases/download/macos-0.1.0-alpha.2/Pinakes-0.1.0-alpha.2-macOS-arm64.dmg)，打开后将 Pinakes 拖到右侧「应用程序」文件夹。
+2. 从「应用程序」启动，选择试读示例库，或打开自己的研究库。预览期间建议先备份重要资料。
+3. 如果 macOS 提示无法验证开发者，请先核对[来源和 SHA-256](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.2)。确认信任后，可在「系统设置 → 隐私与安全性」选择「仍要打开」。[Apple 说明](https://support.apple.com/zh-cn/102445)
 
-**更新**时先停用插件，只替换上述三个文件，再重新启用。保留插件目录中的设置、草稿和聊天记录。
+### Obsidian 桌面插件
 
-想体验尚未发布的功能，可按[开发指南](docs/development.md)从源码构建。需要带模板和配套插件的独立新库，可查看[完整库安装说明](docs/installation.md)。
+1. 使用 Obsidian 桌面版 1.7.0 或更高版本。从[同一插件版本](https://github.com/iWuji/Pinakes/releases/tag/0.1.1)下载 [main.js](https://github.com/iWuji/Pinakes/releases/download/0.1.1/main.js)、[manifest.json](https://github.com/iWuji/Pinakes/releases/download/0.1.1/manifest.json) 和 [styles.css](https://github.com/iWuji/Pinakes/releases/download/0.1.1/styles.css)。
+2. 将三个文件放入知识库的 `.obsidian/plugins/pinakes-explorer/`，重启 Obsidian，在「设置 → 第三方插件」启用 Pinakes。
+3. 点击左侧图标打开首页。更新时先停用插件，只替换上述三个文件，保留个人设置和聊天记录。
 
-## 开始使用
-
-### 先建方向，再收论文
-
-在首页点「添加论文」。第一次可以新建一个大类别和研究方向，例如「数据分析 → 气候变化」。选择一篇或多篇 PDF，核对题录后保存。也可以用 DOI 或 arXiv 链接读取信息，暂时没有 PDF 时先建笔记。
-
-之后可以把 PDF 直接拖到目标方向。已有论文也能拖到另一个方向，移动后可撤销。想把不同方向的论文放在一起研究，就将它们加入同一个**专题**，保留原来的归属。
-
-### 从「刷一刷」挑出下一篇
-
-首页一次展示一篇论文，优先推荐未读内容。可以限定方向、看简介和标签，再决定「换一篇」还是「读这一篇」。错过了感兴趣的论文，点「上一篇」就能找回。首页和论文卡片共享浏览进度，换篇不会把论文标成已读。
-
-### 读原文，留下自己的判断
-
-| 想做什么 | 在哪里操作 |
-| --- | --- |
-| 快速理解论文 | 打开论文卡片读「整体综述」，展开「论文细节」查看方法和实验 |
-| 记录疑问 | 点击「阅读随记」直接写，或选中一段内容加入随记 |
-| 整理题录 | 在卡片上编辑标题、作者、会议和标签，点击星级或阅读状态直接修改 |
-| 找到相关工作 | 在关系图谱里查看和编辑改进、复用、竞争与结论分歧 |
-| 继续研究 | 从阅读队列接着读，把随记中的问题整理为研究想法 |
-
-## AI 对话
-
-在「设置 → Pinakes → AI 对话」中选择已配置的本机 **Codex CLI**，或填写 **OpenAI 兼容 API** 的地址、密钥和模型。完成连接检查后，打开论文，点「问 AI」。
-
-**对话跟着论文走。** 同一篇论文的卡片、Markdown 笔记和关联 PDF 共用对话。切换论文时，侧栏跟随最后操作的内容窗口。想对照另一篇原文又保留当前讨论，可以点图钉固定。对话和草稿默认保存在本机，重启后可以继续。
-
-直接提问即可。输入 `/` 选择技能，输入 `@` 搜索并加入其他论文、研究方向或专题。
-
-| 你可以这样试 | 用途 |
-| --- | --- |
-| `/速览` | 先判断这篇论文是否值得精读 |
-| `/精读 重点解释公式 4，逐一说明符号` | 拆解方法和实验 |
-| `/审稿 哪个结论缺少消融实验支持？` | 核对论文主张与证据 |
-| 选 `/对比`，用 `@` 加入另一篇论文 | 比较数据集、基线和指标，检查结果能否直接比较 |
-| `/完善 只补充论文细节中的实验部分，保留我的随记` | 生成可审阅的笔记修改建议 |
-
-**先核对，再写入。** 在「查看本轮资料」中检查摘录和页码。关联 PDF 的全文检索需要单次授权。收到笔记修改建议后，点「查看修改」核对原文、改动和依据，点「应用修改」才会写入。Pinakes 会保留本地备份。
-
-PDF 文字检索需要 Poppler 的 `pdftotext`，也可以手动加入选中文字。支持自定义 Markdown 技能，保存在库内的 `_pinakes/skills/`。详见[聊天技能](docs/guide.md#聊天技能)和[在对话中修改笔记](docs/guide.md#在对话中修改笔记)。
-
-<details>
-<summary>使用外部 AI agent 批量整理知识库</summary>
-
-在源码工作区，或已导入 AI 协作指南的知识库中，让具备文件读写与 PDF 阅读能力的 agent 先读 `AGENTS.md`，再交给它录入任务。
-
-```text
-ingest /path/to/paper.pdf
-```
-
-`ingest` 是外部 agent 的任务约定。也可在命令面板运行「高级：复制论文收录指令」，按[录入流程](docs/wiki-conventions.md#7-录入流程)查重、阅读原文、补全笔记、维护关系和校验索引。
-
-</details>
-
-## 备份与分享
-
-从首页「⋯ → 导入与导出」创建 `.pinakes.zip`。跨设备迁移时，将压缩包传到目标设备再导入。导入前可以查看差异，冲突默认保留本地文件。
-
-- **备份或迁移**可以包含 PDF、附件和 AI 协作指南。导出前请查看文件范围，尤其是混有其他笔记的知识库。
-- **分享论文**可选择单篇或整个方向，包含题录、综述和论文细节，排除私人随记和研究想法。PDF 需手动勾选。分享前请核对正文和附件。
-
-## 数据与网络
-
-- **本地文件**　论文、关系和阅读属性保存在 Markdown 中。停用插件后仍可打开笔记和 PDF。聊天记录位于插件目录的 `ai-chats/`，不随迁移包导出。卸载前请另行备份需要的插件数据。
-- **联网查询**　识别到 arXiv 编号时可向 arXiv 查询题录，主动读取 DOI 时会向 Crossref 查询。Pinakes 不收集遥测数据。
-- **模型服务**　发送消息时，所选服务可能收到问题、相关历史、笔记摘录和授权范围内的 PDF 文字或页面图像。临时对话关闭本地历史保存。API 密钥保存在本机插件设置中，请勿公开分享设置文件。
-
-更多细节见[隐私与本地数据](docs/privacy.md)和[迁移指南](docs/guide.md#同步打包与接入论文库)。
+插件可通过 `.pinakes.zip` 备份、迁移或分享选定资料。各端功能和版本独立，插件操作见[36 秒演示](docs/demo.md#obsidian)和[使用指南](docs/guide.md)。
 
 ## 文档与交流
 
-[使用指南](docs/guide.md) · [文档目录](docs/README.md) · [开发指南](docs/development.md) · [发布规范](docs/releasing.md) · [贡献指南](CONTRIBUTING.md)
+[Mac 使用与构建](https://github.com/iWuji/Pinakes/blob/macos-0.1.0-alpha.2/desktop/README.md) · [插件隐私说明](docs/privacy.md) · [知识库约定](docs/wiki-conventions.md) · [文档目录](docs/README.md) · [贡献指南](CONTRIBUTING.md) · [反馈问题](https://github.com/iWuji/Pinakes/issues)
 
-论文 Wiki 的组织方式参考了 Andrej Karpathy 的 [LLM Wiki](docs/llm-wiki.md)（[上游原文](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f)）。Pinakes 的论文结构和协作流程见[知识库约定](docs/wiki-conventions.md)。
-
-欢迎在 [Issues](https://github.com/iWuji/Pinakes/issues) 提交建议或报告问题。请附上 Obsidian 和 Pinakes 版本、操作系统与复现步骤，并隐去个人资料和密钥。
+知识库的组织方式参考了 Andrej Karpathy 的 [LLM Wiki](docs/llm-wiki.md)（[上游原文](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f)）。反馈问题时请注明客户端、版本、操作系统和复现步骤，并隐去私人笔记与密钥。
