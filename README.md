@@ -6,7 +6,7 @@
 
 **从读论文到做研究，让想法在你与 AI 之间长出来。**
 
-[让 AI 安装](#让-ai-安装)　·　[下载 Mac 版](https://github.com/iWuji/Pinakes/releases/download/macos-0.1.0-alpha.2/Pinakes-0.1.0-alpha.2-macOS-arm64.dmg)　·　[安装 Obsidian 插件](#安装)　·　[iPhone 与 iPad](#在不同设备上继续研究)　·　[English](README.en.md)
+[让 AI 安装](#让-ai-安装)　·　[下载 Mac 版](https://github.com/iWuji/Pinakes/releases/download/macos-0.1.0-alpha.3/Pinakes-0.1.0-alpha.3-macOS-arm64.dmg)　·　[安装 Obsidian 插件](#安装)　·　[iPhone 与 iPad](#在不同设备上继续研究)　·　[English](README.en.md)
 
 [![Pinakes 演示节选，从论文原文、AI 追问到研究提纲。点击下载 80 秒完整影片。](docs/showcase/preview.gif)](https://github.com/iWuji/Pinakes/raw/refs/heads/main/docs/showcase/Pinakes-Research.mp4)
 
@@ -18,8 +18,8 @@ Pinakes 是一个本地优先的研究工作区。读 PDF 时随手记下的问�
 
 | 选择入口 | 使用场景 | 当前版本 |
 | --- | --- | --- |
-| **Mac 独立应用** | 打开就试读四篇经典论文，原文和笔记并排看 | [Apple Silicon 预览版](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.2) · macOS 13+，临时签名，未公证 |
-| **Obsidian 桌面插件** | 在已有的知识库中继续研究，沿用双链和编辑习惯 | [0.1.1](https://github.com/iWuji/Pinakes/releases/tag/0.1.1) · macOS、Windows、Linux |
+| **Mac 独立应用** | 打开就试读四篇经典论文，原文和笔记并排看 | [Apple Silicon 预览版](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.3) · macOS 13+，临时签名，未公证 |
+| **Obsidian 桌面插件** | 在已有的知识库中继续研究，沿用双链和编辑习惯 | [0.1.2](https://github.com/iWuji/Pinakes/releases/tag/0.1.2) · macOS、Windows、Linux |
 | **iPhone 与 iPad** | 在路上记下问题，在平板上读原文、做批注 | 开发中 · 尚无公开安装包 |
 
 ## 让 AI 安装
@@ -84,24 +84,31 @@ Pinakes 是一个本地优先的研究工作区。读 PDF 时随手记下的问�
 - **原文单独管理。** Git 同步包含笔记和论文批注，PDF 原文、译文缓存、聊天记录和服务密钥文件不上传。换设备后需要另行补齐 PDF。笔记正文中的私人内容会随文件同步。
 - **按设备选择 AI。** Mac 和插件可用本机 Codex CLI 或 OpenAI 兼容 API。移动开发版通过 API 接入，不复用 Mac 的 Codex 登录。联网检索会发送查询词，模型服务可能收到问题、历史和所选资料。Mac 的 Codex 完全访问允许执行命令和改写库外文件，请谨慎开启。
 
+## 如何更新
+
+- **Mac** · 从 0.1.0-alpha.3 起，在菜单「Pinakes → 检查更新…」中确认下载，校验通过后重启。请将 Pinakes.app 放在「应用程序」内。预览版未公证，系统可能再次要求确认。
+- **Obsidian** · 从 0.1.2 起，在「设置 → Pinakes」点「检查更新」，选中新版后重启 Obsidian。GitHub 手动安装版只备份和替换三个插件文件，保留设置和对话。
+
+更早版本需要先按下方说明手动升级一次。每日检查默认关闭，开启后只向 GitHub 查询公开版本，不发送库内容，也不会自动安装。
+
 ## 安装
 
 ### Mac 独立应用
 
-1. [下载 DMG](https://github.com/iWuji/Pinakes/releases/download/macos-0.1.0-alpha.2/Pinakes-0.1.0-alpha.2-macOS-arm64.dmg)，打开后将 Pinakes 拖到右侧「应用程序」文件夹。
+1. [下载 DMG](https://github.com/iWuji/Pinakes/releases/download/macos-0.1.0-alpha.3/Pinakes-0.1.0-alpha.3-macOS-arm64.dmg)，打开后将 Pinakes 拖到右侧「应用程序」文件夹。
 2. 从「应用程序」启动，选择试读示例库，或打开自己的研究库。预览期间建议先备份重要资料。
-3. 如果 macOS 提示无法验证开发者，请先核对[来源和 SHA-256](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.2)。确认信任后，可在「系统设置 → 隐私与安全性」选择「仍要打开」。[Apple 说明](https://support.apple.com/zh-cn/102445)
+3. 如果 macOS 提示无法验证开发者，请先核对[来源和 SHA-256](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.3)。确认信任后，可在「系统设置 → 隐私与安全性」选择「仍要打开」。[Apple 说明](https://support.apple.com/zh-cn/102445)
 
 ### Obsidian 桌面插件
 
-1. 使用 Obsidian 桌面版 1.7.0 或更高版本。从[同一插件版本](https://github.com/iWuji/Pinakes/releases/tag/0.1.1)下载 [main.js](https://github.com/iWuji/Pinakes/releases/download/0.1.1/main.js)、[manifest.json](https://github.com/iWuji/Pinakes/releases/download/0.1.1/manifest.json) 和 [styles.css](https://github.com/iWuji/Pinakes/releases/download/0.1.1/styles.css)。
+1. 使用 Obsidian 桌面版 1.7.0 或更高版本。从[同一插件版本](https://github.com/iWuji/Pinakes/releases/tag/0.1.2)下载 [main.js](https://github.com/iWuji/Pinakes/releases/download/0.1.2/main.js)、[manifest.json](https://github.com/iWuji/Pinakes/releases/download/0.1.2/manifest.json) 和 [styles.css](https://github.com/iWuji/Pinakes/releases/download/0.1.2/styles.css)。
 2. 将三个文件放入知识库的 `.obsidian/plugins/pinakes-explorer/`，重启 Obsidian，在「设置 → 第三方插件」启用 Pinakes。
-3. 点击左侧图标打开首页。更新时先停用插件，只替换上述三个文件，保留个人设置和聊天记录。
+3. 点击左侧图标打开首页。手动更新时先停用插件，只替换上述三个文件，保留个人设置和聊天记录。
 
 插件可通过 `.pinakes.zip` 备份、迁移或分享选定资料。各端功能和版本独立，插件操作见[36 秒演示](docs/demo.md#obsidian)和[使用指南](docs/guide.md)。
 
 ## 文档与交流
 
-[Mac 使用与构建](https://github.com/iWuji/Pinakes/blob/macos-0.1.0-alpha.2/desktop/README.md) · [插件隐私说明](docs/privacy.md) · [知识库约定](docs/wiki-conventions.md) · [文档目录](docs/README.md) · [贡献指南](CONTRIBUTING.md) · [反馈问题](https://github.com/iWuji/Pinakes/issues)
+[Mac 使用与构建](https://github.com/iWuji/Pinakes/blob/macos-0.1.0-alpha.3/desktop/README.md) · [插件隐私说明](docs/privacy.md) · [知识库约定](docs/wiki-conventions.md) · [文档目录](docs/README.md) · [贡献指南](CONTRIBUTING.md) · [反馈问题](https://github.com/iWuji/Pinakes/issues)
 
 知识库的组织方式参考了 Andrej Karpathy 的 [LLM Wiki](docs/llm-wiki.md)（[上游原文](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f)）。反馈问题时请注明客户端、版本、操作系统和复现步骤，并隐去私人笔记与密钥。
