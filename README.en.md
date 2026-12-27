@@ -6,7 +6,7 @@
 
 **From reading papers to doing research. Where thoughts grow together.**
 
-[Download for Mac](https://github.com/iWuji/Pinakes/releases/download/macos-0.1.0-alpha.2/Pinakes-0.1.0-alpha.2-macOS-arm64.dmg) · [Install the Obsidian plugin](#installation) · [iPhone & iPad](#continue-on-another-device) · [简体中文](README.md)
+[Install with AI](#install-with-ai) · [Download for Mac](https://github.com/iWuji/Pinakes/releases/download/macos-0.1.0-alpha.2/Pinakes-0.1.0-alpha.2-macOS-arm64.dmg) · [Install the Obsidian plugin](#installation) · [iPhone & iPad](#continue-on-another-device) · [简体中文](README.md)
 
 [![A question about a paper leads to a conversation with AI and a research outline. Download the full film.](docs/showcase/preview.gif)](https://github.com/iWuji/Pinakes/raw/refs/heads/main/docs/showcase/Pinakes-Research.mp4)
 
@@ -21,6 +21,14 @@ Pinakes is a local-first research workspace. A question in the margin of a PDF c
 | **Mac app** | Try four sample papers and read PDFs beside your notes | [Apple Silicon preview](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.2) · macOS 13+, ad-hoc signed, not notarized |
 | **Obsidian desktop plugin** | Work in your existing vault with familiar links and editing tools | [0.1.1](https://github.com/iWuji/Pinakes/releases/tag/0.1.1) · macOS, Windows, Linux |
 | **iPhone & iPad** | Capture questions on the go and annotate papers on a tablet | In development · no public build yet |
+
+## Install with AI
+
+Copy this into an assistant that can operate your computer, such as Codex. On supported Macs it chooses the standalone preview. For the plugin, add “Obsidian plugin only.”
+
+```text
+Verify and install Pinakes for my computer using https://raw.githubusercontent.com/iWuji/Pinakes/main/docs/ai-install.md
+```
 
 ## How does a margin note become a research question?
 

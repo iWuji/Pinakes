@@ -6,7 +6,7 @@
 
 **从读论文到做研究，让想法在你与 AI 之间长出来。**
 
-[下载 Mac 版](https://github.com/iWuji/Pinakes/releases/download/macos-0.1.0-alpha.2/Pinakes-0.1.0-alpha.2-macOS-arm64.dmg)　·　[安装 Obsidian 插件](#安装)　·　[iPhone 与 iPad](#在不同设备上继续研究)　·　[English](README.en.md)
+[让 AI 安装](#让-ai-安装)　·　[下载 Mac 版](https://github.com/iWuji/Pinakes/releases/download/macos-0.1.0-alpha.2/Pinakes-0.1.0-alpha.2-macOS-arm64.dmg)　·　[安装 Obsidian 插件](#安装)　·　[iPhone 与 iPad](#在不同设备上继续研究)　·　[English](README.en.md)
 
 [![Pinakes 演示节选，从论文原文、AI 追问到研究提纲。点击下载 80 秒完整影片。](docs/showcase/preview.gif)](https://github.com/iWuji/Pinakes/raw/refs/heads/main/docs/showcase/Pinakes-Research.mp4)
 
@@ -21,6 +21,14 @@ Pinakes 是一个本地优先的研究工作区。读 PDF 时随手记下的问�
 | **Mac 独立应用** | 打开就试读四篇经典论文，原文和笔记并排看 | [Apple Silicon 预览版](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.2) · macOS 13+，临时签名，未公证 |
 | **Obsidian 桌面插件** | 在已有的知识库中继续研究，沿用双链和编辑习惯 | [0.1.1](https://github.com/iWuji/Pinakes/releases/tag/0.1.1) · macOS、Windows、Linux |
 | **iPhone 与 iPad** | 在路上记下问题，在平板上读原文、做批注 | 开发中 · 尚无公开安装包 |
+
+## 让 AI 安装
+
+复制下面这句话，发给能操作你电脑的 AI 助手（如 Codex）。M 系列 Mac 优先安装独立预览版。要装插件，在句末加上「只装 Obsidian 插件」。
+
+```text
+请帮我安装 Pinakes，按这份指南选择版本并校验下载文件 https://raw.githubusercontent.com/iWuji/Pinakes/main/docs/ai-install.md
+```
 
 ## 一条批注，怎么变成自己的研究？
 
