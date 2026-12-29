@@ -8,7 +8,7 @@
 
 让思想在你与AI之间生长。
 
-[下载 Mac 预览版](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.6)　·　[让 AI 安装](#让-ai-安装)　·　[Obsidian 插件](#obsidian-桌面插件)　·　[移动端](#在不同设备上继续研究)　·　[English](README.en.md)
+[下载 Mac 预览版](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.7)　·　[让 AI 安装](#让-ai-安装)　·　[Obsidian 插件](#obsidian-桌面插件)　·　[移动端](#在不同设备上继续研究)　·　[English](README.en.md)
 
 [![Pinakes 桌面版演示，科研、工作与 AI 协作，点击观看完整版](docs/showcase/desktop-preview.gif)](docs/showcase/Pinakes-Desktop.mp4?raw=true)
 
@@ -23,7 +23,7 @@ Pinakes 是一款本地优先的 AI 原生桌面应用，提供**科研和工作
 - **AI 协作**　把资料拖进侧栏，或选中一段文字、一格表格直接评论。核对差异，再决定是否写回。
 - **自定义应用**　在工作库告诉 AI 需要哪些字段和视图，预览配置，确认安装后直接使用。
 
-> [Mac alpha.6](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.6) 已包含科研库、工作库、自定义应用和多轮评论修改。视频使用示例库和预设 AI 回复。移动端仍在开发。
+> [Mac alpha.7](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.7) 已包含科研库、工作库、自定义应用和多轮评论修改。视频使用示例库和预设 AI 回复。移动端仍在开发。
 
 [Obsidian 插件源码](https://github.com/iWuji/Pinakes/tree/obsidian) · [Desktop 扩展示例](desktop/extensions)
 
@@ -82,15 +82,18 @@ AI 对话可以生成无代码扩展。含 JavaScript 的应用需从本地导�
 
 ### 哪些内容会发给 AI？
 
-- **按需接入。** 在设置中连接本机 Codex CLI 或 OpenAI 兼容 API。使用 AI 功能需要可用的模型服务。未配置时仍能管理本地资料。
+- **按需接入。** 在设置中连接本机 Codex CLI 或 OpenAI 兼容 API。在「设置 → AI 对话」可以一键复制 Codex 配置命令，检查后粘贴到终端运行。使用 AI 功能需要可用的模型服务。未配置时仍能管理本地资料。
 - **普通对话。** 发送前检查输入框附近的资料范围。模型可能收到问题、相关历史和资料节选。整篇解析会发送可提取的论文文字，联网检索会发送查询词。
 - **按评论修改。** 发送当前 AI 草稿、选中的引文和评论。普通输入框里未发出的问题会保留。移除最后一条评论或收到新稿后，即可继续原来的提问。
 - **完全访问。** 启用后，Codex 可以运行命令、联网并读写库外文件。按评论修改使用独立请求，不启用完全访问。
 
+macOS 26 及以上的新用户默认使用系统翻译。也可在「设置 → 翻译 → 本机翻译」中一键部署 LibreTranslate。应用优先复用现有服务和 Python 3.11，支持卸载本机组件。
+
 ## 在不同设备上继续研究
 
-Mac 可通过 Git、GitHub 或共享文件夹同步。新设备先建立相同模板的空库，连接对应位置，预览变更后再确认。科研库和工作库请使用不同的同步位置。
+Mac 可通过 Git、GitHub 或共享文件夹同步。在新 Mac 的欢迎页点击「从其他设备同步」，选择科研库或工作库及本机空文件夹，连接原同步位置，预览后确认。科研库和工作库请使用不同的同步位置。
 
+- **研究记录**在 Git 和 GitHub 中默认关闭。个人换机时先更新两端，在原设备勾选「同步研究记录」并确认上传，再在新设备开启，即可合并研究足迹、最近阅读和新增日期。共享文件夹整库同步包含这些记录，请使用个人专用目录。关闭开关不会删除已合并的数据或 Git 历史，笔记中的阅读状态仍随正文同步。
 - **科研库**可同步笔记和论文批注。使用 Git 时可将论文、专题和想法分到不同仓库。PDF 原文需要另行传输。
 - **工作库**同步选定目录里的 Markdown 文件，附件请另行备份。聊天记录和服务密钥文件不随知识库同步。正文和批注里的私人内容会随文件传输，请核对仓库的可见性。
 - **iPhone 和 iPad** 的科研阅读应用仍在开发。工作模板目前面向 Mac。
@@ -99,7 +102,7 @@ Mac 可通过 Git、GitHub 或共享文件夹同步。新设备先建立相同�
 
 ### Mac 独立应用
 
-1. 使用 Apple Silicon（M 系列）Mac 和 macOS 13 或更高版本。从 [Mac 预览版发布页](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.6)下载 DMG 并核对 SHA-256。无需安装 Obsidian。
+1. 使用 Apple Silicon（M 系列）Mac 和 macOS 13 或更高版本。从 [Mac 预览版发布页](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.7)下载 DMG 并核对 SHA-256。无需安装 Obsidian。
 2. 退出旧版，打开 DMG，把 Pinakes 拖到「应用程序」。首次使用可先试读示例库。打开自己的资料前建议备份。
 3. 预览版使用临时签名，尚未通过 Apple 公证。如果系统无法验证开发者，确认来源和校验值后参考 [Apple 说明](https://support.apple.com/zh-cn/102445)。如提示文件损坏或含恶意软件，请停止安装。
 
@@ -125,7 +128,7 @@ Mac 从 alpha.3 起可在「Pinakes → 检查更新…」确认下载并重启�
 
 ## 仓库导航
 
-[`main` 分支](https://github.com/iWuji/Pinakes/tree/main) 是 Pinakes 的统一产品入口，包含产品演示、安装指南和 [Desktop 扩展开发包](desktop/extensions)。macOS 独立应用通过 [Releases](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.6) 分发，主程序源码未开源。
+[`main` 分支](https://github.com/iWuji/Pinakes/tree/main) 是 Pinakes 的统一产品入口，包含产品演示、安装指南和 [Desktop 扩展开发包](desktop/extensions)。macOS 独立应用通过 [Releases](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.7) 分发，主程序源码未开源。
 
 Obsidian 插件开源，源码、测试、空库模板和发布流程均在 [`obsidian` 分支](https://github.com/iWuji/Pinakes/tree/obsidian)。开发和提交插件改动时请选择该分支。只想使用插件，直接[下载发行文件](https://github.com/iWuji/Pinakes/releases/tag/0.1.3)即可。
 

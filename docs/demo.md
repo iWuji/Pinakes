@@ -4,7 +4,7 @@
 
 [![Pinakes 科研与工作两大模块和 AI 侧栏](showcase/desktop-preview.gif)](showcase/Pinakes-Desktop.mp4?raw=true)
 
-画面来自 Mac 开发版与示例库，包含工作区全景与操作特写。工作库、自定义应用和多轮评论修改已包含在 Mac alpha.6。移动端仍在开发。AI 回复为预设示例，研究与工作数据用于说明操作。
+画面来自 Mac 开发版与示例库，包含工作区全景与操作特写。工作库、自定义应用和多轮评论修改已包含在 Mac alpha.7。移动端仍在开发。AI 回复为预设示例，研究与工作数据用于说明操作。
 
 | 时间 | 交互 |
 | --- | --- |
@@ -31,7 +31,7 @@
 
 ## 跟着影片试一次
 
-[Mac 预览版](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.6)的示例库已收录两篇主角论文。打开 **Prefix-Tuning** 和 **The Power of Scale for Parameter-Efficient Prompt Tuning**，从一个问题开始。
+[Mac 预览版](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.7)的示例库已收录两篇主角论文。打开 **Prefix-Tuning** 和 **The Power of Scale for Parameter-Efficient Prompt Tuning**，从一个问题开始。
 
 | 时间 | 画面 | 你可以试试 |
 | --- | --- | --- |
