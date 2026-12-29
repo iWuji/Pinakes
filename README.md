@@ -123,6 +123,12 @@ Mac 可通过 Git、GitHub 或共享文件夹同步。新设备先建立相同�
 
 Mac 从 alpha.3 起可在「Pinakes → 检查更新…」确认下载并重启。Obsidian 插件从 0.1.2 起可在「设置 → Pinakes」检查更新。手动升级插件时，先停用插件，只替换上述三个文件，保留个人设置与对话。
 
+## 仓库导航
+
+[`main` 分支](https://github.com/iWuji/Pinakes/tree/main) 是 Pinakes 的统一产品入口，包含产品演示、安装指南和 [Desktop 扩展开发包](desktop/extensions)。macOS 独立应用通过 [Releases](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.6) 分发，主程序源码未开源。
+
+Obsidian 插件开源，源码、测试、空库模板和发布流程均在 [`obsidian` 分支](https://github.com/iWuji/Pinakes/tree/obsidian)。开发和提交插件改动时请选择该分支。只想使用插件，直接[下载发行文件](https://github.com/iWuji/Pinakes/releases/tag/0.1.3)即可。
+
 ## 文档与交流
 
 [文档目录](docs/README.md) · [开发指南](https://github.com/iWuji/Pinakes/blob/obsidian/docs/development.md) · [贡献指南](https://github.com/iWuji/Pinakes/blob/obsidian/CONTRIBUTING.md) · [反馈问题](https://github.com/iWuji/Pinakes/issues)
@@ -133,4 +139,4 @@ Mac 从 alpha.3 起可在「Pinakes → 检查更新…」确认下载并重启�
 
 ---
 
-<p align="center"><strong>Where thoughts grow together.</strong></p>
+<p align="center">Pinakes——<strong>Where thoughts grow together.</strong></p>

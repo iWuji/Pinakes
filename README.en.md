@@ -104,7 +104,13 @@ Older versions need one manual update using the instructions below. Only a manua
 2. Put the three files in `.obsidian/plugins/pinakes-explorer/` inside your vault. Restart Obsidian and enable Pinakes under Settings → Community plugins.
 3. Open Pinakes from the ribbon. To update manually, disable the plugin and replace just those three files to keep your settings and conversations.
 
-The plugin uses `.pinakes.zip` for backups, migration, and selective sharing. Features vary by client. See the [36-second plugin walkthrough](docs/demo.md#english-walkthrough) and [user guide](https://github.com/iWuji/Pinakes/blob/obsidian/docs/guide.md).
+The plugin uses `.pinakes.zip` for backups, migration, and selective sharing. Features vary by client. See the [plugin walkthrough](docs/demo.md#english-walkthrough) and [user guide](https://github.com/iWuji/Pinakes/blob/obsidian/docs/guide.md).
+
+## Repository guide
+
+The [`main` branch](https://github.com/iWuji/Pinakes/tree/main) is the Pinakes product home, with demos, installation guides and the [Desktop extension SDK](desktop/extensions). The standalone macOS app is distributed via [Releases](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.6). Its core source is private.
+
+The [`obsidian` branch](https://github.com/iWuji/Pinakes/tree/obsidian) hosts the open-source plugin, tests, starter vault and release workflows. Target that branch for plugin contributions. To install the plugin, [download the release files](https://github.com/iWuji/Pinakes/releases/tag/0.1.3).
 
 ## Documentation and feedback
 
@@ -114,4 +120,4 @@ Most guides are in Chinese. The library structure draws on Andrej Karpathy’s [
 
 ---
 
-<p align="center"><strong>Where thoughts grow together.</strong></p>
+<p align="center">Pinakes——<strong>Where thoughts grow together.</strong></p>
