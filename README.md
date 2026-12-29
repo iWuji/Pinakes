@@ -4,111 +4,131 @@
 
 # Pinakes
 
-**从读论文到做研究，让想法在你与 AI 之间长出来。**
+**Your knowledge, experience, and intelligence.**
 
-[让 AI 安装](#让-ai-安装)　·　[下载 Mac 版](https://github.com/iWuji/Pinakes/releases/download/macos-0.1.0-alpha.3/Pinakes-0.1.0-alpha.3-macOS-arm64.dmg)　·　[安装 Obsidian 插件](#安装)　·　[iPhone 与 iPad](#在不同设备上继续研究)　·　[English](README.en.md)
+让思想在你与AI之间生长。
 
-[![Pinakes 演示节选，从论文原文、AI 追问到研究提纲。点击下载 80 秒完整影片。](docs/showcase/preview.gif)](https://github.com/iWuji/Pinakes/raw/refs/heads/main/docs/showcase/Pinakes-Research.mp4)
+[下载 Mac 预览版](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.5)　·　[让 AI 安装](#让-ai-安装)　·　[Obsidian 插件](#obsidian-桌面插件)　·　[移动端](#在不同设备上继续研究)　·　[English](README.en.md)
 
-**[▶ 80 秒完整演示](https://github.com/iWuji/Pinakes/raw/refs/heads/main/docs/showcase/Pinakes-Research.mp4)**　·　[30 秒短片](https://github.com/iWuji/Pinakes/raw/refs/heads/main/docs/showcase/Pinakes-30s.mp4)　·　[分镜与论文来源](docs/demo.md)
+[![Pinakes 桌面版演示，科研、工作与 AI 协作，点击观看完整版](docs/showcase/desktop-preview.gif)](docs/showcase/Pinakes-Desktop.mp4?raw=true)
+
+**[▶ 2 分钟完整演示](docs/showcase/Pinakes-Desktop.mp4?raw=true)**　·　[30 秒短片](docs/showcase/Pinakes-Desktop-30s.mp4?raw=true)　·　[按时间看操作](docs/demo.md)
 
 </div>
 
-Pinakes 是一个本地优先的研究工作区。读 PDF 时随手记下的问题，可以带进下一篇论文、下一次 AI 对话，最后写进自己的研究提纲。论文笔记、专题和想法都是可直接编辑的 Markdown 文件。**不接 AI、不开同步，也可以读论文、做批注、整理资料。**
+Pinakes 是一款本地优先的 AI 原生桌面应用，提供**科研和工作两大模块**。你和 AI 可以读写同一份 Markdown。离线时仍能阅读、搜索和编辑。
 
-| 选择入口 | 使用场景 | 当前版本 |
-| --- | --- | --- |
-| **Mac 独立应用** | 打开就试读四篇经典论文，原文和笔记并排看 | [Apple Silicon 预览版](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.3) · macOS 13+，临时签名，未公证 |
-| **Obsidian 桌面插件** | 在已有的知识库中继续研究，沿用双链和编辑习惯 | [0.1.2](https://github.com/iWuji/Pinakes/releases/tag/0.1.2) · macOS、Windows、Linux |
-| **iPhone 与 iPad** | 在路上记下问题，在平板上读原文、做批注 | 开发中 · 尚无公开安装包 |
+- **Pinakes Research · 科研**　并排阅读 PDF 和笔记，从图谱引用论文，把专题、想法和实验记录连起来。
+- **Pinakes Work · 工作**　按自己的流程组织项目，把流程图、表格和清单保存为可复用的工作流。
+- **AI 协作**　把资料拖进侧栏，或选中一段文字、一格表格直接评论。核对差异，再决定是否写回。
+- **自定义应用**　在工作库告诉 AI 需要哪些字段和视图，预览配置，确认安装后直接使用。
 
-## 让 AI 安装
+> [Mac alpha.5](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.5) 已包含科研库、工作库、自定义应用和多轮评论修改。视频使用示例库和预设 AI 回复。移动端仍在开发。
 
-复制下面这句话，发给能操作你电脑的 AI 助手（如 Codex）。M 系列 Mac 优先安装独立预览版。要装插件，在句末加上「只装 Obsidian 插件」。
+## Pinakes Research · 从阅读到自己的研究
 
-```text
-请帮我安装 Pinakes，按这份指南选择版本并校验下载文件 https://raw.githubusercontent.com/iWuji/Pinakes/main/docs/ai-install.md
-```
+打开「对照」，并排查看 PDF 和笔记。选中原文就能提问、翻译或写批注。输入 `/annotate` 让 AI 找出相关原句，逐条核对后再添加。你可以继续编辑批注，PDF 原文保持不变。
 
-## 一条批注，怎么变成自己的研究？
+![对照阅读 PDF 和 Markdown 笔记](docs/showcase/desktop-reading.jpg)
 
-> 给大语言模型同样多的可训练参数，把它们都放在输入端，还是分到每一层，哪种做法更适合写摘要？
+在关系图谱里查看论文、专题和自己的研究想法。点论文节点可以编辑关联，把多篇论文拖进 AI 侧栏就能一起提问。点击回答中的引用编号，回到原文核对。
 
-打开 Mac 版的示例库，就能沿着演示里的两篇论文试一遍。
+让 AI 起草专题，给整版提意见，或点选新增的一句话继续追问。确认追加后，直接在笔记里补上自己的判断。把关键条件留在研究记忆里，下次讨论时接着用。
 
-### 01　把问题留在原文旁边
+[观看 80 秒科研案例](docs/showcase/Pinakes-Research.mp4?raw=true) · [示例论文与许可](docs/showcase/credits.md)
 
-从首页「刷一刷」挑一篇论文，或把自己的 PDF 拖进研究方向。打开 **Prefix-Tuning**，在方法图旁划出多层前缀的描述，写下「如果只改输入端呢？」。下次点这条批注，就能回到原文所在页。
+## Pinakes Work · 让 AI 搭建你的工作应用
 
-![Mac 双栏阅读界面，左边是带高亮的 Prefix-Tuning 原文与方法图，右边是中文 Markdown 笔记](docs/showcase/reader.png)
+打开「我的空间」旁的扩展入口，点「用 AI 设计」。描述你要记录什么、怎么分组、在哪些视图里编辑。点「预览扩展」，核对记录类型和分组，再点「安装扩展」。
 
-读到难处，可以只翻译选中的段落，也可以整页对照。Mac 版提供联网、本机和 AI 翻译，译文缓存在本机。Apple 本机翻译需要 macOS 26。
+![在工作库侧栏打开刚安装的自定义看板](docs/showcase/desktop-app.jpg)
 
-### 02　两篇论文的分数，能直接比吗？
+应用会出现在当前库的侧栏。看板和台账使用同一批记录，在看板改状态，在台账改字段。已有记录来自示例库。
 
-沿关系图谱找到 **Prompt Tuning**。它把一串可学习的向量放在输入端，正好回应了刚才的问题。把两篇论文放进同一份专题，保留各自的研究方向。
+AI 对话可以生成无代码扩展。含 JavaScript 的应用需从本地导入。科研库也可运行只读扩展，例如从当前笔记提取提纲。详见[桌面扩展开发指南](docs/work-extensions.md)。
 
-这时最容易犯的错是直接比较分数。演示选取的两组结果，一组用 BART 做摘要，另一组用 T5 做语言理解。模型和任务都变了，单看分数无法判断参数放在哪里更好。
+工作流可以保存流程图、负责人表格和检查清单。点「用此流程新建待办」，每次执行单独记录进度。复盘时，把项目和关联待办一起引用到对话里。
 
-### 03　让 AI 追问，自己判断
+## AI 协作 · 从你的草稿开始，改到你满意
 
-在 Mac 对话框输入 `/` 选择科研技能，也可以直接问。试着按顺序提出这三个问题。
+1. **引用草稿**　在编辑器中引用当前正文，让 AI 在你写好的内容上接着改。
+2. **评论局部**　点选变更中的一段话或一个单元格，选择「评论选文」。输入框会带上原文和位置，你只需写下意见。
+3. **再改一轮**　对比两个版本，继续评论或亲自修改。满意后替换编辑中的正文，再保存。
 
-| 你想弄清什么 | 可以这样问 |
+![单元格引用出现在对话输入框上方，写下「改成周五」继续修改](docs/showcase/desktop-comments.jpg)
+
+正在编辑的正文、表格和流程图也能引用。AI 读到你点击引用时的版本，你可以先把建议替换到编辑器里，再动手调整。科研库的专题、想法和精读笔记支持在确认追加前评论，对比上一版和本版。PDF 原句批注保留原文。
+
+| 想做什么 | 在对话框中试试 |
 | --- | --- |
-| 原文到底说了什么 | “请指出两篇论文分别在哪一节定义可训练参数，附上原文依据。” |
-| 哪一步推理站不住 | “先别给我方案。一次只问一个问题，帮我找出这个比较里没控制住的变量。” |
-| 还缺什么证据 | “找用同一模型、同一数据集比较这两种方法的工作。区分只有摘要的线索和已核对的结果。” |
+| 精读论文 | 用 `/annotate` 定位原句，或用 `/ingest` 生成带页码的笔记草稿 |
+| 推敲想法 | 用 `/grillme` 让 AI 一次追问一个问题，把关键实验条件置顶到研究记忆 |
+| 查找文献 | 用 Deep Research 联网调研。检索结果可能只有摘要，请回到原文核实证据 |
+| 推进项目 | 用 `/brief` 整理纪要，`/plan` 拟定计划，`/retro` 回顾实际结果和漏检步骤 |
 
-看论文时可以直接输入 `/annotate 训练时哪些参数参与更新？`，逐条回到 PDF 核对，再勾选要保留的旁注。想系统梳理一篇论文，用 `/ingest` 让模型分批阅读可提取的全文并起草笔记。发送前请确认资料适合交给所选模型。
+## 同一套操作，两种知识库
 
-**Deep Research** 可以联网检索文献，生成带来源的专题草稿。沿引用核对题录和原文，把值得精读的参考论文直接拖进论文库。检索结果可能只有摘要，引用仍需人工核实。
+从「文件 → 新建知识库」选择模板和空文件夹，点左下角库名切换。资料、对话和同步配置按库分开。两种库共用搜索、编辑、图谱和 AI 侧栏，也支持[桌面扩展](docs/work-extensions.md)。
 
-### 04　把判断和理由一起留下来
+**⌘K** 搜索　·　**⌘N** 新建　·　**⌘J** AI 对话　·　**⌘O** 打开库　·　**⌘R** 刷新
 
-在 **Ideas** 里保留最初的问题，另开子想法记录不同解释。把「为什么放弃直接比分数」写进这条想法的研究记忆。下次讨论时，就能从「还要控制哪些变量」接着聊。
+### 用其他编辑器或 AI 助手打开资料
 
-往后，实验计划、观察结果和写作提纲可以放在同一条想法下。成稿时回看，哪些是论文结论、哪些是自己的推测、哪些还缺证据，一目了然。片中的实验是待验证的设计示例。
+科研库的论文笔记、专题和想法保存在 `papers/`、`deep-research/`、`ideas/`。工作库的资料、项目和执行记录保存在 `knowledge/`、`projects/`、`practice/`。你可以用 Markdown 编辑器打开正文，也能授权本地 AI 助手直接整理这些文件。
+
+外部工具直接写入会绕过应用内审阅。修改前请保存、备份，让助手先列出差异，保留文件头部、内部链接和工作库的 `.pinakes-template.json`。修改后按 ⌘R 刷新。[知识库约定](docs/wiki-conventions.md) · [论文录入指引](docs/ingest-prompt.md)
+
+### 哪些内容会发给 AI？
+
+- **按需接入。** 在设置中连接本机 Codex CLI 或 OpenAI 兼容 API。使用 AI 功能需要可用的模型服务。未配置时仍能管理本地资料。
+- **普通对话。** 发送前检查输入框附近的资料范围。模型可能收到问题、相关历史和资料节选。整篇解析会发送可提取的论文文字，联网检索会发送查询词。
+- **按评论修改。** 发送当前 AI 草稿、选中的引文和评论。普通输入框里未发出的问题会保留。移除最后一条评论或收到新稿后，即可继续原来的提问。
+- **完全访问。** 启用后，Codex 可以运行命令、联网并读写库外文件。按评论修改使用独立请求，不启用完全访问。
 
 ## 在不同设备上继续研究
 
-<p align="center">
-  <img src="docs/showcase/ipad.png" width="49%" alt="iPad 开发版的侧栏、阅读队列和研究方向">
-  &nbsp;&nbsp;
-  <img src="docs/showcase/iphone.png" width="33%" alt="iPhone 开发版的全屏论文关系图谱">
-</p>
+Mac 可通过 Git、GitHub 或共享文件夹同步。新设备先建立相同模板的空库，连接对应位置，预览变更后再确认。科研库和工作库请使用不同的同步位置。
 
-**Mac** 适合集中整理和写作。**iPad** 用侧栏切换方向，留出大块空间看图表和标注原文。**iPhone** 可以翻阅队列、查看图谱、记下一闪而过的想法。上图为移动端开发版。
-
-- **按内容同步。** Mac 可通过共享文件夹、Git 或 GitHub 私有仓库同步。使用 Git 时，可把论文与笔记、专题调研、研究想法分别放进不同仓库，先预览变更再确认。
-- **原文单独管理。** Git 同步包含笔记和论文批注，PDF 原文、译文缓存、聊天记录和服务密钥文件不上传。换设备后需要另行补齐 PDF。笔记正文中的私人内容会随文件同步。
-- **按设备选择 AI。** Mac 和插件可用本机 Codex CLI 或 OpenAI 兼容 API。移动开发版通过 API 接入，不复用 Mac 的 Codex 登录。联网检索会发送查询词，模型服务可能收到问题、历史和所选资料。Mac 的 Codex 完全访问允许执行命令和改写库外文件，请谨慎开启。
-
-## 如何更新
-
-- **Mac** · 从 0.1.0-alpha.3 起，在菜单「Pinakes → 检查更新…」中确认下载，校验通过后重启。请将 Pinakes.app 放在「应用程序」内。预览版未公证，系统可能再次要求确认。
-- **Obsidian** · 从 0.1.2 起，在「设置 → Pinakes」点「检查更新」，选中新版后重启 Obsidian。GitHub 手动安装版只备份和替换三个插件文件，保留设置和对话。
-
-更早版本需要先按下方说明手动升级一次。每日检查默认关闭，开启后只向 GitHub 查询公开版本，不发送库内容，也不会自动安装。
+- **科研库**可同步笔记和论文批注。使用 Git 时可将论文、专题和想法分到不同仓库。PDF 原文需要另行传输。
+- **工作库**同步选定目录里的 Markdown 文件，附件请另行备份。聊天记录和服务密钥文件不随知识库同步。正文和批注里的私人内容会随文件传输，请核对仓库的可见性。
+- **iPhone 和 iPad** 的科研阅读应用仍在开发。工作模板目前面向 Mac。
 
 ## 安装
 
 ### Mac 独立应用
 
-1. [下载 DMG](https://github.com/iWuji/Pinakes/releases/download/macos-0.1.0-alpha.3/Pinakes-0.1.0-alpha.3-macOS-arm64.dmg)，打开后将 Pinakes 拖到右侧「应用程序」文件夹。
-2. 从「应用程序」启动，选择试读示例库，或打开自己的研究库。预览期间建议先备份重要资料。
-3. 如果 macOS 提示无法验证开发者，请先核对[来源和 SHA-256](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.3)。确认信任后，可在「系统设置 → 隐私与安全性」选择「仍要打开」。[Apple 说明](https://support.apple.com/zh-cn/102445)
+1. 使用 Apple Silicon（M 系列）Mac 和 macOS 13 或更高版本。从 [Mac 预览版发布页](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.5)下载 DMG 并核对 SHA-256。无需安装 Obsidian。
+2. 退出旧版，打开 DMG，把 Pinakes 拖到「应用程序」。首次使用可先试读示例库。打开自己的资料前建议备份。
+3. 预览版使用临时签名，尚未通过 Apple 公证。如果系统无法验证开发者，确认来源和校验值后参考 [Apple 说明](https://support.apple.com/zh-cn/102445)。如提示文件损坏或含恶意软件，请停止安装。
+
+### 让 AI 安装
+
+把下面这句话交给能操作本机的助手。安装包和校验值见[安装指南](docs/ai-install.md)。只想使用 Obsidian 时，可以补充「只安装插件」。
+
+```text
+请帮我安装 Pinakes。先确认我的电脑适合哪个客户端，从 https://github.com/iWuji/Pinakes/releases 选择对应的官方安装包，按该版本发布说明校验文件。保留已有资料和系统安全设置，覆盖旧版前先问我。
+```
 
 ### Obsidian 桌面插件
 
-1. 使用 Obsidian 桌面版 1.7.0 或更高版本。从[同一插件版本](https://github.com/iWuji/Pinakes/releases/tag/0.1.2)下载 [main.js](https://github.com/iWuji/Pinakes/releases/download/0.1.2/main.js)、[manifest.json](https://github.com/iWuji/Pinakes/releases/download/0.1.2/manifest.json) 和 [styles.css](https://github.com/iWuji/Pinakes/releases/download/0.1.2/styles.css)。
-2. 将三个文件放入知识库的 `.obsidian/plugins/pinakes-explorer/`，重启 Obsidian，在「设置 → 第三方插件」启用 Pinakes。
-3. 点击左侧图标打开首页。手动更新时先停用插件，只替换上述三个文件，保留个人设置和聊天记录。
+适用于 macOS、Windows 和 Linux 上的 Obsidian 1.7.0 或更高版本。已有研究库的用户可以继续在 Obsidian 中阅读、编辑和管理论文关系。
 
-插件可通过 `.pinakes.zip` 备份、迁移或分享选定资料。各端功能和版本独立，插件操作见[36 秒演示](docs/demo.md#obsidian)和[使用指南](docs/guide.md)。
+1. 从[插件 0.1.2 发布页](https://github.com/iWuji/Pinakes/releases/tag/0.1.2)下载同一版本的 [main.js](https://github.com/iWuji/Pinakes/releases/download/0.1.2/main.js)、[manifest.json](https://github.com/iWuji/Pinakes/releases/download/0.1.2/manifest.json) 和 [styles.css](https://github.com/iWuji/Pinakes/releases/download/0.1.2/styles.css)。
+2. 将三个文件放进目标知识库的 `.obsidian/plugins/pinakes-explorer/`，重启 Obsidian，在「设置 → 第三方插件」启用 Pinakes。
+3. 点左侧 Pinakes 图标打开首页。需要迁移或分享时，可用 `.pinakes.zip` 导入、导出选定资料。[插件演示](docs/demo.md#obsidian) · [使用指南](docs/guide.md) · [隐私说明](docs/privacy.md)
+
+## 如何更新
+
+Mac 从 alpha.3 起可在「Pinakes → 检查更新…」确认下载并重启。Obsidian 插件从 0.1.2 起可在「设置 → Pinakes」检查更新。手动升级插件时，先停用插件，只替换上述三个文件，保留个人设置与对话。
 
 ## 文档与交流
 
-[Mac 使用与构建](https://github.com/iWuji/Pinakes/blob/macos-0.1.0-alpha.3/desktop/README.md) · [插件隐私说明](docs/privacy.md) · [知识库约定](docs/wiki-conventions.md) · [文档目录](docs/README.md) · [贡献指南](CONTRIBUTING.md) · [反馈问题](https://github.com/iWuji/Pinakes/issues)
+[文档目录](docs/README.md) · [开发指南](docs/development.md) · [贡献指南](CONTRIBUTING.md) · [反馈问题](https://github.com/iWuji/Pinakes/issues)
 
-知识库的组织方式参考了 Andrej Karpathy 的 [LLM Wiki](docs/llm-wiki.md)（[上游原文](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f)）。反馈问题时请注明客户端、版本、操作系统和复现步骤，并隐去私人笔记与密钥。
+反馈时请注明客户端、版本、操作系统和复现步骤，并隐去私人笔记与密钥。
+
+知识库的组织方式参考了 Andrej Karpathy 的 [LLM Wiki](docs/llm-wiki.md)（[上游原文](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f)）。
+
+---
+
+<p align="center"><strong>Where thoughts grow together.</strong></p>

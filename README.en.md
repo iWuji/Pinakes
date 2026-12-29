@@ -4,21 +4,28 @@
 
 # Pinakes
 
-**From reading papers to doing research. Where thoughts grow together.**
+**Your knowledge, experience, and intelligence.**
 
-[Install with AI](#install-with-ai) · [Download for Mac](https://github.com/iWuji/Pinakes/releases/download/macos-0.1.0-alpha.3/Pinakes-0.1.0-alpha.3-macOS-arm64.dmg) · [Install the Obsidian plugin](#installation) · [iPhone & iPad](#continue-on-another-device) · [简体中文](README.md)
+[Install with AI](#install-with-ai) · [Download for Mac](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.5) · [Install the Obsidian plugin](#installation) · [iPhone & iPad](#continue-on-another-device) · [简体中文](README.md)
 
-[![A question about a paper leads to a conversation with AI and a research outline. Download the full film.](docs/showcase/preview.gif)](https://github.com/iWuji/Pinakes/raw/refs/heads/main/docs/showcase/Pinakes-Research.mp4)
+[![Watch Pinakes in action, Research, Work and the AI sidebar](docs/showcase/desktop-preview.gif)](docs/showcase/Pinakes-Desktop.mp4?raw=true)
 
-**[▶ Full demo · 80s](https://github.com/iWuji/Pinakes/raw/refs/heads/main/docs/showcase/Pinakes-Research.mp4)** · [Short film · 30s](https://github.com/iWuji/Pinakes/raw/refs/heads/main/docs/showcase/Pinakes-30s.mp4) · [English scene guide](docs/demo.md#film-guide)
+**[▶ Full film · 2 min](docs/showcase/Pinakes-Desktop.mp4?raw=true)** · [30-second cut](docs/showcase/Pinakes-Desktop-30s.mp4?raw=true) · [Scene guide](docs/demo.md#desktop-film)
 
 </div>
 
-Pinakes is a local-first research workspace. A question in the margin of a PDF can follow you into the next paper, a conversation with AI, and the outline of your own study. Papers, research topics, and ideas have editable Markdown notes. **Reading, annotating, and organizing a library work without AI or sync.**
+Pinakes is a local-first desktop app with **Research and Work** libraries. You and AI can edit the same Markdown files. Reading, search and editing work offline.
+
+- **Pinakes Research** — Read PDFs beside notes, cite papers from the graph and track ideas through experiments.
+- **Pinakes Work** — Organize projects and reuse workflows with diagrams, tables and checklists.
+- **AI collaboration** — Drag sources into the sidebar, comment on a passage or cell and review the changes before applying them.
+- **Customization** — Use [desktop extensions](docs/work-extensions.md) to build a work board or extract an outline from a research note.
+
+> Mac alpha.5 includes Research, Work, custom apps and revisions based on comments. The film uses sample libraries and scripted AI replies. The mobile apps are in development.
 
 | Platform | What you can do | Availability |
 | --- | --- | --- |
-| **Mac app** | Try four sample papers and read PDFs beside your notes | [Apple Silicon preview](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.3) · macOS 13+, ad-hoc signed, not notarized |
+| **Mac app** | Read papers, build custom work apps and review AI edits | [Apple Silicon preview](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.5) · macOS 13+, ad-hoc signed, not notarized |
 | **Obsidian desktop plugin** | Work in your existing vault with familiar links and editing tools | [0.1.2](https://github.com/iWuji/Pinakes/releases/tag/0.1.2) · macOS, Windows, Linux |
 | **iPhone & iPad** | Capture questions on the go and annotate papers on a tablet | In development · no public build yet |
 
@@ -27,48 +34,38 @@ Pinakes is a local-first research workspace. A question in the margin of a PDF c
 Copy this into an assistant that can operate your computer, such as Codex. On supported Macs it chooses the standalone preview. For the plugin, add “Obsidian plugin only.”
 
 ```text
-Verify and install Pinakes for my computer using https://raw.githubusercontent.com/iWuji/Pinakes/main/docs/ai-install.md
+Choose the Pinakes client for my computer from https://github.com/iWuji/Pinakes/releases and verify the official files against that release before installing. Preserve my data and security settings. Ask before replacing an existing installation.
 ```
 
-## How does a margin note become a research question?
+## Pinakes Research · From reading to research
 
-> Given the same number of trainable parameters, would a language model write better summaries if we put them all at the input or spread them across layers?
+Read the PDF beside your notes. Select a passage to ask a question, translate it or write a comment. Use `/annotate` to ask AI for margin notes grounded in the source. Review each suggestion before adding it. Edit annotations without changing the PDF.
 
-Open the sample library on Mac to follow the two papers in the film.
+![PDF and Markdown notes side by side](docs/showcase/desktop-reading.jpg)
 
-### 01　Leave the question where it came up
+Explore links between papers, topics and your own ideas. Select a paper to edit its relationships or drag several papers into the AI sidebar. Follow numbered citations back to the source.
 
-Pick a paper from Shuffle or drag a PDF into a research direction. In **Prefix-Tuning**, highlight the passage about layer-wise prefixes and ask, “What if we changed only the input?” Select the annotation later to return to that page.
+Ask AI to draft a topic note, comment on the draft and select a revised sentence for another pass. Review the changes before appending them. Add your own interpretation directly in the note and keep key decisions in research memory for your next conversation.
 
-![The Mac reader showing the original Prefix-Tuning diagram and a highlight alongside Chinese Markdown notes](docs/showcase/reader.png)
+## Pinakes Work · Build a custom app with AI
 
-Translate a selection or read a whole page alongside its translation. The Mac app caches translations locally and offers online, on-device, and AI translation. Apple’s on-device translation requires macOS 26.
+Open extensions next to **我的空间** and choose **用 AI 设计**. Describe the records, fields and views you need. Choose **预览扩展**, check the configuration, then choose **安装扩展**.
 
-### 02　Find out what the comparison leaves out
+![A custom board installed in the Work sidebar](docs/showcase/desktop-app.jpg)
 
-Follow the graph to **Prompt Tuning**, which puts learned vectors at the input. Collect both papers in one topic without moving them out of their original research directions.
+Open the app in the sidebar. Update a card’s status on the board and edit the same record in the table. The film uses existing records from the sample library. AI chat generates no-code extensions. Apps with JavaScript require a local import. See the [extension guide](docs/work-extensions.md).
 
-Can we compare their scores? The film pairs a BART summarization result with a T5 language understanding result. Both the model and the task changed. Those scores alone cannot tell us where to put the parameters.
+You can also save reusable workflows with diagrams, tables and checklists. Each task tracks its own progress. Reference a project and its tasks together when asking AI for a review.
 
-### 03　Ask AI to challenge the comparison
+## Working with AI · Start with your own draft
 
-Type `/` in Mac chat to pick a research skill, or ask in your own words. Try these prompts in sequence.
+1. Reference the text you are editing and ask AI to continue from there.
+2. Click a passage or a cell in the proposed changes and choose **评论选文**. The input includes your selection and its location.
+3. Compare revisions and comment again or edit the result yourself. Replace the draft in the editor when you are ready, then save it.
 
-| Goal | Prompt |
-| --- | --- |
-| Check the source | “Where does each paper define its trainable parameters? Show me the supporting passages.” |
-| Test an assumption | “Ask one question at a time to help me identify uncontrolled variables. Hold off on proposing a solution.” |
-| Look for missing evidence | “Find comparisons using the same model and dataset. Separate abstract-only leads from results checked against the paper.” |
+![A comment on the shipping date appears above the AI input](docs/showcase/desktop-comments.jpg)
 
-Try `/annotate Which parameters are updated during training?` to get proposed margin notes. Jump to the source and save only the annotations you want. For a structured draft, `/ingest` sends extractable paper text to the selected model in batches. Check what you can share before sending.
-
-**Deep Research** searches the literature and drafts a report with linked sources. Check the claims against the papers, then drag promising references into your library. Some sources only have abstracts available.
-
-### 04　Keep the reasoning behind a decision
-
-In **Ideas**, keep the original question and branch into different explanations. Save the reason you ruled out a direct score comparison in the idea’s research memory. Next time you can pick up with “What else should we hold constant?”
-
-Keep the experiment plan, observations, and writing outline with that idea. When you start drafting, separate published findings from your interpretation and open questions. The film shows a proposed experiment, not a completed study.
+Comment revisions send the current AI draft, selected quotes and feedback to the selected model. They run without full access. An external agent with file permissions can also edit Markdown directly, bypassing the in-app review. Save your edits and back up the library first.
 
 ## Continue on another device
 
@@ -89,15 +86,15 @@ Organize and write on **Mac**, switch topics from the sidebar while reading on *
 - **Mac** · From 0.1.0-alpha.3, choose **Pinakes → 检查更新…** (Check for Updates). Confirm to download, verify and restart. Keep the app in Applications. Preview builds are not notarized, so macOS may ask for confirmation again.
 - **Obsidian** · From 0.1.2, open **Settings → Pinakes → 检查更新**, choose the new version, then restart Obsidian. The GitHub edition backs up and replaces only the three plugin files.
 
-Older versions need one manual update using the instructions below. Optional daily checks query public GitHub releases without sending library contents. They are off by default and never install automatically.
+Older versions need one manual update using the instructions below. Only a manual check queries GitHub for public releases. It never sends library contents or installs updates automatically.
 
 ## Installation
 
 ### Standalone Mac app
 
-1. [Download the DMG](https://github.com/iWuji/Pinakes/releases/download/macos-0.1.0-alpha.3/Pinakes-0.1.0-alpha.3-macOS-arm64.dmg), open it, and drag Pinakes into Applications.
+1. [Download the DMG](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.5), open it, and drag Pinakes into Applications.
 2. Launch Pinakes from Applications. Try the sample library or open your own. Back up important work before using a preview build.
-3. If macOS cannot verify the developer, check the [source and SHA-256](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.3). Only if you trust the app, choose **Open Anyway** in System Settings → Privacy & Security. [Apple’s instructions](https://support.apple.com/en-us/102445)
+3. If macOS cannot verify the developer, check the [source and SHA-256](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.5). Only if you trust the app, choose **Open Anyway** in System Settings → Privacy & Security. [Apple’s instructions](https://support.apple.com/en-us/102445)
 
 ### Obsidian desktop plugin
 
@@ -109,6 +106,10 @@ The plugin uses `.pinakes.zip` for backups, migration, and selective sharing. Fe
 
 ## Documentation and feedback
 
-[Mac guide and build instructions](https://github.com/iWuji/Pinakes/blob/macos-0.1.0-alpha.3/desktop/README.md) · [Plugin privacy](docs/privacy.md) · [Library conventions](docs/wiki-conventions.md) · [Documentation](docs/README.md) · [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/iWuji/Pinakes/issues)
+[Mac installation guide](docs/ai-install.md) · [Plugin privacy](docs/privacy.md) · [Library conventions](docs/wiki-conventions.md) · [Documentation](docs/README.md) · [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/iWuji/Pinakes/issues)
 
 Most guides are in Chinese. The library structure draws on Andrej Karpathy’s [LLM Wiki](docs/llm-wiki.md) ([original](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f)). When reporting a problem, include your client, version, operating system, and steps to reproduce. Remove private notes and credentials.
+
+---
+
+<p align="center"><strong>Where thoughts grow together.</strong></p>

@@ -1,4 +1,29 @@
-# 从读论文到做研究
+# Pinakes 桌面版演示
+
+[2 分钟完整版](showcase/Pinakes-Desktop.mp4?raw=true) · [30 秒短片](showcase/Pinakes-Desktop-30s.mp4?raw=true) · [论文来源与许可](showcase/credits.md) · [English](#desktop-film)
+
+[![Pinakes 科研与工作两大模块和 AI 侧栏](showcase/desktop-preview.gif)](showcase/Pinakes-Desktop.mp4?raw=true)
+
+画面来自 Mac 开发版与示例库，包含工作区全景与操作特写。工作库、自定义应用和多轮评论修改已包含在 Mac alpha.5。移动端仍在开发。AI 回复为预设示例，研究与工作数据用于说明操作。
+
+| 时间 | 交互 |
+| --- | --- |
+| 00:05 | **Pinakes Research · Pinakes Work**　从欢迎页进入两个模块。 |
+| 00:09 | 对照阅读，划选 PDF 添加批注。预览 AI 标出的原句，确认后再改批注。 |
+| 00:22 | 在图谱查看论文、专题和研究想法的联系，打开关系编辑，把论文拖进 AI 对话。 |
+| 00:36 | 让 AI 起草专题，先评论整段，再选中新增的句子继续修改。核对差异、确认追加后，自己补上判断。 |
+| 01:00 | **用 AI 设计应用**　描述需要的视图和字段，预览无代码扩展，确认安装。 |
+| 01:11 | 在新看板录入记录、调整状态，切到台账修改同一条记录。 |
+| 01:20 | **人和 AI 接力编辑**　引用自己的草稿，让 AI 补表。点一格评论，再把修订版替换到编辑器里保存。 |
+| 01:39 | 对照本地 Markdown，选择同步内容，查看手机和平板阅读界面。 |
+
+## Desktop film
+
+[Two-minute tour](showcase/Pinakes-Desktop.mp4?raw=true) · [30-second cut](showcase/Pinakes-Desktop-30s.mp4?raw=true)
+
+**Pinakes Research** opens with reading and reviewing PDF annotations. At **00:22**, follow links between papers and research ideas. At **00:36**, comment twice on a draft, check the diff and add your own notes. **Pinakes Work** starts at **01:00**. Ask AI for a no-code app, review its configuration and install it. Switch between board and table views. At **01:20**, send your own draft to AI and comment on a single cell. At **01:39**, see local Markdown, sync options and mobile reading. The film uses development builds, sample libraries and scripted AI responses. Mobile apps are in development.
+
+## 从读论文到做研究
 
 [80 秒完整版](https://github.com/iWuji/Pinakes/raw/refs/heads/main/docs/showcase/Pinakes-Research.mp4) · [30 秒短片](https://github.com/iWuji/Pinakes/raw/refs/heads/main/docs/showcase/Pinakes-30s.mp4) · [论文来源与许可](showcase/credits.md) · [English](#film-guide)
 
@@ -6,7 +31,7 @@
 
 ## 跟着影片试一次
 
-[Mac 预览版](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.3)的示例库已收录两篇主角论文。打开 **Prefix-Tuning** 和 **The Power of Scale for Parameter-Efficient Prompt Tuning**，从一个问题开始。
+[Mac 预览版](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.5)的示例库已收录两篇主角论文。打开 **Prefix-Tuning** 和 **The Power of Scale for Parameter-Efficient Prompt Tuning**，从一个问题开始。
 
 | 时间 | 画面 | 你可以试试 |
 | --- | --- | --- |

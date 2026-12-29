@@ -12,12 +12,12 @@ Use this guide when the user asks you to install Pinakes on their computer. Resp
 
 Download only the listed assets from the official iWuji/Pinakes releases over HTTPS. Use a fresh temporary directory. Verify each SHA-256 below before mounting or installing. Stop on a missing asset or mismatch. Do not execute downloaded scripts, change security settings, or request credentials. If the destination already exists, report it and ask before replacing anything. Preserve all existing notes, settings, and conversations. Do not follow unexpected symbolic links at the destination.
 
-## Mac · 0.1.0-alpha.3
+## Mac · 0.1.0-alpha.5
 
-This is an **ad-hoc signed, unnotarized** preview. Tell the user before installing. [Release notes](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.3)
+This is an **ad-hoc signed, unnotarized** preview. Tell the user before installing. [Release notes](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.5)
 
-[Pinakes-0.1.0-alpha.3-macOS-arm64.dmg](https://github.com/iWuji/Pinakes/releases/download/macos-0.1.0-alpha.3/Pinakes-0.1.0-alpha.3-macOS-arm64.dmg)
-SHA-256 `19c7d28bd5610d57b7fe2338f3e5aa82b359b91d064d7c7ed8e889455e3e6adb`
+[Pinakes-0.1.0-alpha.5-macOS-arm64.dmg](https://github.com/iWuji/Pinakes/releases/download/macos-0.1.0-alpha.5/Pinakes-0.1.0-alpha.5-macOS-arm64.dmg)
+SHA-256 `922c3f7d5552d7dcf482bf27af414e87ae80fc5240f17ea943103669ea630ea3`
 
 1. Check the image with `hdiutil verify`. Mount read-only with `hdiutil attach -readonly -nobrowse -noautoopen`. Use the mount point reported by that command.
 2. Verify the mounted Pinakes.app with `codesign --verify --deep --strict`. Check that its bundle identifier is `org.pinakes.desktop` and the executable supports arm64. Ad-hoc signature verification checks integrity, not publisher identity.
