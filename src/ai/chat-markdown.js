@@ -175,6 +175,11 @@ function citationClaims(text) {
 
 const citationIds = text => new Set(citationClaims(text).flatMap(item => item.ids));
 
+function standaloneParagraphLines(text) {
+  return new Set(markdown.parse(text, {}).filter(token => token.type === "paragraph_open" && token.level === 0 &&
+    token.map[1] === token.map[0] + 1).map(token => token.map[0]));
+}
+
 function stableMarkdownEnd(text) {
   let fence, display, end = 0;
   for (const line of text.matchAll(/[^\n]*\n/g)) {
@@ -194,4 +199,4 @@ function stableMarkdownEnd(text) {
   return end;
 }
 
-module.exports = { renderChatMarkdown, citationIds, citationClaims, stableMarkdownEnd };
+module.exports = { renderChatMarkdown, citationIds, citationClaims, standaloneParagraphLines, stableMarkdownEnd };

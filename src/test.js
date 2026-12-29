@@ -87,7 +87,7 @@ console.log("\n== Schema：kind 推断与容器小节（单一真源）==");
     ["ideas/sampleplan/【idea】SamplePlan.md", "idea"],
   ];
   const wrong = cases.filter(([p, k]) => data.kindOfPath(sc, p) !== k);
-  check("按路径推断 kind（10 个真实路径）", wrong.length === 0, JSON.stringify(wrong));
+  check("按路径推断 kind（10 个示例路径）", wrong.length === 0, JSON.stringify(wrong));
 
   check("容器小节按 kind 声明（library 有两节：大类别 + 待归档）",
     JSON.stringify(data.sectionsForKind(sc, "library")) === JSON.stringify(["## 大类别", "## 待归档"]) &&
@@ -99,7 +99,7 @@ console.log("\n== Schema：kind 推断与容器小节（单一真源）==");
 }
 
 console.log("\n== 索引结构 ==");
-// 内容级断言只在**完整库**(作者本人的 wiki,论文数多)下跑;新 clone / 骨架库
+// 内容级断言只在**完整库**(论文数多)下跑;新 clone / 骨架库
 // 只有结构性文件,只跑纯函数与 schema 断言(下面的 FULL_VAULT 分支全部跳过)。
 const FULL_VAULT = records.filter((r) => r.path.startsWith("papers/") &&
   r.path.split("/").length >= 3).length >= 50;
@@ -118,82 +118,22 @@ check("papers 容器包含全部域与待归档入口",
   !!papersNode && [...index.nodes.values()].filter(n => ["domain", "partition"].includes(n.kind))
     .every(n => papersNode.children.includes(n.path)),
   papersNode && JSON.stringify(papersNode.children.map((c) => index.nodes.get(c).basename)));
-if (FULL_VAULT) check("三个域的 parent 都是 papers 容器",
-  ["【索引】Earth", "【索引】Ocean", "【索引】Physics"].every((b) => index.byBasename.get(b).parent === "papers/【索引】papers.md"));
-
-// Physics 是示例学科。
-const Physics = index.byBasename.get("【索引】Physics");
-if (FULL_VAULT) check("Physics 域包含正文声明的全部方向",
-  !!Physics && Physics.hierarchyLinks.every(base => {
-    const node = index.byBasename.get(base);
-    return node && Physics.children.includes(node.path);
-  }),
-  Physics && JSON.stringify(Physics.children.map((c) => index.nodes.get(c).basename)));
+const domains = [...index.nodes.values()].filter(n => n.kind === "domain");
+for (const node of domains) {
+  check("域挂在论文库下", node.parent === papersNode.path);
+  check("域包含声明的方向", node.hierarchyLinks.every(base => node.children.includes(index.byBasename.get(base)?.path)));
+}
 check("无 basename 碰撞", index.basenameCollisions === 0, String(index.basenameCollisions));
 check("无断链 wikilink", index.dangling.length === 0, index.dangling.slice(0, 5).join("; "));
 
 // 域(大类别)是**索引笔记**而不是文件夹(2026-10-13 定):`papers/【索引】<域>.md`,
 // 它的 `## 方向` 小节列出本域方向 —— 这层层级靠 sectionNoteLinks 重挂,目录树给不出。
-const domain = index.byBasename.get("【索引】Earth");
-if (FULL_VAULT) {
-  check("Earth 域索引笔记存在(且是 papers/ 顶层的一篇笔记)",
-    !!domain && domain.path === "papers/【索引】Earth.md", domain && domain.path);
-  check("域总览包含正文声明的方向，待归档不属于域",
-    domain && JSON.stringify(domain.children) === JSON.stringify(data.sectionNoteLinks(records.find(r => r.path === domain.path).content, ["## 方向"])
-      .map(base => index.byBasename.get(base)?.path).filter(Boolean)),
-    domain && JSON.stringify(domain.children.map((c) => index.nodes.get(c).basename)));
-  check("域的子节点 parent 都指向域笔记(链接重挂生效)",
-    domain && domain.children.every((c) => index.nodes.get(c).parent === domain.path));
+for (const domain of domains) {
+  check("域的子节点指向域笔记", domain.children.every(c => index.nodes.get(c).parent === domain.path));
+  check("待归档不属于域", !domain.children.includes("papers/_unfiled/【索引】_unfiled.md"));
 }
-
-// `_unfiled` 是论文库里唯一的非方向分区(todolist),由 papers 容器的 `## 待归档` 挂载。
 const unfiled = index.byBasename.get("【索引】_unfiled");
-check("待归档是独立分区:parent 指向 papers 容器,不在任何域下",
-  !!unfiled && unfiled.parent === "papers/【索引】papers.md",
-  unfiled && unfiled.parent);
-if (domain) check("待归档没有挂在 Earth 域下",
-  !!domain && !domain.children.includes(unfiled && unfiled.path));
-else check("待归档没有挂在 Earth 域下(骨架库:没有域,天然成立)", true);
-
-const dOcean = index.byBasename.get("【索引】Ocean-01-气候");
-if (FULL_VAULT) {
-  check("Ocean 域方向存在", !!dOcean);
-  check("Ocean 方向包含该目录的全部论文",
-    dOcean && dOcean.children.length === records.filter(r => r.path.startsWith("papers/Ocean-01-气候/") && r.basename !== dOcean.basename).length,
-    dOcean && String(dOcean.children.length));
-  check("Ocean 方向挂在 Ocean 域下", dOcean && dOcean.parent === "papers/【索引】Ocean.md",
-    dOcean && dOcean.parent);
-}
-
-// 六分类的方向都在,且每个方向都挂在它的域下
-const DIRECTIONS = [
-  "Earth-01-卫星数据", "Earth-02-观测方法", "Earth-03-数据分析",
-  "Earth-04-数据采集", "Earth-05-测量",
-  "Earth-07-测量误差",
-];
-if (FULL_VAULT) {
-  check("六分类方向齐全", DIRECTIONS.every((d) => index.byBasename.has("【索引】" + d)),
-    DIRECTIONS.filter((d) => !index.byBasename.has("【索引】" + d)).join(", "));
-  check("六个方向的 parent 都是 Earth 域",
-    DIRECTIONS.every((d) => index.byBasename.get("【索引】" + d).parent === "papers/【索引】Earth.md"));
-
-  const Biology_DIRECTIONS = [
-    "Earth-06-采样方法",
-    "Biology-01-植物生长",
-    "Biology-02-生态监测",
-  ];
-  const Biology = index.byBasename.get("【索引】Biology");
-  check("Biology 域存在且挂在 papers 容器下",
-    !!Biology && Biology.parent === "papers/【索引】papers.md",
-    Biology && Biology.parent);
-  check("Biology 方向齐全且 parent 都是 Biology 域",
-    Biology_DIRECTIONS.every((d) => {
-      const node = index.byBasename.get("【索引】" + d);
-      return node && node.parent === "papers/【索引】Biology.md";
-    }),
-    Biology_DIRECTIONS.filter((d) => index.byBasename.get("【索引】" + d)?.parent !== "papers/【索引】Biology.md").join(", "));
-}
-
+check("待归档直接挂在论文库下", unfiled?.parent === papersNode.path);
 // 全部论文笔记都应挂在某个方向索引下
 let paperCount = 0;
 for (const n of index.nodes.values()) {
@@ -207,7 +147,6 @@ console.log("\n== 关系边 ==");
 const relCounts = {};
 for (const e of index.edges) relCounts[e.type] = (relCounts[e.type] || 0) + 1;
 console.log("  按类型:", JSON.stringify(relCounts));
-// 4 类词表口径(2026-10-12 恢复 uses 后;2026-10-20 Physics 批次后):extends 29 / uses 12 / competes 99 / contradicts 4。
 // 与用 YAML 库直接数 frontmatter 的结果一致(covers 仍为删除状态)。
 // 注意其中若干字段是 Obsidian 属性面板改写出的**块列表**形式,解析器必须两种都认。
 const relEdges = index.edges.filter((e) => data.REL_KEYS.includes(e.type));
@@ -234,7 +173,7 @@ check("默认链接不与层级线重复画", plainEdges.every((e) => {
 // 回归:每篇正文「路径」节都写着"返回方向页",不排除的话同一对会画两根线
 // (层级线 + 默认链接)重叠在一起,图会糊。
 check("父子对不画默认链接(与层级线/归属线重叠)", (() => {
-  const dir = index.byBasename.get("【索引】Earth-03-数据分析");
+  const dir = [...index.nodes.values()].find(n => n.kind === "direction");
   if (!dir) return true;
   const sub = data.computeSubGraph(index, dir.path, {});
   return sub.edges.every((e) => {
@@ -244,7 +183,7 @@ check("父子对不画默认链接(与层级线/归属线重叠)", (() => {
   });
 })());
 check("同一对最多一根结构线(层级/归属/默认链接)", (() => {
-  const dir = index.byBasename.get("【索引】Earth-03-数据分析");
+  const dir = [...index.nodes.values()].find(n => n.kind === "direction");
   if (!dir) return true;
   const sub = data.computeSubGraph(index, dir.path, {});
   const seen = new Set();
@@ -274,8 +213,7 @@ check("对称边两侧都手写的重复数 = 0", (() => {
 })());
 
 console.log("\n== 子图计算 ==");
-// 索引节点:subtree 模式(取一个方向:Earth-03-数据分析,35 篇)
-const dDir = index.byBasename.get("【索引】Earth-03-数据分析");
+const dDir = [...index.nodes.values()].find(n => n.kind === "direction");
 if (FULL_VAULT) {
   check("方向索引存在(Earth-03-数据分析)", !!dDir);
   const dDirKids = dDir.children.length;
@@ -292,7 +230,7 @@ if (FULL_VAULT) {
   check("方向子图层级线 = 论文数(每个子节点一根)", hierIn03 === dDirKids, String(hierIn03));
 
   // 论文节点:ego 模式(用 ORBIT,它关系最多)
-  const orbit = index.byBasename.get("【2023】orbit-study");
+  const orbit = index.nodes.get(relEdges.find(e => index.nodes.get(e.src)?.kind === "paper")?.src) || [...index.nodes.values()].find(n => n.kind === "paper");
   check("ORBIT 存在", !!orbit);
   const subT = data.computeSubGraph(index, orbit.path, {});
   check("ORBIT 子图 mode = ego", subT.mode === "ego");
@@ -402,11 +340,11 @@ console.log("\n== 阅读状态写回(reading)+ 标签 ==");
     deleted.split("\n---\n").length === 2);
 
   // 标签增删 + authors 只读解析
-  const withTag = data.patchTags(base, { add: "multi-interest" });
-  check("加标签", /^tags: \[a, b, multi-interest\]$/m.test(withTag));
-  check("readTags 读回", data.readTags(withTag).join(",") === "a,b,multi-interest");
+  const withTag = data.patchTags(base, { add: "simulation" });
+  check("加标签", /^tags: \[a, b, simulation\]$/m.test(withTag));
+  check("readTags 读回", data.readTags(withTag).join(",") === "a,b,simulation");
   const noTag = data.patchTags(withTag, { remove: "a" });
-  check("删标签", /^tags: \[b, multi-interest\]$/m.test(noTag));
+  check("删标签", /^tags: \[b, simulation\]$/m.test(noTag));
   try { data.patchTags(base, { add: "a" }); check("重复加标签应报错", false); }
   catch (e) { check("重复加标签应报错", true); }
 
@@ -428,7 +366,7 @@ console.log("\n== 块列表写法(Obsidian 笔记属性面板会改写成这种)
     "status: active",
     "reading: 已读",
     "tags:",
-    "  - multi-interest",
+    "  - simulation",
     "  - dataset",
     "authors:",
     '  - "Alice"',
@@ -447,10 +385,10 @@ console.log("\n== 块列表写法(Obsidian 笔记属性面板会改写成这种)
   check("块列表 extends 读全(2 个)", fm.extends && data.extractWikilinks(fm.extends).length === 2,
     JSON.stringify(fm.extends));
   check("块列表 competes 读全", fm.competes && data.extractWikilinks(fm.competes).length === 1);
-  check("块列表 tags 读全", (fm.tags || []).join(",") === "multi-interest,dataset", JSON.stringify(fm.tags));
+  check("块列表 tags 读全", (fm.tags || []).join(",") === "simulation,dataset", JSON.stringify(fm.tags));
   check("块列表 authors 读全", (fm.authors || []).join(",") === "Alice,Bob", JSON.stringify(fm.authors));
   check("块列表 reading 读到", fm.reading === "已读");
-  check("readTags 认块列表", data.readTags(blockStyle).join(",") === "multi-interest,dataset");
+  check("readTags 认块列表", data.readTags(blockStyle).join(",") === "simulation,dataset");
 
   // 关键回归:往块列表字段加边,不能把已有的目标吃掉
   const added = data.patchRelation(blockStyle, { add: { field: "extends", target: "【2022】new" } });
@@ -699,7 +637,7 @@ console.log("\n== UI 纯函数:配色柔化 / 面积比例半径 / 标签避让 
 
 console.log("\n== 初始布局(纯函数;曾经因为对象字面量重复键把坐标写成 undefined → 整图消失) ==");
 {
-  const dir = index.byBasename.get("【索引】Earth-03-数据分析") || index.root;
+  const dir = [...index.nodes.values()].find(n => n.kind === "direction") || index.root;
   const sub = data.computeSubGraph(index, dir.path, {});
   const nodes = data.layoutNodes(sub, {});
   check("每个节点都有有限坐标与正半径",
@@ -727,8 +665,8 @@ console.log("\n== 初始布局(纯函数;曾经因为对象字面量重复键把
 
 console.log("\n== 进度轴由 schema 的 status_field 驱动(不再按路径区分)==");
 {
-  check("档位齐全且是中文六档",
-    data.IDEA_STAGES.map((s) => s.key).join("/") === "待做/在做/已成稿/已投稿/已发表/废弃",
+  check("新阶段与旧档位均可识别",
+    data.IDEA_STAGES.map((s) => s.key).join("/") === "待探索/调研中/方案设计/实验中/结果分析/写作中/已投稿/已发表/暂停/废弃/待做/在做/已成稿",
     data.IDEA_STAGES.map((s) => s.key).join("/"));
   check("每档有颜色且互不相同",
     new Set(data.IDEA_STAGES.map((s) => s.color)).size === data.IDEA_STAGES.length);
@@ -748,7 +686,7 @@ function inSetOf(sub) { return new Set(sub.nodes.map((n) => n.path)); }
   check("selectNode 以**选中节点**为中心算子图(不再固定整库)",
     /this\.sub = this\.currentSubGraph\(path\)/.test(src) && /computeSubGraph\(this\.index, path, \{/.test(src));
   check("范围选择和目录共用同一子图入口",
-    /target !== this\.selected\) this\.selectNode\(target\)/.test(src) &&
+    /target !== this\.selected \|\| this\.overviewOnly\)\) this\.selectNode\(target\)/.test(src) &&
     !/depth: this\.isIndexNode\(node\) \? 1/.test(src));
   check("选中只平移进视口(centerOn),不再重排/缩放",
     /centerOn\(path\)/.test(src));
@@ -783,14 +721,14 @@ function inSetOf(sub) { return new Set(sub.nodes.map((n) => n.path)); }
   // 「进入」语义(2026-10-27 定稿):**与左树点击完全一致** —— 索引 = 整棵子树 + 幽灵,
   // 叶子 = ego 图;同一节点从任何入口进来(树/「进入」/面包屑/画布)子图都一样。
   // 曾经的"一跳视图"(depth:1)因为出图与左树不一致、且单遍拖人有传染 bug 而退场。
-  const domain = index.byBasename.get("【索引】Earth");
+  const domain = domains[0];
   if (FULL_VAULT) {
   const subD = data.computeSubGraph(index, domain.path, {});
   const inTree = (s) => s.nodes.filter((x) => !s.ghosts.has(x.path)).length;
   check("索引子图 = 整棵子树(不带 depth 参数也是完整展开)",
     inTree(subD) === countDesc(domain) + 1);
   // 精确断言:非层级边全部来自全库;= 全库中两端都在视图内的边 + 层级线
-  const d03 = index.byBasename.get("【索引】Earth-04-数据采集");
+  const d03 = [...index.nodes.values()].find(n => n.kind === "direction");
   const sub03 = data.computeSubGraph(index, d03.path, {});
   const inSub03 = inSetOf(sub03);
   const allIn = sub03.edges.filter((e) => e.type !== "hier")
@@ -1316,24 +1254,11 @@ console.log("\n== 节点颜色:右键改色,子树继承 ==");
     /rekeyNodeColors\(path, null\)/.test(src));
 }
 
-console.log("\n== 欢迎页与首次运行(从0复刻的引导)==");
-{
-  const src = uiSource;
-  check("设置有 welcomed(首次运行检测)", /welcomed: false/.test(src));
-  check("首次运行 onLayoutReady 进入首页，恢复图谱时也以首页为入口",
-    /onLayoutReady/.test(src) && /this\.activateHome\(\)/.test(src) &&
-    /\[HOME_VIEW_TYPE, VIEW_TYPE\]/.test(src));
-  check("WelcomeModal:功能四条 + 三步上手 + 主按钮进添加论文",
-    /class WelcomeModal extends Modal/.test(src) &&
-    ["关系图谱", "添加论文", "动态看板", "搭配 AI 使用"].every((t) => src.includes(t)) &&
-    /AGENTS\.md/.test(src) && /AI agent/.test(src) &&
-    /三步上手/.test(src) && /添加第一篇论文/.test(src));
-  check("欢迎页主按钮 = openAddPaper({ allowNoPdf: true })(增强版添加论文)",
-    /openAddPaper\(\{ allowNoPdf: true \}\)/.test(src));
-  check("关闭后落盘 welcomed=true(不再自动弹);命令面板与设置有手动入口",
-    /this\.settings\.welcomed = true/.test(src) &&
-    /id: "open-welcome"/.test(src) && /显示欢迎页/.test(src));
-}
+console.log("\n== 首页首次使用 ==");
+check("首页不弹介绍窗口，也不延迟抢占当前文档",
+  !/class WelcomeModal|open-welcome|welcomeTimer/.test(uiSource));
+check("空库可从首页开始对话或直接导入",
+  /askFromHome/.test(uiSource) && /导入知识库/.test(uiSource));
 
 console.log("\n== 空库自举与无 PDF 建笔记(从0复刻)==");
 {
@@ -1377,14 +1302,15 @@ console.log("\n== 刷一刷：优先级、随机与安全写回 ==");
     { path: "index", kind: "direction", reading: "未读" },
     { path: "idea", kind: "idea", reading: "未读" },
   ];
-  check("未读池优先于未评分池，且过滤非论文", data.pickBrowsePaper(papers, null, () => 0).paper.path === "a" &&
+  check("未读优先，且过滤非论文", data.pickBrowsePaper(papers, null, () => 0).paper.path === "a" &&
     data.pickBrowsePaper(papers, null, () => 0.999).paper.path === "b" && data.pickBrowsePaper(papers).count === 2);
   check("最高优先级池内有其他论文时避免连续重复", data.pickBrowsePaper(papers, "a", () => 0).paper.path === "b");
   const read = papers.map((p) => ({ ...p, reading: "已读" }));
-  check("没有未读时抽未评分论文，默认评分1也算已评分", data.pickBrowsePaper(read).paper.path === "c");
+  check("没有未读时，高评分比未评分更容易被抽中", data.pickBrowsePaper(read, null, () => 0.75).paper.path === "b" &&
+    data.pickBrowsePaper(read, null, () => 0.999).paper.path === "c");
   const rated = read.map((p) => ({ ...p, importance: 1 }));
-  check("都读过且已评分时全池随机", data.pickBrowsePaper(rated, null, () => 0.999).paper.path === "c" &&
-    data.pickBrowsePaper(rated).reason === "随机回顾");
+  check("都读过且同评分时全池等权", data.pickBrowsePaper(rated, null, () => 0.999).paper.path === "c" &&
+    data.pickBrowsePaper(rated).reason === "按重要度回顾");
   const single = [{ path: "one", kind: "paper" }];
   check("缺少阅读状态按未读处理，滑动时排除当前论文", data.pickBrowsePaper(single).paper.path === "one" &&
     data.pickBrowsePaper(single, "one").paper === null);

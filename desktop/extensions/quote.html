@@ -1,0 +1,210 @@
+<style>
+  :root {
+    font:
+      15px -apple-system,
+      system-ui;
+    color: #19372e;
+    background: #f7f8f5;
+  }
+  body {
+    max-width: 880px;
+    padding: 32px;
+    margin: auto;
+  }
+  h1 {
+    font-size: 28px;
+    letter-spacing: -0.04em;
+    margin: 4px 0 24px;
+  }
+  small,
+  label {
+    color: #63766d;
+  }
+  small {
+    letter-spacing: 0.08em;
+  }
+  main {
+    display: grid;
+    grid-template-columns: 1.1fr 1fr;
+    gap: 24px;
+  }
+  section,
+  aside {
+    padding: 26px;
+    border-radius: 16px;
+    background: white;
+    border: 1px solid #e2e8e1;
+  }
+  aside {
+    background: #163f34;
+    color: white;
+  }
+  aside small {
+    color: #bbd9ce;
+  }
+  label {
+    display: block;
+    margin-bottom: 20px;
+  }
+  input {
+    display: block;
+    font: inherit;
+    padding: 10px;
+    width: 100%;
+    box-sizing: border-box;
+    border: 1px solid #d5ded9;
+    border-radius: 7px;
+    margin-top: 7px;
+    background: #fcfdfb;
+  }
+  input[type="range"] {
+    padding: 0;
+    accent-color: #397761;
+  }
+  output {
+    font-size: 36px;
+    display: block;
+    margin: 12px 0 20px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  p {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    margin: 14px 0;
+  }
+  #meter {
+    height: 8px;
+    margin: 22px 0 26px;
+    background: #c7ee9f;
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  #fill {
+    height: 100%;
+    background: #669788;
+  }
+  button {
+    border: 0;
+    border-radius: 8px;
+    font: inherit;
+    background: #dcf4c9;
+    color: #19372e;
+    padding: 12px;
+    width: 100%;
+    cursor: pointer;
+  }
+  button:hover {
+    background: #bdec9d;
+  }
+  #history button {
+    display: block;
+    text-align: left;
+    background: transparent;
+    border-bottom: 1px solid #d5ded9;
+    border-radius: 0;
+    padding: 10px 0;
+  }
+  @media (max-width: 680px) {
+    main {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>
+<small>项目工具　/　报价</small>
+<h1>服务报价计算器</h1>
+<form>
+  <main>
+    <section>
+      <label
+        >项目名称<input
+          id="project"
+          required
+          maxlength="80"
+          placeholder="例如，春季画册设计"
+      /></label>
+      <label
+        >预计工时<input
+          type="number"
+          id="hours"
+          required
+          min="0.5"
+          step="0.5"
+          max="100000"
+          value="16"
+      /></label>
+      <label
+        >每小时单价（元）<input
+          type="number"
+          id="price"
+          required
+          min="0"
+          step=".01"
+          max="1000000"
+          value="300"
+      /></label>
+      <label
+        >折扣　<b id="percent"></b
+        ><input type="range" id="discount" min="0" max="50" value="10"
+      /></label>
+    </section>
+    <aside>
+      <small>报价合计</small><output id="total"></output>
+      <div id="meter"><div id="fill"></div></div>
+      <p>原价 <span id="base"></span></p>
+      <p>优惠 <span id="off"></span></p>
+      <br /><button type="submit">生成报价草稿</button>
+      <p><small>返回 Pinakes 核对后保存</small></p>
+    </aside>
+  </main>
+</form>
+<h3>最近报价</h3>
+<div id="history">暂无记录</div>
+<script>
+  const el = (id) => document.getElementById(id);
+  const money = (n) =>
+    "¥ " + (n / 100).toLocaleString("zh-CN", { minimumFractionDigits: 2 });
+  function update() {
+    const base = Math.round(
+        +el("hours").value * Math.round(100 * el("price").value),
+      ),
+      rate = +el("discount").value;
+    const off = Math.round((base * rate) / 100);
+    el("percent").textContent = rate + "%";
+    el("base").textContent = money(base);
+    el("off").textContent = "− " + money(off);
+    el("total").textContent = money(base - off);
+    el("fill").style.width = 100 - rate + "%";
+  }
+  document.querySelector("form").oninput = update;
+  document.querySelector("form").onsubmit = async (e) => {
+    e.preventDefault();
+    const project = el("project").value.trim();
+    if (!project) return;
+    await pinakes.setState({ price: el("price").value });
+    await pinakes.draft({
+      title: project + " · 报价",
+      body:
+        "## 费用明细\n\n| 工时 | 单价 | 折扣 | 合计 |\n|---|---|---|---|\n| " +
+        ["hours", "price", "percent", "total"]
+          .map((id) => el(id).value || el(id).textContent)
+          .join(" | ") +
+        " |",
+      steps: ["核对服务范围", "确认报价"],
+    });
+  };
+  (async () => {
+    const state = await pinakes.getState();
+    if (state?.price) el("price").value = state.price;
+    update();
+    const rows = await pinakes.list();
+    if (rows.length) el("history").textContent = "";
+    for (const row of rows.slice(0, 5)) {
+      const b = document.createElement("button");
+      b.textContent = row.title;
+      b.onclick = () => pinakes.open(row.id);
+      el("history").append(b);
+    }
+  })();
+</script>

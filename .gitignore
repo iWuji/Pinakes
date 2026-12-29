@@ -1,23 +1,12 @@
 /wiki/
 /raw/
-# ===== 个人内容一律不入库(只提交项目部分:工具 / 模板 / 规范 / 骨架配置)=====
-
-# 原始论文 / 网页来源(整个目录)
-raw/
-
-
-# 专题调研与想法的正文(个人内容;目录结构已在 template/ 里)
-
-# 变更日志(个人工作记录;仓库级与 wiki 级都不入库)
-log.md
-
+/log.md
 # 通用忽略
 .venv/
 __pycache__/
 *.pyc
 .DS_Store
 
-# Obsidian: 提交插件代码与配置(方便换机复现),只忽略易变的本机状态
 installer/template/.obsidian/workspace.json
 installer/template/.obsidian/workspace-mobile.json
 installer/template/.obsidian/plugins/*/data.json.bak
@@ -35,4 +24,33 @@ installer/template/.obsidian/plugins/*/operations.json*
 installer/template/.obsidian/plugins/*/backups/
 installer/template/.obsidian/plugins/*/paper-drafts.json*
 installer/template/.obsidian/plugins/pinakes-explorer/activity.json*
+installer/template/.obsidian/plugins/pinakes-explorer/pdf-annotations.json*
+installer/template/.obsidian/plugins/pinakes-explorer/pdf-translations/
 installer/template/.obsidian/plugins/pinakes-explorer/ai-chats/
+installer/template/.obsidian/plugins/pinakes-explorer/ai-schedules-*.json*
+
+# Application packages belong in Releases or Apple distribution, never in Git.
+*.app/
+*.dmg
+*.pkg
+*.ipa
+*.xcarchive/
+*.xcresult/
+*.dSYM/
+*.dSYM.zip
+*.mobileprovision
+*.provisionprofile
+*.p12
+*.p8
+*.keychain-db
+.env
+.env.*
+!.env.example
+
+/desktop/build/
+/desktop/node_modules/
+
+# Public repository ships only the extension SDK.
+/desktop/*
+!/desktop/extensions/
+/mobile/

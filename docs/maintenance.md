@@ -4,7 +4,11 @@
 
 ## 源码与发行物
 
-- 插件 JavaScript 只维护 `src/` 中的源码：`main.js` 为界面入口，`library-service.js` 为共享索引、导入与恢复服务，`adapters.js` 为资源适配器。根目录 `styles.css` 是样式源文件。
+个人库 `wiki/` 与原始资料 `raw/` 整体忽略。插件和安装模板只从 `installer/seed/`、`installer/defaults/` 和构建产物取材。不要将运行中的库作为模板来源。发布前运行 `python3 tools/check-public.py`。
+
+个人库 `wiki/` 与原始资料 `raw/` 整体忽略。插件和安装模板只从 `installer/seed/`、`installer/defaults/` 和构建产物取材。不要将运行中的库作为模板来源。发布前运行 `python3 tools/check-public.py`。
+
+- 插件 JavaScript 只维护 `src/` 中的源码：`main.js` 为界面入口，`library-service.js` 为共享索引、导入与恢复服务，`adapters.js` 为资源适配器。样式从 `src/styles/index.css` 引入，由构建生成根目录 `styles.css`。
 - `manifest.json` 是插件元数据真源；ID 固定为 `pinakes-explorer`。版本与 `package.json`、`versions.json` 同步。
 - esbuild 将源码与适配器打包为根目录 `main.js`。Obsidian 只需 `main.js`、`manifest.json`、`styles.css`，不能依赖额外的本地模块。
 - `wiki/.obsidian/plugins/pinakes-explorer/` 是本机运行副本；`installer/template/` 是可选完整库模板。不要直接改这些副本再反推源码。
@@ -20,7 +24,7 @@ npm run build
 npm run check
 npm test
 python3 -m pip install -r requirements.txt
-python3 tools/lint.py --wiki-dir wiki/
+python3 tools/lint.py --wiki-dir installer/template/
 ```
 
 插件变更运行构建、元数据检查、公开模板回归与三文件发行包测试。本地完整内容回归可运行 `npm run test:vault`。lint 的 error 必须为 0，warn 是已有待补内容，不允许通过编造元数据消除。测试库与真实 Obsidian 界面验证分开报告，Node 测试不能证明界面已验证。
@@ -35,9 +39,15 @@ PDF 更新和归档也通过共享服务记录操作。PDF 先备份旧文件与
 
 分享包的恢复计划先写文件，再补齐分类链接并重建方向表。补链沿用本地已有的方向归属。
 
+PDF 阅读增强由 `src/views/pdf-reader.js` 挂载到原生 PDF 视图。批注列表、编辑与选文翻译通过 `src/views/pdf-translation-view.js` 在右栏复用原有视图 ID。双语对照由 `src/views/pdf-bilingual.js` 按原生 PDF.js 可见页面渲染，`src/views/pdf-blocks.js` 提取归一化文字块，`src/ai/pdf-cache.js` 管理按翻译服务和原文内容区分的本地译文。测试时核对左右滚动、缩放、切换文档、快速翻页、批注定位和退出后的侧栏恢复。选区相对 PDF.js 文字层归一化，页面回收后重绘，文件与目录改名通过 vault 事件更新路径。`src/pdf-annotations.js` 管理本地批注与备份。`src/ai/pdf-study.js` 只生成翻译或阅读随记追加预览，应用与撤销复用笔记对比视图。修改后应在真实 Obsidian 检查缩放、重开、跨页跳转、取消翻译和应用后撤销。
+
 阅读草稿以论文路径和编辑字段保存，由 `src/paper-drafts.js` 串行合并。保存、取消或恢复当前章节时，其他章节的草稿仍保留。主副本及备份包含笔记原文，只保留在本机。
 
-AI 对话由 `src/ai/sessions.js` 按研究对象维护会话列表，在插件数据目录的 `ai-chats/` 原子保存独立记录。保存范围包含消息、草稿和来源定位。临时附件和读取授权只留在内存。该目录不随迁移包和发行模板复制。
+内置研究流程与适用范围维护在 `src/ai/research-skills.js`。普通问答仅提供适用技能的目录，模型用 `load_skill` 获取本轮协议。研究建议、检索确认和笔记修改授权各自独立。
+
+AI 对话由 `src/ai/sessions.js` 按研究对象维护会话列表，在插件数据目录的 `ai-chats/` 原子保存独立记录。保存范围包含消息、草稿、来源定位和符合条件的待审笔记建议。普通建议在 `src/ai/edit-checkpoint.js` 中筛选，恢复时复核原文和预期结果。临时附件和读取授权只留在内存。该目录不随迁移包和发行模板复制。
+
+AI 定时任务由 `src/ai/scheduled-tasks.js` 按本地日历调度，记录每个任务的执行游标和最近一次结果。原子保存运行游标后才启动 Codex；中断后不自动重放同一次执行。任务使用独立的临时 Codex 会话，每库同一时间执行一个任务。保存文件 `ai-schedules-*.json` 按设备命名，不进入迁移包或发行模板。
 
 AI 笔记修改由模型提交文件内的目标编号和本轮证据，Pinakes 用原文快照生成前后对比。应用时校验磁盘与打开的编辑缓冲区，以 `vault.process` 完成单文件写入，原文备份保存在 `backups/ai-edit-*`。会话内撤销仅在笔记仍与应用结果一致时执行。预览使用 Obsidian 的工作区视图。 [Obsidian 工作区](https://docs.obsidian.md/plugins/ui/workspace)
 
@@ -45,7 +55,7 @@ AI 笔记修改由模型提交文件内的目标编号和本轮证据，Pinakes 
 
 `src/paper-discovery.js` 把各方向的浏览进度和近期跳过路径保存到本库插件设置。首页预览和切换不写入阅读记录。仅在可选候选中使用阅读历史与已有的论文关系调整抽样权重，显示的关联对象来自索引中的显式关系。
 
-每日活跃度由 `src/activity-log.js` 记录在插件目录的 `activity.json` 和 `.bak` 中；这些是个人历史，不提交或复制到发行模板。统计按本地日期，启动扫描不回填活动，导入使用操作 ID 去重。笔记写入失败不计数，活跃度存储失败不能反过来把成功论文操作报成失败。首页只刷新热力图，不因统计更新重置推荐、搜索或滚动位置。
+桌面版和 Obsidian 的本地库共用 `src/footprint.js` 核对论文活动，`src/paper-activity.js` 负责识别状态、正文和元数据变化。文件事件按路径合并，普通保存只核对变动的笔记。启动、手动刷新、路径不明或同步时全量核对。首次扫描只建立基线，之后按本地日期记录两次扫描之间的可见变化。同一篇论文的多次离线修改只能看到最终状态。收录日志用于核实历史日期。插件目录下 `activity.json*` 包括旧账本、备份、增量索引和同步标记，都是个人数据，不提交或复制到发行模板。没有插件目录时桌面版使用本机 study 目录。无本地文件系统的适配器保留事件模式。笔记写入失败不计数，活跃度存储失败不能反过来把成功论文操作报成失败。首页只刷新热力图，不因统计更新重置推荐、搜索或滚动位置。
 
 用户明确要求恢复历史时，可运行 `tools/backfill_activity.cjs`：先预览，使用创建时间及批量格式修改前的备份时间，每篇论文保留创建日和不同日期的最后修改记录；不凭时间推测具体状态修改。应用前备份活跃度文件，稳定 ID 保证重复导入不累计；`activity.json.import` 供插件重载时重新合并，防止旧实例覆盖迁移结果。启动时发现已有文件的 create 事件不能算新添论文。迁移不修改论文、PDF 或文件时间，也不进入发行模板。
 
@@ -53,10 +63,10 @@ AI 笔记修改由模型提交文件内的目标编号和本轮证据，Pinakes 
 
 ## Schema、索引与关系
 
-实体与字段的唯一真源是 `wiki/_schema/kinds.yml` 和 `fields.yml`；插件读取编译结果 `.compiled.json`。修改后运行：
+实体与字段的唯一真源是 `installer/seed/_schema/kinds.yml` 和 `fields.yml`；插件读取编译结果 `.compiled.json`。修改后运行：
 
 ```bash
-python3 tools/pinakes.py schema --apply
+python3 tools/pinakes.py --wiki-dir installer/seed schema --apply
 ```
 
 修改论文 frontmatter 的 `title`、`tags`、`table_summary` 或年份后重建方向索引：

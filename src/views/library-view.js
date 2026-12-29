@@ -3,10 +3,12 @@
 const { bindInlineInput, bindPdfDrop } = require("../components/direct-actions.js");
 const { directionPicker } = require("../components/directions.js");
 const { entityLabel, paperDisplayTitle, paperPublication } = require("../components/entity-labels.js");
+const { replaceNextStep, replaceResearchSection } = require("../research-content.js");
+const { splitFrontmatter } = require("../core/frontmatter.js");
 const { markdownHeadings } = require("../markdown-headings.js");
 const { prepareSearchEntry, searchEntries, formatSearchEvidence } = require("../paper-search.js");
 const { attachSegmentedIndicator } = require("../components/segmented-control.js");
-const { buildResearchData, extractExcerpt, renderResearchTree, renderResearchOverview, renderResearchDocument } = require("./research-workspace.js");
+const { buildResearchData, extractExcerpt, renderResearchTree, renderResearchOverview, renderResearchDocument, researchStatusFilters, updateResearchStatus } = require("./research-workspace.js");
 const { dirname, join } = require("path").posix;
 
 const readingStyles = {
@@ -14,30 +16,67 @@ const readingStyles = {
   "已读": ["check", "is-done"], "精读": ["star", "is-strong"],
 };
 
-function createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE, PINAKES_ICON_ID, READING_UNREAD, DEFAULT_SCHEMA, LibraryActions, libraryService, parseFrontmatter, kindOfPath, mkBtn, styleModal, viewDirectionCatalog, animateContent, Component, MarkdownRenderer, splitFrontmatter, patchScalarField, hasReadableSection, IDEA_STAGES }) {
+function createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE, PINAKES_ICON_ID, READING_UNREAD, DEFAULT_SCHEMA, LibraryActions, libraryService, parseFrontmatter, kindOfPath, mkBtn, styleModal, viewDirectionCatalog, animateContent, Component, Scope, MarkdownRenderer, hasReadableSection }) {
   return class LibraryView extends ItemView {
     constructor(leaf, plugin) {
       super(leaf); this.plugin = plugin; this.mode = "papers"; this.filters = {}; this.version = 0; this.closed = false; this.selectedPapers = new Set(); this.docRenderer = null;
+      this.progressDrafts = new Map();
+      this.todoDrafts = new Map();
+      this.questionDrafts = new Map();
+      this.researchDisclosures = new Set();
+      this.pages = new Map();
+      this.backStack = [];
     }
     getViewType() { return LIBRARY_VIEW_TYPE; }
     getDisplayText() { return ({ papers: "论文库", queue: "阅读队列", topic: "专题研究", idea: "研究想法" })[this.mode]; }
     getIcon() { return "list"; }
-    getState() { return { mode: this.mode, filters: { ...this.filters } }; }
-    async setState(state) {
-      if (state && ["papers", "queue", "topic", "idea"].includes(state.mode)) this.mode = state.mode;
-      this.initialFilters = state?.filters || {};
-      if (this.list) await this.showMode(this.mode, this.initialFilters);
+    getState() {
+      return { mode: this.mode, filters: { ...this.filters }, scroll: this.list?.scrollTop || 0,
+        pageSize: this.pageSize, archiveOpen: this.archiveOpen, backLabel: this.backLabel };
+    }
+    async setState(state, result) {
+      if (!["papers", "queue", "topic", "idea"].includes(state?.mode)) return;
+      if (result) result.history = true;
+      if (!this.list) {
+        this.initialState = state;
+        return;
+      }
+      await this.restorePage(state);
+    }
+    async showMode(mode, initialFilters) {
+      const page = initialFilters === undefined && mode !== this.mode ? this.pages.get(mode) : null;
+      return this.navigate(page || { mode, filters: initialFilters || {} });
+    }
+    async navigate(page) {
+      page = { ...page, backLabel: this.getDisplayText() };
+      if (!this.leaf.history?.back) this.backStack.push(this.getState());
+      if (this.leaf.getViewState) {
+        return this.leaf.setViewState({ ...this.leaf.getViewState(), state: page });
+      }
+      return this.restorePage(page);
+    }
+    async goBack() {
+      // Obsidian restores the view state on restart, but can discard the previous leaf history.
+      const history = this.leaf.history;
+      if (this.backLabel && history?.back && history.backHistory?.length !== 0) return history.back();
+      const page = this.backStack.pop();
+      if (page) return this.restorePage(page);
+      return this.openResearchOverview();
     }
     async onOpen() {
       this.closed = false;
       this.presentedScope = null;
       const root = this.contentEl; root.empty(); root.addClass("pnx"); root.addClass("pnx-library");
-      const top = root.createDiv({ cls: "pnx-library-toolbar" });
+      const top = this.toolbar = root.createDiv({ cls: "pnx-library-toolbar" });
       mkBtn(top, PINAKES_ICON_ID, "返回首页", () => this.plugin.activateHome());
+      this.backButton = mkBtn(top, "chevron-left", "返回上一页", () => this.goBack());
       this.tabs = top.createDiv({ cls: "pnx-library-tabs", attr: { role: "group", "aria-label": "研究页面" } });
       for (const [mode, label] of [["papers", "论文库"], ["topic", "专题研究"], ["idea", "研究想法"]]) {
         const tab = this.tabs.createEl("button", { text: label, attr: { type: "button", "data-mode": mode } });
-        tab.addEventListener("click", () => this.showMode(mode));
+        tab.addEventListener("click", () => {
+          const target = mode === "papers" ? this.lastPaperMode || mode : mode;
+          if (target !== this.mode) return this.showMode(target);
+        });
       }
       this.tabsIndicator = attachSegmentedIndicator(this.tabs);
       this.add = top.createEl("button", { cls: "mod-cta pnx-library-add", attr: { type: "button" } });
@@ -47,7 +86,7 @@ function createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE
         if (["papers", "queue"].includes(this.mode)) {
           const actions = new LibraryActions(this.app, this.plugin);
           await actions.openAddPaper({ directionPath: this.catalog?.byPath.has(this.filters.scope) ? this.filters.scope : undefined, domainPath: this.catalog?.byDomain.has(this.filters.scope) ? this.filters.scope : undefined });
-        } else this.plugin.openResearchNoteForm(this.mode, this.filters.scope || "");
+        } else this.startResearchCreate(this.researchCreate);
       }));
       mkBtn(top, "message-square", "问 AI", () => this.run(() => this.plugin.revealAiChat()));
       this.layout = root.createDiv({ cls: "pnx-library-layout" });
@@ -55,10 +94,30 @@ function createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE
       this.navigation = this.layout.createEl("aside", { cls: "pnx-library-nav", attr: { id: navigationId } });
       this.tree = this.navigation.createEl("nav", { attr: { "aria-label": "浏览论文库" } });
       this.domainFold = new Set();
+      this.documentFold = new Set();
       this.archiveTreeExpanded = new Set();
       const pane = this.pane = this.layout.createDiv({ cls: "pnx-library-pane" });
       this.scopeHeader = pane.createDiv({ cls: "pnx-library-scope" });
-      this.navigationToggle = this.scopeHeader.createEl("button", { cls: "pnx-library-nav-toggle", attr: {
+      const directory = this.scopeHeader.createDiv({ cls: "pnx-library-directory-control" });
+      this.researchDirectory = directory.createEl("button", { cls: "pnx-research-directory-current", attr: {
+        type: "button", "aria-controls": navigationId, "aria-expanded": "false",
+      } });
+      this.researchDirectoryName = this.researchDirectory.createSpan();
+      setIcon(this.researchDirectory.createSpan({ attr: { "aria-hidden": "true" } }), "chevron-down");
+      this.researchDirectory.addEventListener("click", () => this.setNavigation(!this.navOpen || this.navPreview));
+      this.researchDirectory.addEventListener("pointerenter", event => {
+        clearTimeout(this.researchNavTimer);
+        if (this.isResearchMode() && event.pointerType === "mouse" && !this.navOpen)
+          this.setNavigation(true, { preview: true });
+      });
+      const closePreview = () => {
+        if (this.navPreview) this.researchNavTimer = setTimeout(() => this.setNavigation(false), 160);
+      };
+      directory.addEventListener("pointerleave", closePreview);
+      this.navigation.addEventListener("pointerenter", () => clearTimeout(this.researchNavTimer));
+      this.navigation.addEventListener("pointerleave", closePreview);
+      this.navigation.addEventListener("focusin", () => { this.navPreview = false; clearTimeout(this.researchNavTimer); });
+      this.navigationToggle = directory.createEl("button", { cls: "pnx-library-nav-toggle", attr: {
         type: "button", "aria-expanded": "false", "aria-controls": navigationId, "aria-label": "浏览研究方向", title: "浏览研究方向",
       } });
       setIcon(this.navigationToggle, "panel-left");
@@ -67,10 +126,10 @@ function createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE
         if (event.key !== "Escape" || !this.navOpen) return;
         event.preventDefault();
         this.setNavigation(false);
-        this.navigationToggle.focus();
+        (this.isResearchMode() ? this.researchDirectory : this.navigationToggle).focus();
       });
       this.layout.addEventListener("click", event => {
-        if (this.navOpen && !this.navigation.contains(event.target) && !this.navigationToggle.contains(event.target)) this.setNavigation(false);
+        if (this.navOpen && !this.navigation.contains(event.target) && !directory.contains(event.target)) this.setNavigation(false);
       });
       const heading = this.scopeHeader.createDiv({ cls: "pnx-library-scope-labels" });
       this.scopeHeading = heading.createEl("h2");
@@ -92,6 +151,7 @@ function createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE
       this.scopeOverviewBody = this.scopeOverview.createDiv({ cls: "pnx-scope-overview-body" });
       this.scopeOverview.hide();
       this.controls = pane.createDiv({ cls: "pnx-library-filters" });
+      this.researchCreate = pane.createDiv({ cls: "pnx-rw-create" });
       this.chips = pane.createDiv({ cls: "pnx-filter-chips" });
       this.batchBar = pane.createDiv({ cls: "pnx-library-batch" });
       this.selectionLabel = this.batchBar.createSpan();
@@ -114,7 +174,7 @@ function createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE
       bindPdfDrop(root, files => this.importDroppedPdfs(files, this.filters.scope), {
         enabled: () => !this.isResearchMode(), onError: error => new Notice(error.message),
       });
-      await this.showMode(this.mode, this.initialFilters || {});
+      await this.restorePage(this.initialState || { mode: this.mode });
     }
     async run(action) {
       try { await action(); }
@@ -127,7 +187,7 @@ function createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE
       });
     }
 
-    inlineName(parent, label, initial, save, onClose = () => {}) {
+    inlineName(parent, label, initial, save, onClose = () => {}, inputOptions) {
       if (this.nameEditor) return;
       const input = this.nameEditor = parent.createEl("input", { type: "text", cls: "pnx-name-inline", attr: { "aria-label": label, placeholder: label } });
       input.value = initial;
@@ -146,7 +206,7 @@ function createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE
         try { await save(value); close(); }
         catch (error) { input.disabled = false; new Notice(error.message); input.focus(); }
         finally { busy = false; }
-      }, () => { if (!busy) close(); });
+      }, () => { if (!busy) close(); }, inputOptions);
       input.focus();
       input.select?.();
     }
@@ -213,13 +273,16 @@ function createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE
       });
     }
 
-    setNavigation(open) {
+    setNavigation(open, { preview = false } = {}) {
+      clearTimeout(this.researchNavTimer);
       this.navOpen = open;
+      this.navPreview = open && preview;
       this.layout.toggleClass("is-nav-open", open);
       this.navigationToggle.setAttribute("aria-expanded", String(open));
+      this.researchDirectory.setAttribute("aria-expanded", String(open));
       if (open) {
         animateContent(this.tree, { distance: 4, duration: 170 });
-        (this.tree.querySelector?.('[aria-current="page"]') || this.tree.querySelector?.("button"))?.focus({ preventScroll: true });
+        if (!preview) (this.tree.querySelector?.('[aria-current="page"]') || this.tree.querySelector?.("button"))?.focus({ preventScroll: true });
       }
     }
     focusClassification() {
@@ -246,34 +309,132 @@ function createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE
       this.docRenderer = comp || null;
     }
     isResearchMode() { return this.mode === "topic" || this.mode === "idea"; }
+    async openResearchOverview() {
+      if (!this.research) return;
+      const filters = { ...this.filters, researchOverview: true };
+      delete filters.scope;
+      return this.navigate({ mode: this.mode, filters });
+    }
+
+    async openResearchDocument(path, { focusQuestion = false, showAdvancing = false } = {}) {
+      if (!this.research?.byPath.has(path)) return;
+      if (showAdvancing) this.researchDisclosures.add(path + ":advancing");
+      this.focusResearchQuestion = focusQuestion;
+      await this.navigate({ mode: this.mode, filters: { ...this.filters, scope: path } });
+      if (!focusQuestion && this.filters.scope === path)
+        this.list.querySelector(".pnx-rw-title")?.focus({ preventScroll: true });
+    }
+
+    startResearchCreate(host, parentPath = "") {
+      const mode = this.mode;
+      const label = mode === "topic" ? "输入专题名称，回车创建" : "写下想法，回车创建";
+      this.inlineName(host, label, "", async title => {
+        const path = await libraryService(this.plugin).createResearchNote(mode, title, { parentPath });
+        if (this.closed || this.mode !== mode) return;
+        await this.refresh();
+        await this.openResearchDocument(path, { focusQuestion: mode === "topic" });
+      }, () => {}, { commitOnBlur: false });
+    }
+
+    async writeResearchSection(entry, update, onSaved) {
+      try {
+        const file = this.app.vault.getAbstractFileByPath(entry.path);
+        if (!file) throw new Error("找不到笔记。");
+        await this.app.vault.process(file, text => {
+          if (file.path !== entry.path || parseFrontmatter(text).archived) throw new Error("笔记已移动或归档。");
+          return update(text);
+        });
+        libraryService(this.plugin).invalidateRecord(file);
+      } catch (error) {
+        new Notice(error.message);
+        return false;
+      }
+      onSaved?.();
+      await this.plugin.refreshBrowseViews().catch(console.warn);
+      return true;
+    }
+
+    toggleResearchFold(path, folded = this.domainFold) {
+      const opening = folded.delete(path);
+      if (!opening) folded.add(path);
+      return opening;
+    }
+
+    changeResearchNext(entry, expected, replacement, onSaved) {
+      return this.writeResearchSection(entry, text => replaceNextStep(text, expected, replacement), onSaved);
+    }
+
+    clearResearchFilters() {
+      for (const key of ["q", "tag", "status"]) this.filters[key] = "";
+      this.search.value = this.selects.tag.value = this.selects.status.value = "";
+      this.filterControl.open = false;
+      this.search.focus();
+      return this.applyFilters();
+    }
+
+    openResearchFile(path, heading) {
+      if (heading && this.app.workspace.openLinkText) {
+        return this.run(() => this.app.workspace.openLinkText(`${path}#${heading}`, path, true));
+      }
+      return this.openFile(path);
+    }
+
+    async changeResearchStatus(entry, field, expected, value) {
+      try {
+        const file = await updateResearchStatus(this.app, entry, field, expected, value);
+        libraryService(this.plugin).invalidateRecord(file);
+      } catch (error) {
+        new Notice(error.message);
+      }
+      await this.plugin.refreshBrowseViews().catch(console.warn);
+    }
     openResearchMenu(event, entry, anchor) {
+      const inDetail = this.filters.scope === entry.path;
+      const createChild = inDetail && !entry.isArchived && !this.research.directChildren(entry.path).length;
       this.plugin.showMenu(event, [
         ["编辑", "pencil", () => this.plugin.openResearchAction(entry, "edit")],
         ["打开原文", "file-text", () => this.openFile(entry.path)],
-        [entry.kind === "topic" ? "新建子专题" : "新建子想法", "plus", () => this.plugin.openResearchNoteForm(this.mode, entry.path)],
+        createChild ? [this.mode === "topic" ? "新建子专题" : "新建子文档", "plus", () => {
+          if (this.nameEditor) return;
+          this.startResearchCreate(this.list.querySelector(".pnx-rw-doc").createDiv({ cls: "pnx-rw-create-child" }), entry.path);
+        }] : null,
+        inDetail ? ["问 AI", "message-square", () => this.plugin.revealAiChat()] : null,
+        entry.kind === this.research?.leafKind ? ["批注", "message-square", () => this.plugin.openResearchAction(entry, "card")] : null,
         [entry.fm.archived ? "取消归档" : "归档", entry.fm.archived ? "archive-restore" : "archive",
           () => this.run(() => this.plugin.openResearchAction(entry, "archive"))],
-        ["删除", "trash-2", () => this.plugin.openResearchAction(entry, "delete")],
+        entry.kind === this.research?.leafKind ? ["删除", "trash-2", () => this.plugin.openResearchAction(entry, "delete")] : null,
       ], anchor);
     }
-    async showMode(mode, initialFilters = {}) {
-      this.archiveOpen = false;
+    async restorePage({ mode, filters: initialFilters = {}, scroll = 0, pageSize, archiveOpen = false, backLabel }) {
+      if (this.entries) this.pages.set(this.mode, this.getState());
+      this.backLabel = backLabel;
+      this.archiveOpen = archiveOpen;
+      this.focusResearchQuestion = this.focusResearchQuestion && mode === "topic" && !!initialFilters.scope;
+      this.nameEditor?.remove();
+      this.nameEditor = null;
       this.setDocRenderer(null);
       this.mode = mode;
-      if (this.navOpen) this.navigationToggle.focus();
+      if (!this.isResearchMode()) this.lastPaperMode = mode;
+      this.leaf.updateHeader?.();
+      this.titleEl?.setText(this.getDisplayText());
+      this.backButton.toggle(Boolean(backLabel));
+      this.backButton.setAttribute("title", backLabel ? "返回" + backLabel : "返回上一页");
       this.setNavigation(false);
       this.selectionMode = false;
       this.selectedPapers.clear();
-      this.filters = { reading: mode === "queue" ? "active" : "", q: "", year: "", direction: "", importance: "", tag: "", sort: "year", ...initialFilters };
+      this.filters = { reading: "", q: "", year: "", direction: "", importance: "", tag: "", status: "", sort: (mode === "idea" || mode === "topic") ? "recent" : "year", ...initialFilters };
+      if (mode === "queue" && ![READING_UNREAD, "在读"].includes(this.filters.reading)) this.filters.reading = "";
       const papers = mode === "papers" || mode === "queue";
       const isResearch = !papers;
+      if (isResearch && !["recent", "title", "relevance"].includes(this.filters.sort)) this.filters.sort = "recent";
+      this.layout.toggleClass("is-research", isResearch);
       this.navigation.toggle(true);
       this.navigation.toggleClass("is-research", isResearch);
+      this.tree.setAttribute("aria-label", isResearch ? (mode === "topic" ? "专题目录" : "想法目录") : "浏览论文库");
       if (this.pane) this.pane.toggleClass("is-research", isResearch);
       this.scopeHeading.setText(this.getDisplayText());
-      const navigationLabel = papers ? "浏览研究方向" : mode === "topic" ? "浏览专题目录" : "浏览想法目录";
-      this.navigationToggle.setAttribute("aria-label", navigationLabel);
-      this.navigationToggle.setAttribute("title", navigationLabel);
+      this.navigationToggle.toggle(papers);
+      this.add.show();
       this.scopeEdit.toggle(papers);
       this.scopeColor.hide();
       this.scopeDiscovery.hide();
@@ -290,16 +451,16 @@ function createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE
       this.controls.empty();
       const placeholder = mode === "topic" ? "搜索专题" : mode === "idea" ? "搜索想法"
         : this.filters.scope ? "搜索当前方向" : "搜索标题、作者或标签";
-      this.search = this.controls.createEl("input", { type: "search", placeholder, attr: { "aria-label": "搜索笔记" } });
+      this.search = this.controls.createEl("input", { type: "search", placeholder, attr: { "aria-label": isResearch ? placeholder : "搜索笔记" } });
       this.search.value = this.filters.q;
       this.search.addEventListener("input", () => { this.filters.q = this.search.value; this.applyFilters(); });
       const filters = this.filterControl = this.controls.createEl("details", { cls: "pnx-library-filter-control" });
-      filters.createEl("summary", { text: "筛选" });
+      filters.createEl("summary", { text: papers ? "筛选" : "筛选与排序" });
       const panel = filters.createDiv({ cls: "pnx-library-filter-panel" });
       this.selects = {};
       this.tagOptions = null;
-      for (const [key, label] of [["reading", "阅读状态"], ["year", "年份"], ["importance", "重要度"], ["tag", "标签"]]) {
-        if (!papers && key !== "tag") continue;
+      for (const [key, label] of [["reading", "阅读状态"], ["year", "年份"], ["importance", "重要度"], ["tag", "标签"], ["status", mode === "topic" ? "调研状态" : "研究阶段"]]) {
+        if (papers ? key === "status" : !["tag", "status"].includes(key)) continue;
         const row = panel.createEl("label");
         row.createSpan({ text: label });
         if (key === "tag") {
@@ -309,19 +470,24 @@ function createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE
         } else this.selects[key] = row.createEl("select", { attr: { "aria-label": label } });
       }
       filters.addEventListener("toggle", () => {
-        if (filters.open) for (const [key, select] of Object.entries(this.selects)) if (key !== "sort") select.value = this.filters[key];
+        if (filters.open) for (const [key, select] of Object.entries(this.selects)) if (!papers || key !== "sort") select.value = this.filters[key];
       });
+      const sortHost = papers ? this.controls : panel.createEl("label");
+      if (!papers) sortHost.createSpan({ text: "排序" });
+      const sort = this.selects.sort = sortHost.createEl("select", { attr: { "aria-label": "排序" } });
+      if (papers) sort.addEventListener("change", () => { this.filters.sort = sort.value; this.applyFilters(); });
       const buttons = panel.createDiv({ cls: "pnx-form-actions" });
       buttons.createEl("button", { text: "重置" }).addEventListener("click", () => {
-        for (const [key, select] of Object.entries(this.selects)) if (key !== "sort") select.value = "";
+        for (const [key, select] of Object.entries(this.selects)) {
+          if (key !== "sort") select.value = "";
+          else if (!papers) select.value = "recent";
+        }
       });
       buttons.createEl("button", { text: "应用", cls: "mod-cta" }).addEventListener("click", () => {
-        for (const [key, select] of Object.entries(this.selects)) if (key !== "sort") this.filters[key] = select.value.trim();
+        for (const [key, select] of Object.entries(this.selects)) if (!papers || key !== "sort") this.filters[key] = select.value.trim();
         filters.open = false;
         this.applyFilters();
       });
-      const sort = this.selects.sort = this.controls.createEl("select", { attr: { "aria-label": "排序" } });
-      sort.addEventListener("change", () => { this.filters.sort = sort.value; this.applyFilters(); });
       this.selectionToggle = null;
       if (papers) {
         this.selectionToggle = this.controls.createEl("button", { cls: "pnx-library-selection-toggle", attr: { type: "button", "aria-pressed": "false", title: "选择论文", "aria-label": "选择论文" } });
@@ -329,8 +495,10 @@ function createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE
         this.selectionToggle.createSpan({ text: "选择" });
         this.selectionToggle.addEventListener("click", () => this.setSelectionMode(!this.selectionMode));
       }
-      this.pageSize = 60;
+      this.pageSize = pageSize || (mode === "queue" ? 6 : 60);
+      const version = this.version + 1;
       await this.refresh();
+      if (version === this.version) this.list.scrollTop = scroll;
     }
     async refresh(snapshot) {
       if (this.closed) return;
@@ -363,8 +531,7 @@ function createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE
         }
         const years = [...new Set(this.entries.map(r => r.fm.year).filter(Boolean))].sort().reverse();
         const tags = [...new Set((this.research ? this.research.allDocs : this.entries).flatMap(r => r.fm.tags || []))].sort();
-        this.filterControl.toggle(papers || tags.length > 0);
-        this.selects.sort.toggle(papers || years.length > 0);
+        this.filterControl.toggle(papers || this.research.allDocs.length > 0);
         const paths = new Set(this.entries.map((r) => r.path));
         for (const path of this.selectedPapers) if (!paths.has(path)) this.selectedPapers.delete(path);
         const options = {
@@ -372,12 +539,21 @@ function createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE
           year: [["", "全部年份"], ...years.map(y => [String(y), String(y)])],
           importance: [["", "全部重要度"], ["none", "未评分"], ...[1, 2, 3, 4, 5].map((n) => [String(n), String(n)])],
           tag: [["", "全部标签"], ...tags.map(t => [t, t])],
-          sort: [["year", "年份从新到旧"], ["importance", "重要度从高到低"], ["title", "按标题排序"]],
+          status: papers ? [] : [["", "全部状态"], ...researchStatusFilters(this.research)],
+          sort: papers ? [["year", "年份从新到旧"], ["importance", "重要度从高到低"], ["title", "按标题排序"]]
+            : [["recent", this.mode === "idea" ? "最近进展" : "最近更新"], ["title", "按标题排序"], ["relevance", "匹配度"]],
         };
+        if (this.mode === "queue") {
+          options.reading = [["", "未读与在读"], [READING_UNREAD, READING_UNREAD], ["在读", "在读"]];
+        }
         for (const [key, select] of Object.entries(this.selects)) {
           const choices = key === "tag" ? this.tagOptions : select;
           choices.empty();
-          for (const [value, label] of options[key]) choices.createEl("option", { text: label, attr: { value } });
+          const values = options[key];
+          if (key === "status" && this.filters.status && !values.some(([value]) => value === this.filters.status)) {
+            values.push([this.filters.status, this.filters.status === "__unset" ? "未设置" : this.filters.status]);
+          }
+          for (const [value, label] of values) choices.createEl("option", { text: label, attr: { value } });
           select.value = this.filters[key];
         }
         const scroll = this.list.scrollTop;
@@ -392,7 +568,7 @@ function createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE
       });
     }
     applyFilters() {
-      this.pageSize = 60;
+      this.pageSize = this.mode === "queue" ? 6 : 60;
       this.list.scrollTop = 0;
       return this.renderResults();
     }
@@ -410,33 +586,24 @@ function createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE
         if (icon) setIcon(button.createSpan({ cls: "pnx-library-scope-icon", attr: { "aria-hidden": "true" } }), icon);
         button.createSpan({ cls: "pnx-library-scope-label", text: title });
         if (count !== "" && count != null) button.createSpan({ cls: "pnx-direction-count", text: String(count) });
-        button.addEventListener("click", () => this.run(() => this.showMode(mode, { scope })));
+        button.addEventListener("click", () => this.run(() => this.showMode(mode, mode === "queue" ? undefined : { scope })));
         return button;
       };
       if (this.isResearchMode() && this.research) {
         renderResearchTree(this.tree, this.research, {
           currentScope: current,
+          overviewActive: Boolean(this.filters.researchOverview && !current),
+          onOpenOverview: () => this.openResearchOverview(),
           domainFold: this.domainFold,
           archiveExpanded: this.archiveTreeExpanded,
-          onSelect: path => this.run(() => this.showMode(this.mode, { scope: path })),
-          onToggleFold: path => {
-            const opening = this.domainFold.delete(path);
-            if (!opening) this.domainFold.add(path);
-            return opening;
-          },
+          onSelect: path => this.run(() => this.openResearchDocument(path)),
+          onToggleFold: path => this.toggleResearchFold(path),
           onToggleArchive: () => {
             const opening = !this.archiveTreeExpanded.delete(this.mode);
             if (opening) this.archiveTreeExpanded.add(this.mode);
             return opening;
           },
-          onCreate: (parentPath, row) => {
-            if (!row || !parentPath) return this.plugin.openResearchNoteForm(this.mode, parentPath);
-            const kind = this.mode;
-            this.inlineName(row, kind === "topic" ? "新专题名称" : "新想法名称", "", async name => {
-              const path = await libraryService(this.plugin).createResearchNote(kind, name, { parentPath });
-              await this.showMode(kind, { scope: path });
-            });
-          },
+          onOpenIndex: path => this.openFile(path),
           bindTopicDrop: (button, row, path) => this.bindPaperTarget(button, row, { path, topic: true }),
           mkBtn, setIcon, animateContent,
         });
@@ -444,7 +611,7 @@ function createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE
       }
       const { domains, other, unfiled } = this.catalog;
       select(this.tree, "全部论文", this.entries.length, "", "papers", "library");
-      select(this.tree, "阅读队列", this.entries.filter(entry => [undefined, "", READING_UNREAD, "在读"].includes(entry.fm.reading)).length, "", "queue", "list-todo");
+      select(this.tree, "阅读队列", this.entries.filter(entry => [READING_UNREAD, "在读"].includes(entry.fm.reading || READING_UNREAD)).length, "", "queue", "list-todo");
       if (unfiled) {
         const row = this.tree.createDiv();
         const button = select(row, "待归档", unfiled.count, unfiled.path, "papers", "inbox");
@@ -640,46 +807,91 @@ function createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE
         this.scopeEdit.hide();
         this.batchBar.toggle(false);
         const selected = this.filters.scope ? this.research.byPath.get(this.filters.scope) : null;
-        const filtering = Boolean(this.filters.q.trim() || this.filters.tag);
+        const overview = !selected && this.filters.researchOverview;
+        const allLabel = this.mode === "topic" ? "全部专题" : "全部想法";
+        this.toolbar.toggle(!selected);
+        this.scopeHeader.toggle(!selected);
+        this.researchDirectoryName.setText("研究目录");
+        this.researchDirectory.setAttribute("title", "研究目录");
+        this.scopeHeading.setText(overview ? allLabel : this.getDisplayText());
+        const filtering = Boolean(this.filters.q.trim() || this.filters.tag || this.filters.status);
+        this.add.toggle(!selected);
+        this.researchCreate.toggle(!selected);
         this.controls.toggle(!selected);
         this.chips.toggle(!selected);
         this.result.toggle(!selected);
+        const todoInput = this.list.querySelector(".pnx-rw-todo-form input");
+        const resumeTodo = todoInput && todoInput === this.list.ownerDocument.activeElement &&
+          this.list.querySelector(".pnx-rw-doc")?.getAttribute("data-research-path") === selected?.path;
+        const focusTodo = path => {
+          if (this.mode === "idea" && this.filters.scope === path)
+            this.list.querySelector(".pnx-rw-todo-form input")?.focus({ preventScroll: true });
+        };
         this.list.empty();
         this.list.toggleClass("is-doc", Boolean(selected));
         if (selected) {
           this.visibleEntries = [selected];
+          const focusQuestion = this.focusResearchQuestion;
+          this.focusResearchQuestion = false;
           await renderResearchDocument(this.list, selected, this.research, {
-            app: this.app, plugin: this.plugin, Component, MarkdownRenderer, splitFrontmatter,
-            patchScalarField, hasReadableSection, IDEA_STAGES, setIcon, Notice,
-            onNavigate: path => this.run(() => this.showMode(this.mode, { scope: path })),
-            onCreateChild: parentPath => this.plugin.openResearchNoteForm(this.mode, parentPath),
-            onOpenFile: path => this.openFile(path),
-            onOpenAction: (entry, action) => this.plugin.openResearchAction(entry, action),
+            app: this.app, plugin: this.plugin, Component, Scope, MarkdownRenderer, hasReadableSection, setIcon,
+            onNavigate: path => this.run(() => this.openResearchDocument(path)),
+            progressDrafts: this.progressDrafts,
+            todoDrafts: this.todoDrafts,
+            focusTodo,
+            disclosures: this.researchDisclosures,
+            domainFold: this.documentFold,
+            onToggleFold: path => this.toggleResearchFold(path, this.documentFold),
+            mkBtn, animateContent,
+            onStatus: (...args) => this.changeResearchStatus(...args),
+            onNext: (...args) => this.changeResearchNext(...args),
+            questionDrafts: this.questionDrafts,
+            onQuestion: (entry, value) => this.writeResearchSection(entry,
+              text => replaceResearchSection(text, "question", "", value),
+              () => this.questionDrafts.delete(entry.path)),
+            focusQuestion,
+            backLabel: this.backLabel || this.getDisplayText(),
+            onOpenOverview: () => this.goBack(),
+            onCreateChild: (host, parentPath) => this.startResearchCreate(host, parentPath),
+            onOpenFile: (...args) => this.openResearchFile(...args),
             onOpenMenu: (event, entry, anchor) => this.openResearchMenu(event, entry, anchor),
-            onRefresh: () => this.refresh(),
+            onRefresh: file => {
+              libraryService(this.plugin).invalidateRecord(file);
+              return this.plugin.refreshBrowseViews().catch(console.warn);
+            },
             setRenderer: comp => this.setDocRenderer(comp),
           });
+          if (resumeTodo) focusTodo(selected.path);
         } else {
           this.setDocRenderer(null);
           this.renderChips();
           this.visibleEntries = renderResearchOverview(this.list, this.research, {
             query: this.filters.q,
             tag: this.filters.tag,
+            status: this.filters.status,
+            sort: this.filters.sort,
             archiveOpen: this.archiveOpen,
             onToggleArchive: open => { this.archiveOpen = open; },
-            onOpenDoc: path => this.run(() => this.showMode(this.mode, { scope: path })),
+            onClear: () => this.clearResearchFilters(),
+            onOpenFile: (...args) => this.openResearchFile(...args),
+            onOpenDoc: (path, options) => this.run(() => this.openResearchDocument(path, options)),
+            onStatus: (...args) => this.changeResearchStatus(...args),
+            bindTopicDrop: (card, row, path) => this.bindPaperTarget(card, row, { path, topic: true }),
             onOpenMenu: (event, entry, anchor) => this.openResearchMenu(event, entry, anchor),
             setIcon,
           });
-          const countLabel = this.mode === "topic" ? "个专题" : "条想法";
-          this.result.setText(filtering
-            ? `${this.visibleEntries.length} ${countLabel}`
-            : `${this.research.activeRoots.length} 个${this.mode === "topic" ? "专题" : "项目"} · 共 ${this.entries.length} ${countLabel}`);
+          const activeCount = this.visibleEntries.filter(entry => !entry.isArchived).length;
+          const archivedMatches = this.filters.q.trim() ? this.visibleEntries.length - activeCount : 0;
+          const countLabel = filtering ? "条结果" : this.mode === "topic" ? "个专题" : "个项目";
+          this.result.setText(`${activeCount} ${countLabel}` + (archivedMatches ? ` · ${archivedMatches} 条已归档` : ""));
         }
         this.plugin.trackAiLeaf(this.leaf, false);
         return;
       }
       this.list.toggleClass("is-doc", false);
+      this.toolbar.show();
+      this.scopeHeader.show();
+      this.researchCreate.hide();
       this.controls.toggle(true);
       this.chips.toggle(true);
       this.result.toggle(true);
@@ -698,12 +910,14 @@ function createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE
       const matches = new Map(ranked.map(result => [result.entry.path, result]));
       const entries = scoped.filter((r) => {
         const reading = r.fm.reading || READING_UNREAD;
-        return (!q || matches.has(r.path)) &&
+        return (this.mode !== "queue" || [READING_UNREAD, "在读"].includes(reading)) &&
+          (!q || matches.has(r.path)) &&
           (!f.reading || (f.reading === "active" ? [READING_UNREAD, "在读"].includes(reading) : reading === f.reading)) &&
           (!f.year || String(r.fm.year) === f.year) && (!f.direction || [r.direction, this.state.index.nodes.get(r.node?.parent)?.title].includes(f.direction)) &&
           (!f.importance || (f.importance === "none" ? r.fm.importance == null : String(r.fm.importance) === f.importance)) &&
           (!f.tag || (r.fm.tags || []).some(tag => tag.toLowerCase() === f.tag.toLowerCase()));
-      }).sort((a, b) => (q ? (matches.get(b.path)?.score || 0) - (matches.get(a.path)?.score || 0) : 0) || (f.sort === "title" ? a.title.localeCompare(b.title) :
+      }).sort((a, b) => (this.mode === "queue" ? Number(b.fm.reading === "在读") - Number(a.fm.reading === "在读") : 0) ||
+        (q ? (matches.get(b.path)?.score || 0) - (matches.get(a.path)?.score || 0) : 0) || (f.sort === "title" ? a.title.localeCompare(b.title) :
         (f.sort === "importance" ? (b.fm.importance || 0) - (a.fm.importance || 0) : Number(b.fm.year || 0) - Number(a.fm.year || 0)) || a.title.localeCompare(b.title)));
       this.visibleEntries = entries;
       this.plugin.trackAiLeaf(this.leaf, false);
@@ -718,12 +932,15 @@ function createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE
         });
         return;
       }
-      for (const entry of entries.slice(0, this.pageSize)) {
+      const queue = this.mode === "queue";
+      const limit = queue ? entries.length - unread + this.pageSize : this.pageSize;
+      for (const entry of entries.slice(0, limit)) {
         const evidence = q ? formatSearchEvidence(matches.get(entry.path).matches) : null;
         this.renderPaperRow(entry, evidence);
       }
-      if (entries.length > this.pageSize) {
-        this.list.createEl("button", { cls: "pnx-library-next-page", text: `再显示 ${Math.min(60, entries.length - this.pageSize)} 篇` })
+      if (entries.length > limit) {
+        const more = `再显示 ${Math.min(60, entries.length - limit)} 篇` + (queue ? ` · 剩余 ${entries.length - limit} 篇未读` : "");
+        this.list.createEl("button", { cls: "pnx-library-next-page", text: more })
           .addEventListener("click", () => {
             const top = this.list.scrollTop;
             this.pageSize += 60; this.renderResults(); this.list.scrollTop = top;
@@ -798,24 +1015,29 @@ function createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE
       if (publication) info.createSpan({ cls: "pnx-library-meta-text", text: publication });
       const direction = this.catalog.byPaper.get(entry.path);
       if (direction?.label && direction.path !== this.filters.scope) {
-        const category = info.createSpan({ cls: "pnx-library-paper-direction", text: direction.label, attr: { title: direction.fullLabel || direction.label } });
+        const category = info.createEl("button", { cls: "pnx-library-paper-direction", text: direction.label,
+          attr: { type: "button", title: "修改研究方向 · " + (direction.fullLabel || direction.label) } });
+        category.addEventListener("click", () => this.run(() => this.plugin.openMovePaper(entry.path)));
         if (direction.color) category.style.setProperty("--pnx-direction-color", direction.color);
       }
       const status = entry.fm.reading || READING_UNREAD;
       const [icon, tone] = readingStyles[status] || readingStyles["未读"];
-      const badge = info.createSpan({ cls: `pnx-pill-status pnx-library-reading ${tone}` });
+      const badge = info.createEl("button", { cls: `pnx-pill-status pnx-library-reading ${tone}`,
+        attr: { type: "button", "aria-label": "修改阅读状态 · " + status } });
+      badge.addEventListener("click", event => this.plugin.showMenu(event, this.plugin.readingOptions().map(({ label, value }) =>
+        [label, value === status ? "check" : "circle", () => this.plugin.setNoteField(this.app.vault.getAbstractFileByPath(entry.path), "reading", value)]), badge));
       setIcon(badge.createSpan({ attr: { "aria-hidden": "true" } }), icon);
       badge.createSpan({ text: status });
       if (evidence?.label) row.createDiv({ cls: "pnx-library-info pnx-library-evidence", text: "命中" + evidence.label });
       const summary = evidence?.excerpt || entry.fm.summary;
-      if (summary) row.createEl("p", { cls: "pnx-library-summary", text: summary });
+      if (summary) row.createEl("p", { cls: "pnx-library-summary", text: evidence?.excerpt || extractExcerpt(summary) });
 
       const tags = entry.fm.tags || [];
       if (tags.length) this.renderPaperTags(row, tags);
       const toolbar = row.createDiv({ cls: "pnx-library-row-tools" });
       const quick = toolbar.createDiv({ cls: "pnx-library-row-quick" });
       const pdf = entry.fm.pdf && this.app.vault.getAbstractFileByPath(join(dirname(entry.path), entry.fm.pdf));
-      if (pdf?.extension === "pdf") mkBtn(quick, "file-type", "打开 PDF", () => this.run(() => this.app.workspace.getLeaf("tab").openFile(pdf)));
+      if (pdf?.extension === "pdf") mkBtn(quick, "file-type", "打开 PDF", () => this.run(() => this.plugin.openPdfPage(pdf.path)));
       mkBtn(quick, "message-square", "问 AI", () => this.run(() => this.plugin.revealAiChat({ type: "paper", path: entry.path, title: entry.title })));
       const more = toolbar.createEl("button", { cls: "pnx-library-row-more", attr: { type: "button", "aria-label": "论文操作", title: "论文操作" } });
       setIcon(more, "ellipsis");
@@ -900,6 +1122,7 @@ function createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE
     }
     onClose() {
       this.closed = true;
+      clearTimeout(this.researchNavTimer);
       ++this.version;
       this.tabsIndicator?.dispose();
       if (this.plugin.paperDrag?.from === this) this.plugin.paperDrag.clear();
@@ -910,6 +1133,8 @@ function createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE
       this.research = null;
       this.catalog = null;
       this.selectedPapers.clear();
+      this.pages.clear();
+      this.backStack.length = 0;
       this.contentEl.empty();
     }
   };

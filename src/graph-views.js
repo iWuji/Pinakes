@@ -33,7 +33,7 @@ function graphPerspective(index, graph, mode, relationTypes, maxNodes = 220, exp
     degree.set(src, (degree.get(src) || 0) + 1);
     degree.set(dst, (degree.get(dst) || 0) + 1);
   }
-  let candidates = papers.filter(node => mode === "timeline" || degree.has(node.path));
+  let candidates = papers.filter(node => mode === "timeline" || degree.has(node.path) || node.path === graph.root);
   candidates.sort((a, b) => (a.path === graph.root ? -1 : b.path === graph.root ? 1 : 0) ||
     (degree.get(b.path) || 0) - (degree.get(a.path) || 0) || Number(b.year || 0) - Number(a.year || 0) || a.path.localeCompare(b.path));
   let years;
@@ -53,7 +53,7 @@ function graphPerspective(index, graph, mode, relationTypes, maxNodes = 220, exp
   const nodes = candidates.slice(0, maxNodes);
   const allowed = new Set(nodes.map(node => node.path));
   return { ...graph, nodes, edges: relations.filter(({ src, dst }) => allowed.has(src) && allowed.has(dst)),
-    omitted: (mode === "timeline" ? papers.length : graph.nodes.length) - nodes.length,
+    omitted: papers.length - nodes.length,
     years, paperCount: papers.length, noRelations: mode === "relations" && !relations.length };
 }
 

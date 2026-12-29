@@ -1,32 +1,52 @@
 "use strict";
 
+const { bindInlineInput } = require("../components/direct-actions.js");
 const { entityLabel } = require("../components/entity-labels.js");
-const { prepareSearchEntry, searchEntries, formatSearchEvidence } = require("../paper-search.js");
+const { prepareSearchEntry, searchEntries, formatSearchEvidence, plainExcerpt } = require("../paper-search.js");
 
-function extractExcerpt(markdown, title, basename) {
-  const body = String(markdown || "")
-    .replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)?/, "")
+const { IDEA_STAGES } = require("../core/constants.js");
+const { buildWikiIndex } = require("../core/wiki-index.js");
+const { markdownHeadings } = require("../markdown-headings.js");
+const { splitFrontmatter, parseFrontmatter } = require("../core/frontmatter.js");
+const { canStartResearchDraft } = require("../ai/note-edits.js");
+const { researchSections, ideaGoal, ideaNoteContent, projectProgress, patchResearchStatus, nextTasks, changeNextTasks, appendProjectProgress } = require("../research-content.js");
+
+function extractExcerpt(markdown) {
+  const raw = String(markdown || "");
+  const body = (splitFrontmatter(raw)?.tail ?? raw)
     .replace(/<!--[\s\S]*?-->/g, "")
-    .trim();
-  const lines = body.split(/\r?\n/);
-  if (lines.length && /^#\s+/.test(lines[0])) {
-    const h1 = lines[0].replace(/^#\s+/, "").trim();
-    if (!title || h1 === title || h1 === basename || h1.replace(/^【[^】]+】\s*/, "") === title) lines.shift();
+    .replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[^\S\n]*$|$(?![\s\S]))/gm, "");
+  const headings = markdownHeadings(body);
+  const blocks = [];
+  let cursor = 0;
+  for (const heading of headings) {
+    blocks.push(body.slice(cursor, heading.start));
+    cursor = heading.contentStart;
   }
-  const blocks = lines.join("\n").trim().split(/\r?\n[ \t]*\r?\n/);
-  for (const block of blocks) {
-    const plain = block
-      .replace(/^#{1,6}\s+/gm, "")
+  blocks.push(body.slice(cursor));
+  for (const block of blocks.join("\n\n").split(/\r?\n[ \t]*\r?\n/)) {
+    const lines = block.split(/\r?\n/).filter(line => !/^\s*(?:\||!\[|>\s*\[!|\[\[.+\]\]\s*$|<[^>]+>)/.test(line))
+      .join("\n")
       .replace(/^>\s*/gm, "")
-      .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, target, alias) => alias || target)
-      .replace(/\[([^\]]+)\]\((?:<[^>]+>|[^)]+)\)/g, "$1")
-      .replace(/[*_`~]/g, "")
-      .replace(/\s+/g, " ")
-      .trim();
-    if (!plain || /^[-|:\s]+$/.test(plain)) continue;
+      .replace(/^\s*(?:[-*+] |\d+[.)] )(?:\[[ xX]\] )?/gm, "");
+    const plain = plainExcerpt(lines);
+    if (!plain || /^[-|:=\s]+$/.test(plain)) continue;
     return plain.length > 140 ? plain.slice(0, 140).trimEnd() + "…" : plain;
   }
   return "";
+}
+
+function researchActivity(item) {
+  const progress = item.progress[0];
+  return progress ? { stamp: progress.stamp, label: "进展" } : { stamp: item.mtime || 0, label: "编辑" };
+}
+
+function renderActivity(parent, item) {
+  const { stamp, label } = researchActivity(item);
+  if (!stamp) return;
+  const date = new Date(stamp);
+  parent.createEl("time", { text: `${label} · ${updatedLabel(stamp)}`,
+    attr: { datetime: date.toISOString(), title: date.toLocaleString("zh-CN") } });
 }
 
 function buildResearchData(mode, state, { parseFrontmatter, kindOfPath }) {
@@ -35,20 +55,31 @@ function buildResearchData(mode, state, { parseFrontmatter, kindOfPath }) {
   const leafKind = isTopic ? "topic" : "idea";
   const pkgKind = isTopic ? "topic_package" : "idea_package";
   const libKind = isTopic ? "topic_library" : "idea_library";
-  const nodes = state?.index?.nodes || new Map();
+  const records = state?.records || [];
+  let index = state?.index;
+  if (!index?.root && [...(index?.nodes.values() || [])].some(node => allowedKinds.has(node.kind))) {
+    // A vault may contain research notes before it has an overview file.
+    const rootNote = "【索引】研究总览.md";
+    index = buildWikiIndex([...records, { path: rootNote, basename: "【索引】研究总览", content: "---\nkind: root\n---\n" }],
+      { schema: state.schema, rootNote });
+  }
+  const nodes = index?.nodes || new Map();
   const stopKinds = new Set(["root", "topic_library", "idea_library"]);
 
   const rawByPath = new Map();
-  for (const r of state?.records || []) {
+  for (const r of records) {
     const fm = parseFrontmatter(r.content);
     const node = nodes.get(r.path);
     const kind = fm.kind || kindOfPath(state.schema, r.path);
     if (!allowedKinds.has(kind)) continue;
-    const legacyArchive = kind === leafKind && /\/archive\//i.test(r.path);
+    const legacyArchive = /\/archive\//i.test(r.path);
     if (legacyArchive && fm.archived == null) fm.archived = true;
     const title = entityLabel({ kind, title: fm.title, basename: r.basename });
-    const excerpt = fm.summary || extractExcerpt(r.content, title, r.basename);
-    rawByPath.set(r.path, { ...r, fm, node, kind, title, legacyArchive, excerpt });
+    const excerpt = fm.summary || extractExcerpt(r.content);
+    const keys = isTopic ? ["question", "conclusions", "abstract"] : ["goal", "current", "next", "progress"];
+    const sections = researchSections(r.content, keys);
+    const progress = isTopic ? [] : projectProgress(r.content, sections.progress);
+    rawByPath.set(r.path, { ...r, fm, node, kind, title, legacyArchive, excerpt, sections, progress });
   }
 
   const byPath = new Map();
@@ -64,80 +95,111 @@ function buildResearchData(mode, state, { parseFrontmatter, kindOfPath }) {
       chain.unshift({ path: cur.path, label });
     }
     const direction = chain.length === 1 && chain[0].label === rec.title ? "" : chain.map(c => c.label).join(" / ");
-    byPath.set(path, prepareSearchEntry({ ...rec, ancestors, chain, direction }));
+    const isArchived = Boolean(rec.fm.archived || chain.some(parent => rawByPath.get(parent.path)?.fm.archived));
+    byPath.set(path, prepareSearchEntry({ ...rec, ancestors, chain, direction, isArchived }));
   }
 
   const allDocs = [...byPath.values()];
   const entries = allDocs.filter(doc => doc.kind === leafKind);
   const libNode = [...nodes.values()].find(n => n.kind === libKind) || null;
 
-  const allDirectChildren = path => {
-    const node = nodes.get(path);
-    const out = [];
-    for (const cp of node?.children || []) {
-      const item = byPath.get(cp);
-      if (item) out.push(item);
+  const activeRoots = [];
+  const archivedDocs = [];
+  const children = new Map();
+  for (const item of allDocs) {
+    if (item.fm.archived) {
+      archivedDocs.push(item);
+      continue;
     }
-    return out;
-  };
-  const directChildren = path => allDirectChildren(path).filter(item => !item.fm.archived);
-  const descendantCount = path => allDocs.filter(doc => doc.ancestors.has(path)).length;
-  const subtreeCount = path => entries.filter(e => e.path === path || e.ancestors.has(path)).length;
-  const hasActiveDescendant = path => allDocs.some(doc => doc.ancestors.has(path) && !doc.fm.archived);
+    const parent = [...item.chain].reverse().find(ancestor => byPath.has(ancestor.path));
+    if (!parent) {
+      if (!item.isArchived) activeRoots.push(item);
+    } else {
+      if (!children.has(parent.path)) children.set(parent.path, []);
+      children.get(parent.path).push(item);
+    }
+  }
+  const directChildren = path => children.get(path) || [];
 
-  const rootItems = libNode
-    ? (libNode.children || []).map(cp => byPath.get(cp)).filter(Boolean)
-    : allDocs.filter(doc => doc.ancestors.size === 0);
-  const activeRoots = rootItems.filter(item => item.kind === pkgKind || !item.fm.archived || hasActiveDescendant(item.path));
-  const archivedDocs = entries.filter(doc => doc.fm.archived);
-
-  return {
-    mode, isTopic, leafKind, pkgKind, libKind,
-    byPath, entries, allDocs, libNode, activeRoots, archivedDocs,
-    allDirectChildren, directChildren, descendantCount, subtreeCount, hasActiveDescendant,
-  };
+  const advancing = new Map();
+  if (!isTopic) {
+    const underway = new Set(["在做", "调研中", "方案设计", "实验中", "结果分析", "写作中"]);
+    for (const item of allDocs) {
+      if (item.isArchived || !underway.has(item.fm.stage)) continue;
+      for (const path of item.ancestors) {
+        if (!advancing.has(path)) advancing.set(path, []);
+        advancing.get(path).push(item);
+      }
+    }
+  }
+  return { mode, isTopic, leafKind, pkgKind, byPath, entries, allDocs, libNode, activeRoots, archivedDocs, directChildren, advancing };
 }
 
-function statusBadgeInfo(item) {
-  if (item.kind === "topic_package" || item.kind === "idea_package") {
-    return { text: item.kind === "topic_package" ? "专题分组" : "方案包", tone: "is-muted" };
-  }
-  const text = item.kind === "idea" ? item.fm.stage || "待做" : item.fm.research_status || "待调研";
+const UNSET_STATUS = "__unset";
+const topicStatuses = ["待调研", "调研中", "已完成"];
+
+function statusField(data) { return data.isTopic ? "research_status" : "stage"; }
+
+function statusBadgeInfo(item, data) {
+  const text = item.fm[statusField(data)] || "未设置";
   const tone = text === "已发表" ? "is-strong"
-    : text === "已完成" || text === "已成稿" || text === "已投稿" ? "is-done"
-    : text === "调研中" || text === "在做" ? "is-active" : "is-muted";
+    : ["已完成", "已成稿", "已投稿"].includes(text) ? "is-done"
+    : ["调研中", "方案设计", "实验中", "结果分析", "写作中", "在做"].includes(text) ? "is-active" : "is-muted";
   return { text, tone };
 }
 
-function renderResearchTree(container, data, {
-  currentScope, domainFold, archiveExpanded,
-  onSelect, onToggleFold, onToggleArchive, onCreate, bindTopicDrop,
-  mkBtn, setIcon, animateContent,
-}) {
-  const allLabel = data.isTopic ? "全部专题" : "全部想法";
-  const allRow = container.createDiv({ cls: "pnx-rw-row pnx-rw-root" });
-  allRow.createSpan({ cls: "pnx-rw-spacer", attr: { "aria-hidden": "true" } });
-  const allBtn = allRow.createEl("button", {
-    cls: "pnx-rw-node" + (!currentScope ? " is-on" : ""),
-    attr: { type: "button", title: allLabel, "aria-current": !currentScope ? "page" : "false" },
+function researchStatusFilters(data) {
+  const active = data.allDocs.filter(item => !item.isArchived);
+  const present = new Set(active.map(item => item.fm[statusField(data)] || UNSET_STATUS));
+  const order = data.isTopic ? topicStatuses : IDEA_STAGES.map(stage => stage.key);
+  return [...new Set([...order, ...present])].filter(value => present.has(value))
+    .map(value => [value, value === UNSET_STATUS ? "未设置" : value]);
+}
+
+function updatedLabel(stamp) {
+  if (!stamp) return "";
+  const date = new Date(stamp);
+  const today = new Date();
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  if (date.toDateString() === today.toDateString()) return "今天";
+  if (date.toDateString() === yesterday.toDateString()) return "昨天";
+  return date.toLocaleDateString("zh-CN", {
+    month: "numeric", day: "numeric", ...(date.getFullYear() !== today.getFullYear() ? { year: "numeric" } : {}),
   });
-  setIcon(allBtn.createSpan({ cls: "pnx-rw-icon", attr: { "aria-hidden": "true" } }), data.isTopic ? "book-open" : "lightbulb");
-  allBtn.createSpan({ cls: "pnx-rw-label", text: allLabel });
-  allBtn.createSpan({ cls: "pnx-direction-count", text: String(data.entries.length) });
-  allBtn.addEventListener("click", () => onSelect(""));
+}
 
-  const heading = container.createDiv({ cls: "pnx-library-tree-heading" });
-  heading.createSpan({ text: data.isTopic ? "专题目录" : "想法目录" });
-  mkBtn(heading, "plus", data.isTopic ? "新建专题" : "记录想法", () => onCreate(""));
+function renderStatus(parent, item, data, { onStatus }) {
+  const field = statusField(data);
+  const current = item.fm[field] || "";
+  const badge = statusBadgeInfo(item, data);
+  const label = parent.createEl("label", { cls: `pnx-rw-status ${badge.tone}` });
+  const color = !data.isTopic && IDEA_STAGES.find(stage => stage.key === current)?.color;
+  if (color) label.style.setProperty("--pnx-rw-status-color", color);
+  const select = label.createEl("select", { attr: { "aria-label": (data.isTopic ? "调研状态" : "研究阶段") + " · " + item.title } });
+  const options = data.isTopic ? topicStatuses : IDEA_STAGES.filter(stage => !stage.legacy).map(stage => stage.key);
+  for (const value of new Set(["", current, ...options])) {
+    select.createEl("option", { text: value || "未设置", attr: { value } });
+  }
+  select.value = current;
+  select.addEventListener("change", async () => {
+    const value = select.value;
+    select.disabled = true;
+    try { if (value !== current) await onStatus(item, field, current, value); }
+    finally { select.value = current; select.disabled = false; }
+  });
+  return select;
+}
 
+function renderResearchBranches(container, roots, data, {
+  currentScope, domainFold, onSelect, onToggleFold, bindTopicDrop, mkBtn, setIcon, animateContent,
+}) {
   const renderNode = (item, parentEl, visited = new Set()) => {
     if (!item || visited.has(item.path)) return;
     visited.add(item.path);
-    const kids = data.directChildren(item.path).filter(k =>
-      k.kind === data.pkgKind || !k.fm.archived || data.hasActiveDescendant(k.path));
+    const kids = data.directChildren(item.path);
     const isPkg = item.kind === data.pkgKind;
     const hasKids = kids.length > 0;
-    const descCount = data.descendantCount(item.path);
+    const descCount = kids.length;
     const on = currentScope === item.path;
     const folded = domainFold.has(item.path);
 
@@ -168,10 +230,7 @@ function renderResearchTree(container, data, {
       btn.createSpan({ cls: "pnx-direction-count", text: String(descCount) });
     }
     btn.addEventListener("click", () => onSelect(item.path));
-    if (item.kind === "topic" && !item.fm.archived) bindTopicDrop?.(btn, row, item.path);
-
-    const add = mkBtn(row, "plus", "在" + item.title + "下新建", () => onCreate(item.path, row));
-    add.addClass("pnx-rw-add");
+    if (item.kind === "topic" && !item.isArchived) bindTopicDrop?.(btn, row, item.path);
 
     if (hasKids) {
       groupEl = parentEl.createDiv({ cls: "pnx-rw-children" });
@@ -180,7 +239,37 @@ function renderResearchTree(container, data, {
     }
   };
 
-  for (const rootItem of data.activeRoots) renderNode(rootItem, container);
+  for (const rootItem of roots) renderNode(rootItem, container);
+}
+
+function renderResearchTree(container, data, {
+  currentScope, overviewActive, domainFold, archiveExpanded,
+  onSelect, onOpenOverview, onToggleFold, onToggleArchive, onOpenIndex, bindTopicDrop,
+  mkBtn, setIcon, animateContent,
+}) {
+  const allLabel = data.isTopic ? "全部专题" : "全部想法";
+  const allRow = container.createDiv({ cls: "pnx-rw-row pnx-rw-root" });
+  allRow.createSpan({ cls: "pnx-rw-spacer", attr: { "aria-hidden": "true" } });
+  const allBtn = allRow.createEl("button", {
+    cls: "pnx-rw-node" + (overviewActive ? " is-on" : ""),
+    attr: { type: "button", title: allLabel, "aria-current": overviewActive ? "page" : "false" },
+  });
+  setIcon(allBtn.createSpan({ cls: "pnx-rw-icon", attr: { "aria-hidden": "true" } }), data.isTopic ? "book-open" : "lightbulb");
+  allBtn.createSpan({ cls: "pnx-rw-label", text: allLabel });
+  allBtn.createSpan({ cls: "pnx-direction-count", text: String(data.activeRoots.length) });
+  allBtn.addEventListener("click", onOpenOverview);
+
+  const heading = container.createDiv({ cls: "pnx-library-tree-heading" });
+  heading.createSpan({ text: data.isTopic ? "专题目录" : "想法目录" });
+  if (data.libNode) {
+    const index = heading.createEl("button", { cls: "clickable-icon pnx-btn", attr: { type: "button", "aria-label": "打开索引", title: "打开索引" } });
+    setIcon(index, "book-open");
+    index.addEventListener("click", () => onOpenIndex(data.libNode.path));
+  }
+
+  renderResearchBranches(container, data.activeRoots, data, {
+    currentScope, domainFold, onSelect, onToggleFold, bindTopicDrop, mkBtn, setIcon, animateContent,
+  });
 
   if (data.archivedDocs.length > 0) {
     const wrap = container.createDiv({ cls: "pnx-rw-archive" });
@@ -221,235 +310,586 @@ function renderResearchTree(container, data, {
   }
 }
 
-function renderResearchCard(parent, item, data, { evidence, onOpenDoc, onOpenMenu, setIcon }) {
-  const row = parent.createEl("article", { cls: "pnx-library-row pnx-rw-card" });
-  const titleBtn = row.createEl("button", { cls: "pnx-library-title" });
-  titleBtn.setText(item.title);
-  titleBtn.addEventListener("click", () => onOpenDoc(item.path));
+function startResearchEdit(parent, trigger, { text, initial = text, label, multiline, onSave, onInput, onCancel, commitOnBlur = true }) {
+  trigger.hide();
+  const editor = parent.createDiv({ cls: "pnx-rw-inline-editor" });
+  const input = editor.createEl(multiline ? "textarea" : "input", { cls: "pnx-rw-inline-input",
+    attr: { "aria-label": label, placeholder: label, ...(multiline ? { rows: "3" } : { type: "text" }) } });
+  input.value = initial;
+  if (onInput) input.addEventListener("input", () => onInput(input.value));
+  let open = true;
+  const close = () => {
+    if (!open) return;
+    open = false;
+    editor.remove();
+    trigger.show();
+    trigger.focus({ preventScroll: true });
+  };
+  const cancel = () => { onCancel?.(); close(); };
+  const commit = async () => {
+    if (!open || input.disabled) return;
+    const replacement = input.value.trim();
+    if (replacement === text.replace(/\r\n/g, "\n")) return cancel();
+    input.disabled = true;
+    if (await onSave(replacement)) close();
+    else {
+      input.disabled = false;
+      input.focus();
+    }
+  };
+  if (multiline) {
+    const actions = editor.createDiv({ cls: "pnx-form-actions" });
+    actions.createEl("button", { text: "取消", attr: { type: "button" } }).addEventListener("click", cancel);
+    actions.createEl("button", { text: "保存", attr: { type: "button" } }).addEventListener("click", commit);
+    input.addEventListener("keydown", event => {
+      if (event.isComposing || input.disabled) return;
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); cancel(); }
+      if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); return commit(); }
+    });
+  } else bindInlineInput(input, commit, cancel, { commitOnBlur });
+  input.focus();
+  return input;
+}
 
-  const infoEl = row.createDiv({ cls: "pnx-library-info" });
-  if (item.direction) infoEl.createSpan({ cls: "pnx-library-meta-text" }).setText(item.direction);
-  const badge = statusBadgeInfo(item);
-  if (badge.text) infoEl.createSpan({ cls: `pnx-pill-status ${badge.tone}` }).setText(badge.text);
-  const descCount = data.descendantCount(item.path);
-  if (descCount > 0) infoEl.createSpan({ cls: "pnx-pill-tag" }).setText(`${descCount} 篇子文档`);
-  for (const tag of (item.fm.tags || []).slice(0, 6)) {
-    infoEl.createSpan({ cls: "pnx-pill-tag" }).setText(tag);
+function renderResearchTodos(parent, item, { onNext, onOpenFile, renderPreview, setIcon, todoDrafts, focusTodo }) {
+  const section = item.sections.next;
+  const text = section?.text || "";
+  const tasks = nextTasks(section);
+  if (!tasks) {
+    renderPreview(parent, text);
+    if (!item.isArchived) parent.createEl("button", { cls: "pnx-rw-next", text: "在原文编辑待办", attr: { type: "button" } })
+      .addEventListener("click", () => onOpenFile(item.path, section.title));
+    return;
   }
-
-  if (evidence) {
-    if (evidence.label) row.createDiv({ cls: "pnx-library-info pnx-library-evidence" }).setText("命中" + evidence.label);
-    if (evidence.excerpt || item.excerpt) row.createEl("p").setText(evidence.excerpt || item.excerpt);
-  } else if (item.excerpt) {
-    row.createEl("p").setText(item.excerpt);
+  const save = (change, onSaved) => onNext(item, text, changeNextTasks(section, change), onSaved);
+  if (tasks.length) {
+    const list = parent.createEl("ul", { cls: "pnx-rw-next-tasks" });
+    for (const [index, task] of tasks.entries()) {
+      const row = list.createEl("li");
+      const box = row.createEl("input", { type: "checkbox", attr: { "aria-label": task.label } });
+      box.checked = task.checked;
+      box.disabled = item.isArchived;
+      const label = plainExcerpt(task.label) || task.label;
+      if (item.isArchived) row.createSpan({ text: label });
+      else {
+        const title = row.createEl("button", { cls: "pnx-rw-todo-label", text: label,
+          attr: { type: "button", title: "编辑待办" } });
+        title.addEventListener("click", () => startResearchEdit(row, title, {
+          text: task.label, label: "编辑待办", commitOnBlur: false,
+          onSave: replacement => save({ type: "edit", index, label: replacement }),
+        }));
+        box.addEventListener("change", async () => {
+          box.disabled = true;
+          try {
+            if (!await save({ type: "toggle", index, checked: box.checked })) box.checked = task.checked;
+          } finally { box.disabled = false; }
+        });
+      }
+    }
   }
+  if (item.isArchived) return;
 
-  const actionsLabel = data.isTopic ? "专题操作" : "想法操作";
-  const more = row.createEl("button", { cls: "pnx-library-row-more", attr: { "aria-label": actionsLabel, title: actionsLabel } });
-  setIcon(more, "ellipsis");
-  more.addEventListener("click", event => onOpenMenu(event, item, more));
-  row.addEventListener("contextmenu", event => {
+  const form = parent.createEl("form", { cls: "pnx-rw-todo-form" });
+  const input = form.createEl("input", { type: "text", placeholder: "添加待办…",
+    attr: { "aria-label": "添加待办", maxlength: "500" } });
+  input.value = todoDrafts.get(item.path) || "";
+  if (!tasks.length && !input.value) {
+    form.hide();
+    const trigger = parent.createEl("button", { cls: "pnx-rw-next", text: "＋ 待办", attr: { type: "button" } });
+    trigger.addEventListener("click", () => {
+      trigger.hide();
+      form.show();
+      input.focus();
+    });
+  }
+  const add = form.createEl("button", { cls: "clickable-icon", attr: { type: "submit", "aria-label": "添加待办", title: "添加待办" } });
+  setIcon(add, "plus");
+  const update = () => {
+    if (input.value) todoDrafts.set(item.path, input.value);
+    else todoDrafts.delete(item.path);
+    add.disabled = !input.value.trim();
+  };
+  input.addEventListener("input", update);
+  input.addEventListener("keydown", event => {
+    if (event.key === "Enter" && (event.isComposing || event.keyCode === 229)) event.preventDefault();
+  });
+  update();
+  form.addEventListener("submit", async event => {
     event.preventDefault();
-    onOpenMenu(event, item);
+    const label = input.value.trim();
+    if (!label || input.disabled) return;
+    add.disabled = input.disabled = true;
+    try {
+      if (await save({ type: "add", label }, () => todoDrafts.delete(item.path))) focusTodo(item.path);
+      else input.focus();
+    } finally {
+      input.disabled = false;
+      add.disabled = !input.value.trim();
+    }
   });
 }
 
-function renderResearchOverview(container, data, {
-  query, tag, archiveOpen, onToggleArchive, onOpenDoc, onOpenMenu, setIcon,
-}) {
+function renderResearchCard(parent, item, data, options) {
+  const { evidence, onOpenDoc, onOpenMenu, onStatus, bindTopicDrop, setIcon } = options;
+  const card = parent.createEl("article", { cls: "pnx-rw-card" });
+  const meta = card.createDiv({ cls: "pnx-rw-card-meta" });
+  renderStatus(meta, item, data, { onStatus });
+  if (item.isArchived) meta.createSpan({ cls: "pnx-rw-archived", text: item.fm.archived ? "已归档" : "上级已归档" });
+  renderActivity(meta, item);
+
+  const actionsLabel = data.isTopic ? "专题操作" : "想法操作";
+  const more = meta.createEl("button", { cls: "pnx-rw-more", attr: { type: "button", "aria-label": actionsLabel, title: actionsLabel } });
+  setIcon(more, "ellipsis");
+  more.addEventListener("click", event => onOpenMenu(event, item, more));
+  card.addEventListener("contextmenu", event => {
+    event.preventDefault();
+    return onOpenMenu(event, item);
+  });
+
+  const title = card.createEl("button", { cls: "pnx-rw-card-title", text: item.title,
+    attr: { type: "button", "data-research-path": item.path } });
+  title.addEventListener("click", () => onOpenDoc(item.path));
+  card.addEventListener("click", event => {
+    if (!event.target?.closest?.("button, select, label, a, input, textarea, .pnx-rw-card-next") && !card.ownerDocument.getSelection?.()?.toString()) {
+      return onOpenDoc(item.path);
+    }
+  });
+  if (item.kind === "topic" && !item.isArchived) bindTopicDrop?.(card, card, item.path);
+
+  if (item.chain.length && options.filtered) card.createDiv({ cls: "pnx-rw-card-context", text: item.chain.map(parent => parent.label).join(" / ") });
+  const sections = item.sections;
+  const addText = (label, value) => {
+    const text = extractExcerpt(value);
+    if (!text) return;
+    const line = card.createEl("p", { cls: "pnx-rw-card-line" });
+    if (label) line.createSpan({ cls: "pnx-rw-card-label", text: label });
+    line.createSpan({ text });
+  };
+  if (data.isTopic) {
+    addText("", sections.question?.text);
+    addText(sections.question?.text ? "结论" : "", sections.conclusions?.text);
+    if (!extractExcerpt(sections.question?.text) && !extractExcerpt(sections.conclusions?.text)) {
+      addText("摘要", item.fm.summary || sections.abstract?.text || item.excerpt);
+    }
+  } else {
+    const latest = item.progress[0]?.text || sections.current?.text;
+    const goal = sections.goal?.text || item.fm.summary;
+    if (extractExcerpt(latest)) addText("最新进展", latest);
+    else if (extractExcerpt(goal)) addText("目标", goal);
+    else addText("摘要", item.excerpt);
+    const tasks = nextTasks(sections.next);
+    if (tasks?.length) {
+      const remaining = tasks.filter(task => !task.checked).length;
+      const next = card.createDiv({ cls: "pnx-rw-card-next" });
+      next.createSpan({ cls: "pnx-rw-card-label", text: remaining ? `${remaining} 项待办` : "待办已完成" });
+    }
+    const advancing = data.advancing.get(item.path);
+    if (advancing) {
+      const button = card.createEl("button", { cls: "pnx-rw-advancing", text: `进行中 ${advancing.length} 项`, attr: { type: "button" } });
+      button.addEventListener("click", () => onOpenDoc(item.path, { showAdvancing: true }));
+    }
+  }
+  if (evidence?.label) {
+    card.createDiv({ cls: "pnx-rw-card-context", text: "命中" + evidence.label });
+    if (evidence.excerpt) card.createEl("p", { cls: "pnx-rw-card-line", text: evidence.excerpt });
+  }
+}
+
+function renderResearchOverview(container, data, options) {
+  const { query, tag, status, sort, archiveOpen, onToggleArchive, onClear } = options;
   const q = String(query || "").trim();
-  const filtering = Boolean(q || tag);
-  if (filtering) {
-    const tagFiltered = tag
-      ? data.allDocs.filter(doc => (doc.fm.tags || []).some(t => t.toLowerCase() === tag.toLowerCase()))
-      : data.allDocs;
-    const ranked = q ? searchEntries(tagFiltered, q) : tagFiltered.map(entry => ({ entry, score: 0, matches: [] }));
-    const sorted = [...ranked].sort((a, b) =>
-      (q ? b.score - a.score || ((a.entry.kind === data.leafKind ? 0 : 1) - (b.entry.kind === data.leafKind ? 0 : 1)) : 0) ||
-      a.entry.title.localeCompare(b.entry.title));
-    if (!sorted.length) {
-      const empty = container.createDiv({ cls: "pnx-library-empty" });
-      empty.createEl("p").setText(data.allDocs.length ? "没有找到匹配的笔记。" : data.isTopic ? "暂无专题" : "暂无想法");
-      return [];
-    }
-    for (const hit of sorted) {
-      const evidence = q ? formatSearchEvidence(hit.matches) : null;
-      renderResearchCard(container, hit.entry, data, { evidence, onOpenDoc, onOpenMenu, setIcon });
-    }
-    return sorted.map(hit => hit.entry);
-  }
-
-  if (!data.activeRoots.length && !data.archivedDocs.length) {
+  const filtered = Boolean(q || tag || status);
+  const lastActivity = item => researchActivity(item).stamp;
+  const compare = (a, b) => (sort === "recent" ? lastActivity(b) - lastActivity(a) : 0) || a.title.localeCompare(b.title, "zh-CN");
+  const candidates = (filtered ? data.allDocs : data.activeRoots).filter(doc =>
+    (q || !doc.isArchived) && (!status || (doc.fm[statusField(data)] || UNSET_STATUS) === status) &&
+    (!tag || (doc.fm.tags || []).some(t => t.toLowerCase() === tag.toLowerCase())));
+  const hits = q ? searchEntries(candidates, q) : candidates.map(entry => ({ entry, score: 0, matches: [] }));
+  const ordered = hits.sort((a, b) => (sort === "relevance" ? b.score - a.score : 0) || compare(a.entry, b.entry));
+  const archives = q ? ordered.filter(hit => hit.entry.isArchived) : !tag && !status
+    ? [...data.archivedDocs].sort(compare).map(entry => ({ entry })) : [];
+  const active = ordered.filter(hit => !hit.entry.isArchived);
+  if (!active.length && !archives.length) {
     const empty = container.createDiv({ cls: "pnx-library-empty" });
-    empty.createEl("p").setText(data.isTopic ? "暂无专题" : "暂无想法");
-    return [];
+    empty.createEl("p", { text: filtered ? `没有找到符合条件的${data.isTopic ? "专题" : "研究想法"}` : data.isTopic ? "暂无专题" : "暂无想法" });
+    if (filtered) empty.createEl("button", { text: "清除筛选", attr: { type: "button" } }).addEventListener("click", onClear);
   }
-
-  for (const rootItem of data.activeRoots) {
-    renderResearchCard(container, rootItem, data, { evidence: null, onOpenDoc, onOpenMenu, setIcon });
-  }
-
-  if (data.archivedDocs.length > 0) {
-    const group = container.createEl("details", { cls: "pnx-research-archive" });
-    group.createEl("summary", { text: `已归档 · ${data.archivedDocs.length}` });
-    group.open = !!archiveOpen;
-    group.addEventListener("toggle", () => onToggleArchive(group.open));
-    for (const doc of data.archivedDocs) {
-      renderResearchCard(group, doc, data, { evidence: null, onOpenDoc, onOpenMenu, setIcon });
+  const renderGrid = (el, items) => {
+    if (!items.length) return;
+    const grid = el.createDiv({ cls: "pnx-rw-grid" });
+    for (const hit of items) {
+      const evidence = q ? formatSearchEvidence(hit.matches) : null;
+      renderResearchCard(grid, hit.entry, data, { ...options, filtered, evidence });
     }
+  };
+  renderGrid(container, active);
+  if (archives.length) {
+    const group = container.createEl("details", { cls: "pnx-research-archive" });
+    group.createEl("summary", { text: `已归档 · ${archives.length}` });
+    group.open = Boolean(q || archiveOpen);
+    if (!q) group.addEventListener("toggle", () => onToggleArchive(group.open));
+    renderGrid(group, archives);
   }
-  return [...data.activeRoots, ...data.archivedDocs];
+  return [...active, ...archives].map(hit => hit.entry);
 }
 
 async function renderResearchDocument(container, item, data, {
-  app, plugin, Component, MarkdownRenderer, splitFrontmatter, patchScalarField, hasReadableSection,
-  IDEA_STAGES, setIcon, onNavigate, onCreateChild, onOpenFile, onOpenAction, onOpenMenu, onRefresh, setRenderer, Notice,
+  app, plugin, Component, MarkdownRenderer, hasReadableSection, setIcon, onNavigate, onOpenOverview,
+  onCreateChild, onOpenFile, onOpenMenu, onRefresh, onStatus, onNext, onQuestion, focusQuestion, questionDrafts,
+  setRenderer, progressDrafts, todoDrafts, focusTodo, disclosures, Scope,
+  domainFold, onToggleFold, mkBtn, animateContent, backLabel,
 }) {
   setRenderer(null);
-  const doc = container.createEl("article", { cls: "pnx-rw-doc", attr: { "aria-label": item.title } });
-
+  const doc = container.createEl("article", { cls: "pnx-rw-doc", attr: { "aria-label": item.title, "data-research-path": item.path } });
   const crumbs = doc.createDiv({ cls: "pnx-rw-crumbs" });
-  const rootBtn = crumbs.createEl("button", { type: "button", text: data.isTopic ? "全部专题" : "全部想法" });
-  rootBtn.addEventListener("click", () => onNavigate(""));
-  for (const ancestor of item.chain) {
-    crumbs.createSpan({ cls: "pnx-rw-crumb-sep", text: "›" });
-    const btn = crumbs.createEl("button", { type: "button", text: ancestor.label });
-    btn.addEventListener("click", () => onNavigate(ancestor.path));
-  }
-  crumbs.createSpan({ cls: "pnx-rw-crumb-sep", text: "›" });
-  crumbs.createSpan({ cls: "pnx-rw-crumb-cur", text: item.title });
+  const rootBtn = crumbs.createEl("button", { type: "button", text: backLabel,
+    attr: { "aria-label": "返回" + backLabel } });
+  setIcon(rootBtn.createSpan({ attr: { "aria-hidden": "true" } }), "chevron-left");
+  rootBtn.addEventListener("click", onOpenOverview);
+  const parent = item.chain[item.chain.length - 1];
+  if (parent && !data.isTopic) crumbs.createEl("button", { cls: "pnx-rw-parent", type: "button", text: parent.label, attr: { title: "返回上级 · " + parent.label } })
+    .addEventListener("click", () => onNavigate(parent.path));
+  const moreLabel = data.isTopic ? "专题操作" : "想法操作";
+  const more = crumbs.createEl("button", { cls: "pnx-rw-detail-more", attr: { type: "button", "aria-label": moreLabel, title: moreLabel } });
+  setIcon(more, "ellipsis");
+  more.addEventListener("click", event => onOpenMenu(event, item, more));
 
   const header = doc.createEl("header", { cls: "pnx-rw-header" });
-  header.createEl("h2", { cls: "pnx-rw-title", text: item.title });
+  header.createEl("h2", { cls: "pnx-rw-title", text: item.title, attr: { tabindex: "-1" } });
+  const meta = header.createDiv({ cls: "pnx-rw-meta" });
+  renderStatus(meta, item, data, { onStatus });
+  if (item.isArchived) meta.createSpan({ cls: "pnx-rw-archived", text: item.fm.archived ? "已归档" : "上级已归档" });
+  renderActivity(meta, item);
 
-  const kids = data.directChildren(item.path);
-  const toolbar = header.createDiv({ cls: "pnx-rw-toolbar" });
-  const meta = toolbar.createDiv({ cls: "pnx-rw-meta" });
-
-  const isLeafKind = item.kind === "idea" || item.kind === "topic";
-  if (isLeafKind) {
-    const field = item.kind === "idea" ? "stage" : "research_status";
-    const options = item.kind === "idea" ? IDEA_STAGES.map(s => s.key) : ["待调研", "调研中", "已完成"];
-    const currentStatus = item.fm[field] || options[0];
-    const values = options.includes(currentStatus) ? options : [...options, currentStatus];
-    const statusLabel = meta.createEl("label", { cls: "pnx-research-bar" });
-    statusLabel.createSpan({ text: item.kind === "idea" ? "阶段" : "状态" });
-    const select = statusLabel.createEl("select", { attr: { "aria-label": item.kind === "idea" ? "阶段" : "状态" } });
-    for (const val of values) select.createEl("option", { text: val, attr: { value: val } });
-    select.value = currentStatus;
-    select.addEventListener("change", async () => {
-      const file = app.vault.getAbstractFileByPath(item.path);
-      if (!file) return;
-      const nextValue = select.value;
+  const component = plugin.addChild(new Component());
+  setRenderer(component);
+  const draft = !item.isArchived && item.kind === data.leafKind && typeof plugin.openResearchDraft === "function" &&
+    canStartResearchDraft(item.kind, item.content);
+  const renderProgressComposer = parent => {
+    const draft = progressDrafts.get(item.path);
+    const draftLabel = text => text?.trim() ? `草稿 · ${extractExcerpt(text) || text.trim()} · 继续编辑` : "今天有什么进展？";
+    const toggle = parent.createEl("button", { cls: "pnx-rw-progress-trigger", text: draftLabel(draft?.text),
+      attr: { type: "button", "aria-expanded": String(Boolean(draft?.open)) } });
+    toggle.toggle(!draft?.open);
+    const progress = parent.createDiv({ cls: "pnx-rw-composer" });
+    progress.toggle(Boolean(draft?.open));
+    const input = progress.createEl("textarea", { placeholder: "今天有什么进展？", attr: { "aria-label": "今天有什么进展？" } });
+    input.value = draft?.text || "";
+    const buttons = progress.createDiv({ cls: "pnx-form-actions" });
+    toggle.addEventListener("click", () => {
+      progressDrafts.set(item.path, { open: true, text: input.value });
+      progress.show();
+      toggle.hide();
+      toggle.setAttribute("aria-expanded", "true");
+      input.focus();
+    });
+    const close = () => {
+      progressDrafts.set(item.path, { ...progressDrafts.get(item.path), open: false, text: input.value });
+      progress.hide();
+      toggle.setText(draftLabel(input.value));
+      toggle.setAttribute("aria-expanded", "false");
+      toggle.show();
+      toggle.focus();
+    };
+    buttons.createEl("button", { text: "收起" }).addEventListener("click", close);
+    const save = buttons.createEl("button", { cls: "mod-cta", text: "保存进展" });
+    save.disabled = !input.value.trim();
+    input.addEventListener("input", () => {
+      progressDrafts.set(item.path, { open: true, text: input.value });
+      save.disabled = !input.value.trim();
+    });
+    const error = progress.createDiv({ cls: "pnx-rw-save-error", attr: { role: "status" }, text: draft?.error || "" });
+    const submit = async () => {
+      const value = input.value.trim();
+      if (!value || input.disabled) return;
+      save.disabled = input.disabled = true;
+      error.setText("");
+      let file;
       try {
-        await app.vault.process(file, current => {
-          const eol = current.includes("\r\n") ? "\r\n" : "\n";
-          const parts = splitFrontmatter(current);
-          const tail = parts ? parts.tail : current;
-          const head = current.slice(0, current.length - tail.length);
-          let nextHead = patchScalarField(head || "---\n\n---\n", field, nextValue).replace(/\r?\n/g, eol);
-          if (nextHead && tail && !nextHead.endsWith("\n")) nextHead += eol;
-          return nextHead + tail;
+        file = app.vault.getAbstractFileByPath(item.path);
+        if (!file) throw new Error("找不到笔记。");
+        await app.vault.process(file, text => {
+          if (file.path !== item.path || parseFrontmatter(text).archived) throw new Error("笔记已移动或归档，请重新打开。");
+          return appendProjectProgress(text, value);
         });
-        await onRefresh();
       } catch (err) {
-        if (Notice) new Notice(err.message);
+        const message = `保存失败，草稿已保留。${err.message}`;
+        progressDrafts.set(item.path, { open: true, text: input.value, error: message });
+        error.setText(message);
+        input.disabled = save.disabled = false;
+        input.focus();
+        return;
+      }
+      progressDrafts.delete(item.path);
+      input.value = "";
+      input.disabled = false;
+      save.disabled = true;
+      progress.hide();
+      toggle.setText(draftLabel(""));
+      toggle.setAttribute("aria-expanded", "false");
+      toggle.show();
+      await onRefresh(file);
+    };
+    save.addEventListener("click", submit);
+    if (Scope && app.keymap) {
+      const scope = new Scope(app.scope);
+      const saveShortcut = event => {
+        if (event.target !== input || event.isComposing || event.keyCode === 229) return;
+        void submit();
+        return false;
+      };
+      scope.register(["Meta"], "Enter", saveShortcut);
+      scope.register(["Ctrl"], "Enter", saveShortcut);
+      let active = false;
+      const pop = () => {
+        if (!active) return;
+        active = false;
+        app.keymap.popScope(scope);
+      };
+      input.addEventListener("focus", () => {
+        if (active) return;
+        active = true;
+        app.keymap.pushScope(scope);
+      });
+      input.addEventListener("blur", pop);
+      component.register(pop);
+    }
+    input.addEventListener("keydown", event => {
+      if (event.isComposing || input.disabled) return;
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
+      if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault();
+        event.stopPropagation();
+        return submit();
+      }
+    }, { capture: true });
+  };
+
+  const renderMarkdown = (el, markdown) => {
+    if (!hasReadableSection(markdown)) return;
+    el.addEventListener("click", event => {
+      const link = event.target?.closest?.("a.internal-link");
+      const href = link?.getAttribute("data-href") || link?.getAttribute("href");
+      if (!href || href.includes("#")) return;
+      const target = app.metadataCache?.getFirstLinkpathDest?.(href, item.path);
+      if (!target) return;
+      event.preventDefault();
+      if (data.byPath.has(target.path)) onNavigate(target.path);
+      else onOpenFile(target.path);
+    });
+    return MarkdownRenderer.render(app, markdown, el, item.path, component);
+  };
+  const renders = [];
+  const renderSection = (parent, text) => {
+    if (text) renders.push(renderMarkdown(parent.createDiv({ cls: "pnx-rw-body markdown-rendered" }), text));
+  };
+  const content = data.isTopic ? item.content : ideaNoteContent(item.content, item.sections, item.progress);
+  const rawBody = splitFrontmatter(content)?.tail ?? content;
+  const duplicateTitle = markdownHeadings(rawBody).find(heading => heading.level === 1 && !rawBody.slice(0, heading.start).trim());
+  const body = (duplicateTitle && [item.title, item.basename].includes(duplicateTitle.title.replace(/^【[^】]+】\s*/, ""))
+    ? rawBody.slice(duplicateTitle.contentStart) : rawBody).trimStart();
+  if (!data.isTopic) {
+    let progressHost = doc;
+    if (item.progress.length || item.sections.current?.text) {
+      const field = doc.createDiv({ cls: "pnx-rw-detail-field" });
+      progressHost = field;
+      field.createEl("h3", { text: "当前进展" });
+      const renderEntry = (parent, record) => {
+        const entry = parent.createDiv({ cls: "pnx-rw-progress-entry" });
+        entry.createEl("time", { text: updatedLabel(record.stamp), attr: { datetime: new Date(record.stamp).toISOString() } });
+        renderSection(entry, record.text);
+      };
+      if (!item.progress.length) renderSection(field, item.sections.current.text);
+      else {
+        item.progress.slice(0, 3).forEach(record => renderEntry(field, record));
+        if (item.progress.length > 3) {
+          const earlier = field.createEl("details", { cls: "pnx-rw-progress-history" });
+          earlier.createEl("summary", { text: `更早的记录 · ${item.progress.length - 3}` });
+          item.progress.slice(3).forEach(record => renderEntry(earlier, record));
+        }
+      }
+    } else {
+      const summary = extractExcerpt(item.sections.goal?.text || item.fm.summary || body);
+      if (summary) header.createEl("p", { cls: "pnx-rw-summary", text: summary });
+    }
+    if (!item.isArchived) renderProgressComposer(progressHost);
+    if (!item.isArchived || item.sections.next?.text) {
+      const next = doc.createDiv({ cls: "pnx-rw-detail-field" });
+      if (item.sections.next?.text) next.createEl("h3", { text: "下一步" });
+      renderResearchTodos(next, item, { onNext, onOpenFile, renderPreview: renderSection, setIcon, todoDrafts, focusTodo });
+    }
+  } else if (!item.isArchived && !item.sections.question?.text &&
+    !hasReadableSection(body.replace(/^#{1,6}[ \t]+[^\n]*$/gm, ""))) {
+    const question = doc.createDiv({ cls: "pnx-rw-detail-field" });
+    const prompt = question.createEl("button", { cls: "pnx-rw-next", text: "想弄清楚什么问题？", attr: { type: "button" } });
+    const start = () => {
+      const draft = questionDrafts.get(item.path) || "";
+      // Creation can trigger a second vault refresh before the first keystroke.
+      questionDrafts.set(item.path, draft);
+      return startResearchEdit(question, prompt, {
+        text: "", initial: draft, label: "填写研究问题", multiline: true,
+        onInput: value => questionDrafts.set(item.path, value),
+        onCancel: () => questionDrafts.delete(item.path),
+        onSave: value => onQuestion(item, value),
+      });
+    };
+    prompt.addEventListener("click", start);
+    if (focusQuestion || questionDrafts.has(item.path)) start();
+  }
+
+  if (draft) {
+    const label = data.isTopic ? "开始深度调研" : "推演研究方案";
+    const entry = doc.createEl("button", { cls: "pnx-rw-research-entry", attr: { type: "button" } });
+    setIcon(entry.createSpan({ attr: { "aria-hidden": "true" } }), "sparkles");
+    entry.createSpan({ text: label });
+    entry.addEventListener("click", () => {
+      const question = data.isTopic ? questionDrafts.get(item.path) ?? item.sections.question?.text ?? ""
+        : ideaGoal(item.sections.goal);
+      return plugin.openResearchDraft(item, question).catch(error => plugin.reportResearchDraftError(error));
+    });
+  }
+
+  const disclosure = (key, label, parent = doc) => {
+    const group = parent.createEl("details", { cls: `pnx-rw-disclosure pnx-rw-disclosure-${key}` });
+    const id = `${item.path}:${key}`;
+    group.open = disclosures.has(id) || (key === "note" && !disclosures.has(id + ":closed"));
+    group.createEl("summary", { text: label });
+    group.addEventListener("toggle", () => {
+      if (group.open) {
+        disclosures.add(id);
+        disclosures.delete(id + ":closed");
+      } else {
+        disclosures.delete(id);
+        disclosures.add(id + ":closed");
       }
     });
-  } else {
-    const badge = statusBadgeInfo(item);
-    meta.createSpan({ cls: `pnx-pill-status ${badge.tone}`, text: badge.text });
-  }
-  if (item.fm.archived) meta.createSpan({ cls: "pnx-pill-status is-muted", text: "已归档" });
-
-  let subpagesEl = null;
-  if (kids.length > 0) {
-    const jump = meta.createEl("button", { cls: "pnx-rw-sub-jump", attr: { type: "button" } });
-    jump.setText(`↓ ${kids.length} 篇子文档`);
-    jump.addEventListener("click", () => subpagesEl?.scrollIntoView?.({ behavior: "smooth", block: "start" }));
-  }
-
-  const actions = toolbar.createDiv({ cls: "pnx-rw-actions" });
-  const makeAction = (label, icon, cls, onClick) => {
-    const b = actions.createEl("button", { cls: cls || "pnx-paper-action", attr: { type: "button", "aria-label": label } });
-    if (icon) setIcon(b.createSpan({ cls: "pnx-paper-action-icon", attr: { "aria-hidden": "true" } }), icon);
-    b.createSpan({ text: label });
-    b.addEventListener("click", onClick);
-    return b;
+    return group;
   };
-  makeAction("打开原文", "book-open", "pnx-paper-action mod-cta", () => onOpenFile(item.path));
-  makeAction("新建子文档", "plus", "pnx-paper-action", () => onCreateChild(item.path));
-  if (isLeafKind) makeAction("批注", "message-square", "pnx-paper-action", () => onOpenAction(item, "card"));
-
-  const moreLabel = data.isTopic ? "专题操作" : "想法操作";
-  const moreBtn = actions.createEl("button", { cls: "pnx-paper-action", attr: { type: "button", "aria-label": moreLabel, title: moreLabel } });
-  setIcon(moreBtn, "ellipsis");
-  moreBtn.addEventListener("click", event => onOpenMenu(event, item, moreBtn));
-
-  const bodyEl = doc.createDiv({ cls: "pnx-rw-body markdown-rendered" });
-  const file = app.vault.getAbstractFileByPath(item.path);
-  const rawContent = file ? await app.vault.read(file).catch(() => item.content) : item.content;
-  const parts = splitFrontmatter(rawContent);
-  let body = (parts ? parts.tail : rawContent).replace(/^\s+/, "");
-  const lines = body.split(/\r?\n/);
-  if (lines.length && /^#\s+/.test(lines[0])) {
-    const h1 = lines[0].replace(/^#\s+/, "").trim();
-    if (h1 === item.title || h1 === item.basename || h1.replace(/^【[^】]+】\s*/, "") === item.title) {
-      lines.shift();
-      body = lines.join("\n").replace(/^\s+/, "");
+  const active = data.advancing.get(item.path);
+  if (active) {
+    const group = disclosure("advancing", `进行中 ${active.length} 项`);
+    const list = group.createDiv({ cls: "pnx-rw-active-list" });
+    for (const child of active) {
+      const row = list.createEl("button", { attr: { type: "button" } });
+      row.createSpan({ text: child.fm.stage });
+      row.createSpan({ text: child.title });
+      row.addEventListener("click", () => onNavigate(child.path));
     }
   }
-  if (hasReadableSection(body)) {
-    const comp = plugin.addChild(new Component());
-    setRenderer(comp);
-    await MarkdownRenderer.render(app, body, bodyEl, item.path, comp);
-  } else {
-    bodyEl.createEl("p", { cls: "pnx-rw-empty", text: "暂无正文，点击「打开原文」开始编写。" });
+  const kids = data.directChildren(item.path);
+  if (kids.length) {
+    const label = data.isTopic ? "子专题" : "子文档";
+    const region = doc.createDiv({ cls: "pnx-rw-child-region" });
+    const group = disclosure("children", data.isTopic ? `${label} · ${kids.length}` : "子文档目录", region);
+    const branch = group.createEl("nav", { cls: "pnx-rw-document-tree", attr: { "aria-label": label } });
+    if (!item.isArchived) {
+      const add = region.createEl("button", { cls: "clickable-icon pnx-btn pnx-rw-child-add",
+        attr: { type: "button", "aria-label": `新建${label}`, title: `新建${label}` } });
+      setIcon(add, "plus");
+      add.addEventListener("click", () => {
+        group.open = true;
+        disclosures.add(`${item.path}:children`);
+        onCreateChild(branch, item.path);
+      });
+    }
+    renderResearchBranches(branch, kids, data, {
+      domainFold, onToggleFold, onSelect: onNavigate, mkBtn, setIcon, animateContent,
+    });
   }
+  if (hasReadableSection(body.replace(/^#{1,6}[ \t]+[^\n]*$/gm, ""))) {
+    renderSection(data.isTopic ? doc : disclosure("note", "研究笔记"), body);
+  }
+  await Promise.all(renders);
+  if (data.isTopic && doc.parentElement === container && container.contains(doc)) bindChapterNavigation(container, doc, crumbs, component);
+}
 
-  bodyEl.addEventListener("click", event => {
-    const link = event.target?.closest?.("a.internal-link");
-    if (!link) return;
-    const href = link.getAttribute("data-href") || link.getAttribute("href") || "";
-    if (!href || href.includes("#")) return;
-    const target = app.metadataCache?.getFirstLinkpathDest?.(href.split("#")[0], item.path);
-    if (!target) return;
-    event.preventDefault();
-    if (data.byPath.has(target.path)) onNavigate(target.path);
-    else onOpenFile(target.path);
+function bindChapterNavigation(container, doc, crumbs, component) {
+  const headings = [...doc.querySelectorAll("h1, h2, h3, h4, h5, h6")].filter(el => el.closest?.(".pnx-rw-body"));
+  if (!headings.length) return;
+  const create = tag => doc.ownerDocument.createElement(tag);
+  const menu = create("details");
+  menu.className = "pnx-rw-chapters";
+  crumbs.insertBefore(menu, crumbs.querySelector(".pnx-rw-detail-more"));
+  const current = create("summary");
+  current.title = "跳转章节";
+  const list = create("nav");
+  list.setAttribute("aria-label", "章节目录");
+  menu.append(current, list);
+  const buttons = headings.map(heading => {
+    const button = create("button");
+    button.textContent = heading.textContent.trim();
+    button.type = "button";
+    button.dataset.level = heading.tagName.slice(1);
+    list.append(button);
+    button.addEventListener("click", () => {
+      menu.open = false;
+      container.scrollTop += heading.getBoundingClientRect().top - crumbs.getBoundingClientRect().bottom - 8;
+      current.focus({ preventScroll: true });
+      update();
+    });
+    return button;
   });
+  let active = -2;
+  const update = () => {
+    const line = crumbs.getBoundingClientRect().bottom + 12;
+    const index = headings.findLastIndex(heading => heading.getBoundingClientRect().top <= line);
+    if (index === active) return;
+    buttons[active]?.classList.remove("is-on");
+    buttons[active]?.removeAttribute("aria-current");
+    active = index;
+    current.textContent = buttons[index]?.textContent || "目录";
+    buttons[index]?.classList.add("is-on");
+    buttons[index]?.setAttribute("aria-current", "location");
+  };
+  menu.addEventListener("toggle", () => {
+    if (!menu.open) return;
+    const button = buttons[active] || buttons[0];
+    list.scrollTop += button.getBoundingClientRect().top - list.getBoundingClientRect().top
+      - (list.clientHeight - button.offsetHeight) / 2;
+  });
+  menu.addEventListener("keydown", event => {
+    if (!menu.open || event.isComposing) return;
+    if (event.key === "Escape") {
+      menu.open = false;
+      current.focus({ preventScroll: true });
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const from = buttons.indexOf(event.target);
+      const index = from < 0 ? active : from + (event.key === "ArrowDown" ? 1 : -1);
+      buttons[Math.max(0, Math.min(index, buttons.length - 1))].focus();
+    } else return;
+    event.stopPropagation();
+    event.preventDefault();
+  });
+  const dismiss = event => { if (menu.open && !menu.contains(event.target)) menu.open = false; };
+  const owner = doc.ownerDocument;
+  container.addEventListener("scroll", update);
+  owner.addEventListener("pointerdown", dismiss, true);
+  owner.addEventListener("focusin", dismiss);
+  component.register(() => {
+    container.removeEventListener("scroll", update);
+    owner.removeEventListener("pointerdown", dismiss, true);
+    owner.removeEventListener("focusin", dismiss);
+  });
+  update();
+}
 
-  subpagesEl = doc.createEl("section", { cls: "pnx-rw-subpages" });
-  const subHead = subpagesEl.createDiv({ cls: "pnx-rw-subpages-head" });
-  subHead.createSpan({ text: kids.length > 0 ? `子文档 · ${kids.length}` : "子文档" });
-  const subAdd = subHead.createEl("button", { cls: "pnx-rw-sub-add", attr: { type: "button" } });
-  setIcon(subAdd.createSpan({ attr: { "aria-hidden": "true" } }), "plus");
-  subAdd.createSpan({ text: "新建子文档" });
-  subAdd.addEventListener("click", () => onCreateChild(item.path));
-
-  if (kids.length > 0) {
-    const subList = subpagesEl.createDiv({ cls: "pnx-rw-sublist" });
-    for (const kid of kids) {
-      const subBtn = subList.createEl("button", { cls: "pnx-rw-subrow", attr: { type: "button" } });
-      const kidIsPkg = kid.kind === data.pkgKind;
-      setIcon(subBtn.createSpan({ cls: "pnx-rw-icon", attr: { "aria-hidden": "true" } }), kidIsPkg ? "folder" : "file-text");
-      subBtn.createSpan({ cls: "pnx-rw-subrow-title", text: kid.title });
-      const kidBadge = statusBadgeInfo(kid);
-      if (kidBadge.text) subBtn.createSpan({ cls: `pnx-pill-status ${kidBadge.tone}`, text: kidBadge.text });
-      const kidDesc = data.descendantCount(kid.path);
-      if (kidDesc > 0) subBtn.createSpan({ cls: "pnx-rw-subrow-count", text: `${kidDesc} 篇` });
-      setIcon(subBtn.createSpan({ cls: "pnx-rw-subrow-chevron", attr: { "aria-hidden": "true" } }), "chevron-right");
-      subBtn.addEventListener("click", () => onNavigate(kid.path));
-    }
-  } else {
-    subpagesEl.createEl("p", { cls: "pnx-rw-subempty", text: "暂无子文档或实验记录" });
-  }
+async function updateResearchStatus(app, item, field, expected, value) {
+  const file = app.vault.getAbstractFileByPath(item.path);
+  if (!file) throw new Error("找不到笔记。");
+  await app.vault.process(file, text => {
+    if (file.path !== item.path || (parseFrontmatter(text)[field] || "") !== expected) throw new Error("状态已更改，请刷新后重试。");
+    return patchResearchStatus(text, field, value || null);
+  });
+  return file;
 }
 
 module.exports = {
   buildResearchData,
+  bindChapterNavigation,
   extractExcerpt,
   renderResearchTree,
   renderResearchOverview,
   renderResearchDocument,
+  researchStatusFilters,
+  updateResearchStatus,
 };

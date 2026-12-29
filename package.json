@@ -1,13 +1,13 @@
 {
   "name": "pinakes-explorer",
-  "version": "0.1.1",
+  "version": "0.1.3",
   "private": true,
   "description": "Pinakes research library plugin for Obsidian",
   "scripts": {
     "build": "node tools/build.mjs",
     "dev": "node tools/build.mjs --watch",
     "check": "node tools/check-plugin.mjs",
-    "test": "node src/test.js installer/template && node tools/test-browse.cjs && node tools/test-discovery.cjs && node tools/test-workflows.cjs && node tools/test-stage2.cjs && node tools/test-search.cjs && node tools/test-activity.cjs && node tools/test-ai-provider.cjs && node tools/test-ai-skills-pdf.cjs && node tools/test-engineering.cjs && node tools/test-bundle.cjs && node tools/test-release.mjs",
+    "test": "node src/test.js installer/template && node tools/test-browse.cjs && node tools/test-discovery.cjs && node tools/test-workflows.cjs && node tools/test-stage2.cjs && node tools/test-search.cjs && node tools/test-activity.cjs && node tools/test-ai-provider.cjs && node --test tools/test-updates.cjs tools/test-pdf-blocks.cjs tools/test-pdf-block-translation.cjs tools/test-research-bridge.cjs tools/test-research-quality.cjs tools/test-pdf-translation.cjs tools/test-pdf-annotations.cjs tools/test-pdf-study.cjs tools/test-pdf-reader.cjs tools/test-chat-intent.cjs tools/test-edit-checkpoint.cjs tools/test-ai-scheduled-tasks.cjs tools/test-research-draft.cjs && node tools/test-ai-skills-pdf.cjs && node tools/test-engineering.cjs && node tools/test-bundle.cjs && node tools/test-release.mjs",
     "test:template": "node tools/test-template.cjs",
     "test:vault": "node src/test.js wiki"
   },

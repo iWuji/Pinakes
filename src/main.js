@@ -1,5 +1,8 @@
 "use strict";
 
+const { engines: translationEngines, translationEngine } = require("./ai/pdf-translation.js");
+const { clearTranslationCache } = require("./ai/pdf-study.js");
+const { installPdfReader } = require("./views/pdf-reader.js");
 const { directionCatalog, directionPicker } = require("./components/directions.js");
 const { entityLabel, paperDisplayTitle, paperAuthorByline, paperPublication } = require("./components/entity-labels.js");
 const { attachSegmentedIndicator } = require("./components/segmented-control.js");
@@ -32,8 +35,14 @@ const { AI_EDIT_VIEW_TYPE, createAiEditView } = require("./views/ai-edit-view.js
 const { createAiProvider, aiProviderVersion } = require("./ai/provider.js");
 const { GENERAL, contextKey, libraryContext, nodeContext, fileContext } = require("./ai/context.js");
 const { createChatSessions } = require("./ai/sessions.js");
-const { buildChatTurn } = require("./ai/context-builder.js");
-const { noteEditPlan, wantsNoteEdit, wantsFullPaper } = require("./ai/note-edits.js");
+const { createTaskStorage, createScheduledTasks } = require("./ai/scheduled-tasks.js");
+const { runScheduledTask } = require("./ai/scheduled-runner.js");
+const { openScheduledTasks } = require("./ai/scheduled-tasks-modal.js");
+const { buildChatTurn, researchDraftSources } = require("./ai/context-builder.js");
+const { restoreResearchResult, digest } = require("./ai/research-checkpoint.js");
+const { researchSections, ideaGoal } = require("./research-content.js");
+const { researchDraftPlan } = require("./ai/note-edits.js");
+const { noteEditPlan, wantsNoteEdit, wantsFullPaper, evidenceCleanupRequest, buildEvidenceCleanup } = require("./ai/note-edits.js");
 const { indexPdf, renderPdfPageImage } = require("./ai/pdf-reading.js");
 const { loadCustomSkills, mergeSkills } = require("./ai/skills.js");
 const { openSaveAiReply } = require("./ai/save-reply.js");
@@ -66,14 +75,14 @@ try {
 const {
   REL_KEYS, REL_META, READING_DEFAULTS, READING_UNREAD,
   IMPORTANCE_MIN, IMPORTANCE_MAX, INDEX_COLUMNS, CHIP_PALETTE, INVERSE_LABEL,
-  HIER_TYPE, ATTR_TYPE, HIER_COLOR, IDEA_STAGES, STAGE_FIELD,
+  HIER_TYPE, ATTR_TYPE, HIER_COLOR, DEFAULT_IDEA_STAGE, IDEA_STAGES, STAGE_FIELD,
   NODE_SOFTEN, NODE_ALPHA, GHOST_SOFTEN, GHOST_ALPHA,
   EDGE_ALPHA, EDGE_WIDTH, EDGE_ALPHA_HIER, EDGE_WIDTH_HIER,
   REST_LEN, REPULSION, CENTER_PULL,
   PLAIN_TYPE, PLAIN_COLOR, INDEX_COLOR, ATTR_COLOR,
   SKIP_DIRS, SKIP_FILES, REP_RE, DEFAULT_SCHEMA,
   UNFILED_DIR, HIERARCHY_HEADINGS,
-  FALLBACK_PALETTE, DOMAIN_COLORS, DEFAULT_DOMAIN_COLORS,
+  FALLBACK_PALETTE, DEFAULT_DOMAIN_COLORS,
   SCAFFOLD_PALETTE, COLOR_MIN_DISTANCE,
   parseColor, mixHex, rgbIntToHex, colorDistance, pickGraphColor,
   posixDirname, baseName, dirOf, truncate,
@@ -112,7 +121,7 @@ const PINAKES_ICON_SVG = [
 ].join("");
 
 function createPlugin(obsidian) {
-  const { ItemView, Plugin, PluginSettingTab, Setting, Notice, TFile, TFolder, SuggestModal, Menu, Modal, Component, MarkdownRenderer, setIcon, addIcon, requestUrl } = obsidian;
+  const { ItemView, Plugin, PluginSettingTab, Setting, Notice, TFile, TFolder, SuggestModal, Menu, Modal, Component, Scope, MarkdownRenderer, setIcon, addIcon, requestUrl } = obsidian;
 
   const DEFAULT_SETTINGS = {
     aiProvider: "codex",
@@ -131,7 +140,7 @@ function createPlugin(obsidian) {
     // 节点显示色覆盖:笔记路径 → hex。索引/容器节点默认统一灰,想给某个索引
     // 单独配色的在这里登记(右键菜单「节点颜色…」写进来);删掉条目即回到默认。
     nodeColors: {},
-    // 欢迎页:首次运行(或空库)自动弹一次;之后从命令面板/设置里再打开
+    // 兼容旧设置，用来识别首次进入首页。
     welcomed: false,
     // 详情卡被拖出来的尺寸(右下角手柄)与位置(顶部拖动条);null = 用默认
     cardSize: null,
@@ -230,9 +239,8 @@ function createPlugin(obsidian) {
     if (palette[node.direction]) return palette[node.direction];
     const group = domain || (node.kind === "direction" ? node : null);
     if (!group) return !node.children.length ? "#9AA0A6" : "#7D8590";
-    const name = entityLabel(group).toLowerCase();
     const indexInPalette = [...group.path].reduce((sum, char) => (sum * 31 + char.codePointAt(0)) % DEFAULT_DOMAIN_COLORS.length, 0);
-    return Object.hasOwn(DOMAIN_COLORS, name) ? DOMAIN_COLORS[name] : DEFAULT_DOMAIN_COLORS[indexInPalette];
+    return DEFAULT_DOMAIN_COLORS[indexInPalette];
   }
 
   async function viewDirectionCatalog(plugin, state) {
@@ -309,7 +317,7 @@ function createPlugin(obsidian) {
         label: "图谱范围", includeDomains: true, emptyLabel: "全部研究", resetLabel: "全部研究",
         onChange: path => {
           const target = path || this.index?.root?.path;
-          if (target && target !== this.selected) this.selectNode(target);
+          if (target && (target !== this.selected || this.overviewOnly)) this.selectNode(target);
         },
       });
       this.crumbsEl = location.createDiv({ cls: "pnx-crumbs" });
@@ -458,7 +466,7 @@ function createPlugin(obsidian) {
         await this.adoptUnknownReadings();
         this.renderTree();
         this.renderCrumbs();
-        this.selectNode(this.selected);
+        this.selectNode(this.selected, { history: false });
         this.fitView();
       }
 
@@ -483,6 +491,7 @@ function createPlugin(obsidian) {
     async onClose() {
       cancelAnimationFrame(this.rafId);
       this.rafId = 0;
+      this.endScopeMotion();
       if (this.statusTimer) { window.clearTimeout(this.statusTimer); this.statusTimer = null; }
       this.closeMenu();
       this.graphModeIndicator?.dispose();
@@ -532,6 +541,7 @@ function createPlugin(obsidian) {
         }
         if (!this.selected || !this.index.nodes.has(this.selected)) {
           this.selected = this.index.root.path;
+          this.overviewOnly = this.index.nodes.size > 600;
           this.focused = this.selected;
         }
         if (this.focused && !this.index.nodes.has(this.focused)) this.focused = this.selected;
@@ -624,7 +634,7 @@ function createPlugin(obsidian) {
       const f = node && node.statusField;
       if (f === STAGE_FIELD) {
         return { field: STAGE_FIELD, label: "阶段", states: IDEA_STAGES,
-          value: node.stage, dim: "待做" };
+          value: node.stage, dim: DEFAULT_IDEA_STAGE };
       }
       if (f === "reading") {
         return { field: "reading", label: "阅读", states: this.readingStates(),
@@ -693,8 +703,13 @@ function createPlugin(obsidian) {
       if (!this.index || !this.index.root) return;
       const node = this.index.nodes.get(path);
       if (!node) return;
-      if (opts.history !== false && this.selected && this.selected !== path) this.captureNavigation();
+      if (opts.history !== false && this.selected && (this.selected !== path || this.overviewOnly)) {
+        this.captureNavigation();
+        if (!opts.keepView) this.beginScopeMotion(path, this.index.nodes.get(this.selected)?.parent === path || path === this.index.root.path);
+      }
+      if (opts.animateLayout) this.endScopeMotion();
       if (this.selected !== path && opts.history !== false) this.timelineYear = "";
+      if (opts.history !== false && !opts.keepView) this.overviewOnly = false;
       this.selected = path;
       if (!opts.keepFocus || !this.focused || !this.index.nodes.has(this.focused)) this.focused = path;
       // 画布 = **选中节点的连接子图**:点谁,谁就是中心;索引 = 整棵子树,论文 = ego 图。
@@ -717,12 +732,21 @@ function createPlugin(obsidian) {
 
     currentSubGraph(path) {
       const mode = this.graphMode;
-      const raw = computeSubGraph(this.index, path, { includeExternal: mode !== "timeline" });
+      const overview = mode === "structure" && this.overviewOnly && path === this.index.root.path;
+      const raw = computeSubGraph(this.index, path, { overview, includeExternal: mode === "structure" });
+      const selected = this.index.nodes.get(path);
+      if (mode === "timeline" && !this.timelineYear) {
+        const years = raw.nodes.filter(node => node.kind === "paper" && /^\d{4}$/.test(String(node.year)));
+        const current = selected.kind === "paper" ? selected.year : null;
+        this.timelineYear = String(current || Math.max(0, ...years.map(node => Number(node.year))) || "");
+      }
       const graph = graphPerspective(this.index, raw, mode, REL_KEYS, 220, this.timelineYear);
       const hidden = graph.omitted || 0;
-      this.graphCount?.setText(graph.noRelations ? "" : mode === "timeline" && graph.paperCount
-        ? `显示 ${graph.nodes.length} / ${graph.paperCount} 篇`
-        : hidden ? `显示 ${graph.nodes.length} 个节点 · 其余 ${hidden} 个可从目录查看` : "");
+      const scope = selected.kind === "direction" ? "本方向" : selected.kind === "paper" ? "一跳邻域" : "";
+      this.graphCount?.setText(graph.noRelations ? "" : mode === "relations"
+        ? `${scope}关系图 · 展示 ${graph.nodes.length} 篇`
+        : mode === "timeline" && graph.paperCount ? `显示 ${graph.nodes.length} / ${graph.paperCount} 篇`
+        : overview ? "研究目录 · 选择方向查看论文" : hidden ? `显示 ${graph.nodes.length} 个节点 · 其余 ${hidden} 个可从目录查看` : "");
       this.renderGraphContext(graph, mode);
       return graph;
     }
@@ -799,12 +823,14 @@ function createPlugin(obsidian) {
           button.createEl("b", { text: label });
           button.createSpan({ text: `${count} 篇` });
           button.addEventListener("click", () => {
-            this.timelineYear = this.timelineYear === year ? "" : year;
+            this.timelineYear = year;
             this.refreshSubGraph();
             this.fitView();
             Array.from(this.yearBar.querySelectorAll("button")).find(item => item.getAttribute("data-year") === year)?.focus();
           });
         }
+        const active = [...groups.querySelectorAll("button")].find(button => button.getAttribute("data-year") === this.timelineYear);
+        active?.scrollIntoView?.({ block: "nearest", inline: "center" });
         if (this.timelineYear && this.timelineYear !== "unknown" && graph.years.some(item => item.year === this.timelineYear)) {
           this.yearBar.createEl("button", { cls: "pnx-graph-year-all", text: "查看该年论文", attr: { type: "button" } })
             .addEventListener("click", () => this.openScopedPapers(this.timelineYear));
@@ -837,7 +863,7 @@ function createPlugin(obsidian) {
     }
 
     navigationState() {
-      return { path: this.selected, focus: this.focused, mode: this.graphMode, year: this.timelineYear, k: this.k, tx: this.tx, ty: this.ty };
+      return { path: this.selected, focus: this.focused, mode: this.graphMode, overviewOnly: this.overviewOnly, year: this.timelineYear, k: this.k, tx: this.tx, ty: this.ty };
     }
 
     updateNavigationControls() {
@@ -859,7 +885,10 @@ function createPlugin(obsidian) {
         const item = source.pop();
         if (!this.index?.nodes.has(item.path)) continue;
         target.push(this.navigationState());
+        if (item.path !== this.selected || item.overviewOnly !== this.overviewOnly)
+          this.beginScopeMotion(item.path, step < 0);
         this.graphMode = item.mode;
+        this.overviewOnly = item.overviewOnly;
         this.timelineYear = item.year || "";
         this.updateGraphModes();
         this.focused = item.focus;
@@ -2260,6 +2289,47 @@ function createPlugin(obsidian) {
 
     /* ---------- 力导向画布 ---------- */
 
+    endScopeMotion() {
+      if (!this.scopeMotion) return;
+      const { image } = this.scopeMotion;
+      this.scopeMotion = null;
+      image.width = image.height = 0;
+    }
+
+    beginScopeMotion(path, returning) {
+      this.endScopeMotion();
+      this.centerMotion = this.hoverSim = this.hoverEdge = null;
+      this.tipEl?.removeClass("is-shown");
+      const canvas = this.canvas;
+      if (!this.ctx || !canvas?.width || !canvas.height || !this.w || !this.h || !this.simNodes.length ||
+          canvas.ownerDocument.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+      // Keep one short-lived frame, never a second force simulation or a history of images.
+      const image = canvas.ownerDocument.createElement("canvas");
+      const ratio = Math.min(1, Math.sqrt(1600000 / (this.w * this.h)));
+      image.width = Math.ceil(this.w * ratio);
+      image.height = Math.ceil(this.h * ratio);
+      const context = image.getContext("2d");
+      if (!context) return;
+      context.drawImage(canvas, 0, 0, image.width, image.height);
+      const anchor = this.simById.get(returning ? this.selected : path);
+      const x = anchor?.x * this.k + this.tx, y = anchor?.y * this.k + this.ty;
+      const visible = x >= 0 && x <= this.w && y >= 0 && y <= this.h;
+      this.scopeMotion = { image, x: visible ? x : this.w / 2, y: visible ? y : this.h / 2, returning };
+    }
+
+    drawScopeMotion(time) {
+      const motion = this.scopeMotion;
+      if (!motion) return;
+      const t = (time - (motion.start ??= time)) / 210;
+      if (t >= 1) return this.endScopeMotion();
+      const delta = (motion.returning ? -0.035 : 0.035) * (1 - (1 - t) ** 3);
+      const ctx = this.ctx;
+      ctx.save();
+      ctx.globalAlpha = (1 - t) ** 2;
+      ctx.drawImage(motion.image, -motion.x * delta, -motion.y * delta, this.w * (1 + delta), this.h * (1 + delta));
+      ctx.restore();
+    }
+
     initSim(animateLayout = false) {
       this.savePosCache();
       const old = this.simById;
@@ -2352,7 +2422,8 @@ function createPlugin(obsidian) {
           if (progress === 1) this.centerMotion = null;
         } else this.centerMotion = null;
         this.draw();
-        if (active || this.centerMotion || this.nodeMotion) this.rafId = requestAnimationFrame(loop);
+        this.drawScopeMotion(time);
+        if (active || this.centerMotion || this.nodeMotion || this.scopeMotion) this.rafId = requestAnimationFrame(loop);
         else this.rafId = 0;
       };
       this.rafId = requestAnimationFrame(loop);
@@ -2369,6 +2440,7 @@ function createPlugin(obsidian) {
       const rect = this.stageEl.getBoundingClientRect();
       if (rect.width < 4 || rect.height < 4) return;
       const dpr = window.devicePixelRatio || 1;
+      this.endScopeMotion();
       this.canvas.width = Math.round(rect.width * dpr);
       this.canvas.height = Math.round(rect.height * dpr);
       this.canvas.style.width = rect.width + "px";
@@ -2416,6 +2488,13 @@ function createPlugin(obsidian) {
       this.k = Math.min(Math.max(Math.min(this.w / bw, this.h / bh), 0.15), 1.8);
       this.tx = (this.w - bw * this.k) / 2 - minx * this.k + pad * this.k;
       this.ty = (this.h - bh * this.k) / 2 - miny * this.k + pad * this.k;
+      if (this.graphMode === "timeline") {
+        const column = this.timelineColumns.find(item => item.year === this.timelineYear);
+        if (column) {
+          this.k = Math.max(this.k, 0.8);
+          this.tx = this.w / 2 - column.x * this.k;
+        }
+      }
       this.requestDraw();
     }
 
@@ -2461,6 +2540,8 @@ function createPlugin(obsidian) {
       };
 
       cv.addEventListener("pointerdown", (e) => {
+        this.endScopeMotion();
+        this.centerMotion = null;
         const hit = this.spacePan ? null : pick(e.clientX, e.clientY);
         cv.focus();
         cv.setPointerCapture(e.pointerId);
@@ -2580,6 +2661,8 @@ function createPlugin(obsidian) {
       });
 
       cv.addEventListener("wheel", (e) => {
+        this.endScopeMotion();
+        this.centerMotion = null;
         e.preventDefault();
         const r = cv.getBoundingClientRect();
         const mx = e.clientX - r.left, my = e.clientY - r.top;
@@ -2947,7 +3030,7 @@ function createPlugin(obsidian) {
     readOverview: text => browseNoteSnapshot(text).overview });
 
   /** Native collection view. Works without templates, Dataview, or pre-created index notes. */
-  const LibraryView = createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE, PINAKES_ICON_ID, READING_UNREAD, DEFAULT_SCHEMA, LibraryActions, libraryService, parseFrontmatter, kindOfPath, mkBtn, styleModal, viewDirectionCatalog, animateContent, Component, MarkdownRenderer, splitFrontmatter, patchScalarField, hasReadableSection, IDEA_STAGES });
+  const LibraryView = createLibraryView({ ItemView, Notice, Modal, setIcon, LIBRARY_VIEW_TYPE, PINAKES_ICON_ID, READING_UNREAD, DEFAULT_SCHEMA, LibraryActions, libraryService, parseFrontmatter, kindOfPath, mkBtn, styleModal, viewDirectionCatalog, animateContent, Component, Scope, MarkdownRenderer, hasReadableSection });
   const AiChatView = createAiChatView({ ItemView, Modal, styleModal, setIcon, Notice, renderMath: obsidian.renderMath,
     finishRenderMath: obsidian.finishRenderMath, loadMathJax: obsidian.loadMathJax });
   const AiEditView = createAiEditView({ ItemView, setIcon, animateContent, renderMath: obsidian.renderMath,
@@ -3108,10 +3191,12 @@ function createPlugin(obsidian) {
       super(app, plugin);
       this.plugin = plugin;
     }
+    hide() { this.plugin.updater?.detach(); }
     display() {
       const { containerEl } = this;
       containerEl.empty();
-      containerEl.createEl("h3").setText("Pinakes");
+      if (this.plugin.updater) this.plugin.updater.render(containerEl, Setting);
+      else containerEl.createEl("h3").setText("Pinakes");
       new Setting(containerEl)
         .setName("根笔记")
         .setDesc("层级树的起点(vault 内相对路径)")
@@ -3119,6 +3204,40 @@ function createPlugin(obsidian) {
           this.plugin.settings.rootNote = v.trim() || DEFAULT_SETTINGS.rootNote;
           await this.plugin.saveData(this.plugin.settings);
         }));
+      const engine = translationEngine(this.plugin.settings);
+      new Setting(containerEl).setName("PDF 翻译")
+        .setDesc(engine === "local" ? "本机需运行 LibreTranslate 并安装中英文模型。"
+          : engine === "deepl" ? "选文或本页文字发送至 DeepL，使用独立字符额度。"
+            : "使用当前对话模型，消耗模型额度。可改用专用翻译服务。")
+        .addDropdown(dropdown => dropdown.addOptions(translationEngines).setValue(engine).onChange(async value => {
+          this.plugin.settings.pdfTranslation = value;
+          await this.plugin.saveData(this.plugin.settings);
+          this.display();
+        }));
+      new Setting(containerEl).setName("双语对照缓存")
+        .setDesc("本机保留最多 16 MiB 译文。清除后重新进入对照模式时需要重新翻译，已保存的批注不受影响。")
+        .addButton(button => button.setButtonText("清除译文缓存").onClick(async () => {
+          try {
+            await clearTranslationCache(this.plugin);
+            new Notice("已清除译文缓存。");
+          } catch (_) { new Notice("未能清除全部译文缓存，请检查插件目录权限。"); }
+        }));
+      if (engine === "local") new Setting(containerEl).setName("本机端口")
+        .setDesc("只连接 127.0.0.1，默认使用 5001。")
+        .addText(input => input.setPlaceholder("5001").setValue(this.plugin.settings.pdfTranslationPort || "")
+          .onChange(async value => {
+            this.plugin.settings.pdfTranslationPort = value.trim();
+            await this.plugin.saveData(this.plugin.settings);
+          }));
+      if (engine === "deepl") new Setting(containerEl).setName("DeepL API 密钥")
+        .setDesc("仅用于翻译。密钥明文保存在本库插件设置中，请勿分享 data.json。")
+        .addText(input => {
+          input.inputEl.type = "password";
+          input.setValue(this.plugin.settings.pdfDeepLKey || "").onChange(async value => {
+            this.plugin.settings.pdfDeepLKey = value.trim();
+            await this.plugin.saveData(this.plugin.settings);
+          });
+        });
       containerEl.createEl("h3", { text: "AI 对话" });
       new Setting(containerEl).setName("保存到本机")
         .setDesc("关闭后新聊天只在内存中保留，重新开启也不会补写这些聊天。")
@@ -3228,13 +3347,6 @@ function createPlugin(obsidian) {
           finally { client?.close(); button.setDisabled(false); }
         });
       });
-      new Setting(containerEl)
-        .setName("欢迎与功能介绍")
-        .setDesc("功能总览 + 三步上手 + 添加第一篇论文")
-        .addButton((b) => {
-          b.setButtonText("显示欢迎页");
-          b.onClick(() => this.plugin.showWelcome());
-        });
     }
   }
 
@@ -3248,8 +3360,20 @@ function createPlugin(obsidian) {
         delete this.settings.aiLauncher;
         this.saveData(this.settings).catch(error => console.warn("Pinakes: could not clear retired preferences", error));
       }
+      installPdfReader(this, { ItemView, setIcon, Notice });
       this.chatSessions = createChatSessions(this.app.vault, {
         persist: this.settings.aiSaveChats, onError: message => new Notice(message),
+      });
+      const vaultPath = () => this.app.vault.adapter.getBasePath?.();
+      this.aiScheduledTasks = createScheduledTasks({
+        storage: createTaskStorage(this.app.vault),
+        ready: () => Boolean(vaultPath()),
+        run: (task, execution) => runScheduledTask(task, { ...execution, vaultPath: vaultPath(), settings: this.settings }),
+        onError: message => new Notice(message),
+      });
+      this.register(() => {
+        this.aiScheduledTasks.close();
+        this.aiSchedulesModal?.close();
       });
       this.paperDrafts = createPaperDrafts(this.app.vault);
       this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
@@ -3260,6 +3384,9 @@ function createPlugin(obsidian) {
       }));
       try { await activityLog(this).init(); }
       catch (error) { this.reportActivityError(error); }
+      if (typeof window !== "undefined" && this.registerDomEvent) {
+        this.registerDomEvent(window, "focus", () => activityLog(this).recheck());
+      }
       this.registerEvent(this.app.vault.on("create", file => activityLog(this).schedule(file, true)));
       this.registerEvent(this.app.vault.on("modify", file => activityLog(this).schedule(file)));
       this.registerEvent(this.app.vault.on("rename", (file, oldPath) => activityLog(this).rename(file, oldPath)));
@@ -3291,6 +3418,9 @@ function createPlugin(obsidian) {
         }));
       }
       if (typeof addIcon === "function") addIcon(PINAKES_ICON_ID, PINAKES_ICON_SVG);
+      if (typeof obsidian.requireApiVersion === "function" && this.manifest?.id === "pinakes-explorer") {
+        this.updater = require("./plugin-updates").pluginUpdater(this, obsidian);
+      }
       this.addSettingTab(new ExplorerSettingTab(this.app, this));
       this.registerView(VIEW_TYPE, (leaf) => new ExplorerView(leaf, this));
       this.registerView(HOME_VIEW_TYPE, (leaf) => new HomeView(leaf, this));
@@ -3306,6 +3436,9 @@ function createPlugin(obsidian) {
         if (leaf) this.trackAiLeaf(leaf);
       }));
       this.app.workspace.onLayoutReady(() => {
+        const runDueTasks = () => this.aiScheduledTasks.tick();
+        this.registerInterval(globalThis.setInterval(runDueTasks, 15000));
+        void runDueTasks();
         const saveAiChats = () => this.chatSessions.flush();
         document.defaultView?.addEventListener("pagehide", saveAiChats);
         this.trackAiLeaf(workspace.getMostRecentLeaf?.(workspace.rootSplit) || workspace.activeLeaf);
@@ -3349,7 +3482,7 @@ function createPlugin(obsidian) {
       this.addCommand({ id: "search-home", name: "搜索论文与研究方向", hotkeys: [{ modifiers: ["Mod"], key: "K" }],
         checkCallback: checking => {
           const view = this.app.workspace.activeLeaf?.view;
-          if (view?.getViewType() !== HOME_VIEW_TYPE) return false;
+          if (view?.getViewType() !== HOME_VIEW_TYPE || view.noSearchTargets) return false;
           if (!checking) view.search?.focus();
           return true;
         },
@@ -3384,6 +3517,7 @@ function createPlugin(obsidian) {
         return true;
       } });
       this.addCommand({ id: "ai-chat", name: "打开 AI 对话", callback: () => this.revealAiChat() });
+      this.addCommand({ id: "ai-scheduled-tasks", name: "管理 AI 定时任务", callback: () => this.openAiScheduledTasks() });
       this.addCommand({ id: "check-library", name: "检查论文库", callback: () => this.openLibraryCheck() });
       this.addCommand({ id: "open-queue", name: "打开阅读队列", callback: () => this.activateLibrary("queue") });
       this.addCommand({ id: "recover-operations", name: "恢复未完成操作", callback: () => this.openRecovery() });
@@ -3427,21 +3561,14 @@ function createPlugin(obsidian) {
         }
       }));
       this.register(() => { if (this.browseModal) this.browseModal.close(); });
-      // 首次使用直接进入首页；恢复旧图谱工作区时也以首页作为研究入口。
-      if (!this.settings.welcomed) {
-        let welcomeTimer = null;
-        this.register(() => { if (welcomeTimer) window.clearTimeout(welcomeTimer); });
-        this.app.workspace.onLayoutReady(() => {
-          welcomeTimer = window.setTimeout(() => {
-            welcomeTimer = null;
-            if (this.settings.welcomed) return;      // 弹窗前用户自己开过就不打扰
-            this.activateHome();
-          }, 1200);
-        });
-      }
       this.app.workspace.onLayoutReady(() => {
-        const active = this.app.workspace.activeLeaf;
-        if (active && active.view && [HOME_VIEW_TYPE, VIEW_TYPE].includes(active.view.getViewType())) this.activateHome();
+        const active = this.app.workspace.activeLeaf?.view;
+        const type = active?.getViewType();
+        // Respect a restored document or graph instead of taking focus after startup.
+        if (!this.settings.welcomed && (!active || type === "empty" || type === HOME_VIEW_TYPE ||
+          active.file?.path === this.settings.rootNote)) {
+          this.activateHome().catch(error => new Notice(error.message));
+        }
         libraryService(this).pendingOperations().then((operations) => {
           if (operations.length) new Notice(`有 ${operations.length} 项未完成操作，可在首页点击“恢复未完成操作”。`);
         }).catch((error) => new Notice(error.message));
@@ -3474,12 +3601,6 @@ function createPlugin(obsidian) {
           const home = await this.activateHome();
           await home.perform(() => home.libraryAction((library) => library.openAddPaper({ allowNoPdf: true })));
         },
-      });
-      // 欢迎与功能介绍:首次运行自动弹,之后从这里手动打开
-      this.addCommand({
-        id: "open-welcome",
-        name: "欢迎与功能介绍",
-        callback: () => this.showWelcome(),
       });
       // 笔记侧的"选择题":属性面板只能打字,这里给真正的候选列表(对当前打开的笔记生效)。
       // 轴按 schema 的 status_field 自动切换:论文出「阅读状态」,想法出「阶段」——
@@ -3637,11 +3758,12 @@ function createPlugin(obsidian) {
       return this.openPaperNote(file, false, null, location ? match : null);
     }
 
-    async openPaperNote(file, resume = false, cardPosition = null, match = null) {
+    async openPaperNote(file, resume = false, cardPosition = null, match = null, heading = "") {
       if (!file) throw new Error("笔记已移动或删除，请刷新列表。" );
       const saved = resume ? readingSession(this).position(file.path) : null;
       const leaf = this.app.workspace.getLeaf("tab");
-      await leaf.openFile(file, match ? { state: { mode: "source" } }
+      await leaf.openFile(file, heading ? { eState: { subpath: "#" + heading } }
+        : match ? { state: { mode: "source" } }
         : saved?.kind === "markdown" ? { state: saved.state } : undefined);
       const editor = leaf.view?.editor;
       if (match && editor) {
@@ -3913,12 +4035,9 @@ function createPlugin(obsidian) {
       try {
         await this.app.vault.process(file, (text) => patchScalarField(text, field, value));
         await this.trackActivityFile(file);
+        libraryService(this).invalidateRecord(file);
+        await this.refreshBrowseViews().catch(console.warn);
         new Notice(`${file.basename}:${field === "importance" ? "重要度 = " + value : "阅读状态 = " + value}`);
-        // 视图开着的话,为了让按钮态/图例立刻正确,主动触发一次同步
-        for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
-          const view = leaf.view;
-          if (view && typeof view.reindexAndRender === "function") view.reindexAndRender();
-        }
       } catch (err) {
         new Notice("写入失败:" + err.message);
         throw err;
@@ -3932,7 +4051,7 @@ function createPlugin(obsidian) {
         await leaf.setViewState({ type: LIBRARY_VIEW_TYPE, active: true, state: { mode, filters: filters || {} } });
       } else {
         await leaf.loadIfDeferred?.();
-        if (filters || leaf.view.mode !== mode) await leaf.view.showMode(mode, filters || {});
+        if (filters || leaf.view.mode !== mode) await leaf.view.showMode(mode, filters ?? undefined);
         else await leaf.view.refresh();
       }
       await this.app.workspace.revealLeaf(leaf);
@@ -3948,8 +4067,19 @@ function createPlugin(obsidian) {
       return openAiGuide(this, managementDeps, libraryService(this));
     }
 
-    createAiClient() {
-      return createAiProvider(this.settings);
+    openAiScheduledTasks(draft = "") {
+      this.aiSchedulesModal?.close();
+      this.aiSchedulesModal = openScheduledTasks(this, managementDeps, draft);
+    }
+
+    aiFullAccessDirectory() {
+      return this.settings.aiProvider !== "openai" ? this.app.vault.adapter.getBasePath?.() : undefined;
+    }
+
+    createAiClient({ tools = true, fullAccess = false } = {}) {
+      const fullAccessCwd = fullAccess ? this.aiFullAccessDirectory() : undefined;
+      if (fullAccess && !fullAccessCwd) throw new Error("当前连接不支持本机 Codex 完全访问。");
+      return createAiProvider(this.settings, { fullAccessCwd, tools });
     }
 
     async aiConnectionVersion() {
@@ -4033,11 +4163,11 @@ function createPlugin(obsidian) {
       return refreshed.selection || !retainSelection ? refreshed : { ...refreshed, selection: prior.selection, selectionPage: prior.selectionPage };
     }
 
-    async buildAiTurn(context, question, attachments, previous, editTarget, { skill } = {}) {
+    async buildAiTurn(context, question, attachments, previous, editTarget, { fullAccess = false, requestPdf = false } = {}) {
       const { vault } = this.app;
       let plan;
       let noteText;
-      const edit = wantsNoteEdit(context, question, skill);
+      const edit = !fullAccess && wantsNoteEdit(context, question);
       if (edit) {
         const target = editTarget || context;
         const file = target.path && vault.getAbstractFileByPath(target.path);
@@ -4046,12 +4176,16 @@ function createPlugin(obsidian) {
           throw new Error("请先打开要编辑的论文笔记、专题或方向综述。");
         noteText = await vault.read(file);
         plan = noteEditPlan({ ...target, type: target.type === "pdf" ? "pdf" : kind }, question, file, noteText);
+        if (evidenceCleanupRequest(question)) {
+          const localEdit = buildEvidenceCleanup(plan);
+          if (localEdit) return { localEdit };
+        }
       }
       const allowedAttachments = edit ? attachments.filter(item => item.type !== "idea") : attachments;
       const prepared = await buildChatTurn({ service: libraryService(this), vault, parseFrontmatter }, context, question, allowedAttachments, previous);
       if (allowedAttachments.length !== attachments.length)
         prepared.warnings = [...(prepared.warnings || []), "私人想法摘录未用于此次正文修改。"];
-      if (["paper", "pdf"].includes(context.type) && (edit || wantsFullPaper(question) || skill?.requiresFullPdf)) {
+      if (["paper", "pdf"].includes(context.type) && (edit || requestPdf || wantsFullPaper(question))) {
         const note = context.path && vault.getAbstractFileByPath(context.path);
         const text = note?.extension === "md" ? edit && plan?.file === note ? noteText : await vault.read(note) : "";
         const name = text && parseFrontmatter(text).pdf;
@@ -4061,6 +4195,10 @@ function createPlugin(obsidian) {
       }
       if (plan) prepared.editPlan = plan;
       return prepared;
+    }
+
+    annotationText(descriptor, signal, progress) {
+      return require("./ai/annotation-flow.js").annotationText(this, obsidian, descriptor.file, signal, progress);
     }
 
     readAiFullPdf(descriptor) {
@@ -4112,9 +4250,14 @@ function createPlugin(obsidian) {
       const existing = workspace.getLeavesOfType("pdf")
         .find(leaf => leaf.view?.file === pdf || leaf.getViewState?.()?.state?.file === pdf.path);
       const leaf = existing || workspace.getLeaf("tab");
-      await leaf.openFile(pdf, { eState: { subpath: `#page=${page}` } });
+      if (Number.isInteger(page) && page > 0) {
+        await leaf.openFile(pdf, { eState: { subpath: `#page=${page}` } });
+      } else if (!existing) await leaf.openFile(pdf);
       await workspace.revealLeaf(leaf);
+      // Revealing a tab can leave the previous, now hidden PDF active.
+      if (workspace.activeLeaf !== leaf) workspace.setActiveLeaf?.(leaf, { focus: true });
       this.trackAiLeaf(leaf);
+      return leaf;
     }
 
     async openAiReadingPane(context, mode) {
@@ -4157,10 +4300,7 @@ function createPlugin(obsidian) {
           return;
         }
       }
-      const raw = pdfLeaves[0] || workspace.getLeaf("tab");
-      if (pdfLeaves.length) await workspace.revealLeaf(raw);
-      else await raw.openFile(pdf);
-      this.trackAiLeaf(raw);
+      return this.openPdfPage(pdf.path);
     }
 
     async pickAiEditTopic(onChoose) {
@@ -4257,6 +4397,56 @@ function createPlugin(obsidian) {
 
     openAiChat(directionPath) { return this.revealAiChat(directionPath); }
 
+    researchDraftSources(question) {
+      return researchDraftSources(libraryService(this), parseFrontmatter, question);
+    }
+
+    async openResearchDraft(item, question) {
+      if (!["topic", "idea"].includes(item.kind) || item.isArchived) throw new Error("请选择可编辑的专题或想法。");
+      const context = { type: item.kind, path: item.path, title: item.title };
+      const chat = await this.revealAiChat(context);
+      if (chat && !chat.closed) await chat.prepareResearchSkill(item.kind === "topic" ? "research" : "proposal", question);
+    }
+
+    reportResearchDraftError(error) {
+      new Notice(error.message);
+    }
+
+    async readResearchDraftTarget(context) {
+      const { vault } = this.app;
+      const file = vault.getAbstractFileByPath(context.path);
+      if (!file || file.extension !== "md" || !["topic", "idea"].includes(context.type))
+        throw new Error("找不到对应的专题或想法。");
+      const original = await vault.read(file);
+      const fm = parseFrontmatter(original);
+      if ((fm.kind || this.identifyAiFile(file).kind) !== context.type) throw new Error("找不到对应的专题或想法。");
+      if (file.path !== context.path || fm.archived)
+        throw new Error("研究笔记已移动或归档，请重新打开。");
+      const key = context.type === "topic" ? "question" : "goal";
+      const section = researchSections(original, [key])[key];
+      const question = context.type === "idea" ? ideaGoal(section) : section?.text?.slice(0, 2000) || "";
+      return { file, original, question };
+    }
+
+    async buildResearchDraftEditPlan(context, review = false) {
+      const { file, original } = await this.readResearchDraftTarget(context);
+      return researchDraftPlan(context, file, original, { review, appendExisting: true });
+    }
+
+    async restoreResearchDraftEdit(context, record) {
+      const { file, original } = await this.readResearchDraftTarget(context);
+      let base = original;
+      if (record.state === "applied") {
+        if (digest(original) !== record.nextHash || !record.backup)
+          throw new Error("笔记在应用后有新改动，无法打开旧预览。");
+        const prefix = `${this.app.vault.configDir || ".obsidian"}/plugins/pinakes-explorer/backups/`;
+        const relative = record.backup.startsWith(prefix) ? record.backup.slice(prefix.length) : "";
+        if (!/^ai-edit-[0-9a-f-]{36}\/note\.md$/i.test(relative)) throw new Error("无法读取此修改的原文备份。");
+        base = await this.app.vault.adapter.read(record.backup);
+      }
+      return { ...restoreResearchResult(record, file, base), title: context.title };
+    }
+
     async hasPaperAiChanges(path) {
       const before = (this.settings.paperAiReview || []).find(item => item.path === path)?.review;
       if (!before) return false;
@@ -4314,8 +4504,7 @@ function createPlugin(obsidian) {
     }
 
     openPaperMenu(event, path, anchor) {
-      return this.showMenu(event, [["打开论文卡片", "file-text", () => this.openBrowse(path, false, null, { mode: "library" })],
-        ...this.paperActions(path)], anchor);
+      return this.showMenu(event, this.paperActions(path), anchor);
     }
 
     openDirectionMove(path) {
@@ -4538,10 +4727,8 @@ function createPlugin(obsidian) {
         busy = apply.disabled = cancel.disabled = true;
         try {
           const destination = picker.value;
-          const result = await service.movePaper(path, destination);
+          await this.movePapersDirect([path], destination);
           close();
-          if (!result.skipped) new Notice("已移到「" + catalog.byPath.get(destination).label + "」");
-          await this.refreshBrowseViews().catch(console.warn);
         } catch (error) { status.setText(error.message); }
         finally { busy = apply.disabled = cancel.disabled = false; }
       });
@@ -4552,13 +4739,9 @@ function createPlugin(obsidian) {
     openManagementMenu(event, anchor, refresh) {
       return this.showMenu(event, [
         ["导入与导出", "package", () => this.openLibraryAttachment()],
-        null,
-        ["AI 对话", "message-square", () => this.openAiChat()],
         ["检查论文库", "clipboard-check", () => this.openLibraryCheck()],
         ["设置", "settings", () => { this.app.setting.open(); this.app.setting.openTabById(this.manifest.id); }],
         ["刷新首页", "refresh-cw", refresh],
-        null,
-        ["使用帮助", "circle-help", () => this.showWelcome()],
       ], anchor);
     }
 
@@ -4627,7 +4810,7 @@ function createPlugin(obsidian) {
           const result = await libraryService(this).replacePdf(notePath, selected, { confirmedDuplicates });
           status.setText(result.warning || "PDF 已保存，笔记中的原文入口已更新。");
           const open = actions.createEl("button"); open.setText("打开 PDF");
-          open.addEventListener("click", async () => { const pdf = this.app.vault.getAbstractFileByPath(result.pdfPath); if (pdf) await this.app.workspace.getLeaf("tab").openFile(pdf); });
+          open.addEventListener("click", async () => { const pdf = this.app.vault.getAbstractFileByPath(result.pdfPath); if (pdf) await this.openPdfPage(pdf.path); });
           try { await this.refreshBrowseViews(); await onSaved?.(); }
           catch (error) { status.setText(status.textContent + " 文件已保存，界面刷新失败，请重新打开页面。"); }
           cancel.setText("完成");
@@ -4721,7 +4904,7 @@ function createPlugin(obsidian) {
       try { await workspace.revealLeaf(leaf); }
       finally { leaf.view.suppressFocusRefresh = false; }
       this.trackAiLeaf(leaf);
-      // 查看首页也算完成首次引导，避免之后再次自动打开。
+      // 记住首次打开，之后由 Obsidian 恢复工作区。
       if (!this.settings.welcomed) {
         this.settings.welcomed = true;
         await this.saveData(this.settings);
@@ -4745,89 +4928,6 @@ function createPlugin(obsidian) {
       workspace.revealLeaf(leaf);
     }
 
-    /** 欢迎与功能介绍:首次运行(或库还是空的)自动弹一次;命令面板/设置里可再打开。
-     *  主按钮直接进「添加第一篇论文」流程 —— 类 notion 的 onboarding:
-     *  欢迎 → 建第一篇 → 图谱里看到它,一个闭环。 */
-    showWelcome(opts = {}) {
-      const modal = new WelcomeModal(this.app, {
-        // 首次关闭后落 welcomed=true;手动打开不重复弹
-        onDone: () => {
-          if (!this.settings.welcomed) {
-            this.settings.welcomed = true;
-            this.saveData(this.settings);
-          }
-        },
-        onFirstPaper: () => {
-          this.activateHome().then((home) => {
-            home.perform(() => home.libraryAction((library) => library.openAddPaper({ allowNoPdf: true })));
-          });
-        },
-        isFresh: opts.isFresh,
-      });
-      modal.open();
-    }
-  }
-
-  /** 欢迎页(纯 DOM,风格与详情卡/菜单同一套变量)。功能介绍 + 三步上手 + 主行动按钮。 */
-  class WelcomeModal extends Modal {
-    constructor(app, { onDone, onFirstPaper, isFresh }) {
-      super(app);
-      styleModal(this);
-      this.onDone = onDone;
-      this.onFirstPaper = onFirstPaper;
-      this.isFresh = !!isFresh;   // 空库/刚自举:标题说「开始搭建你的库」而不是「欢迎回来」
-    }
-    onOpen() {
-      const { contentEl } = this;
-      contentEl.addClass("pnx-welcome");
-      contentEl.createEl("h2").setText(this.isFresh ? "欢迎使用 Pinakes" : "Pinakes");
-
-      contentEl.createDiv({ cls: "pnx-welcome-lead" }).setText(
-        "把论文、笔记与想法放在同一个研究库。沿着方向探索联系，刷一篇未读论文，留下自己的判断。");
-
-      const feats = contentEl.createDiv({ cls: "pnx-welcome-feats" });
-      const feat = (icon, title, desc) => {
-        const row = feats.createDiv({ cls: "pnx-welcome-feat" });
-        setIcon(row.createDiv({ cls: "pnx-welcome-icon" }), icon);
-        const body = row.createDiv();
-        body.createEl("b").setText(title);
-        body.createDiv({ cls: "pnx-welcome-desc" }).setText(desc);
-      };
-      feat("network", "关系图谱",
-        "沿着研究方向找论文，在图上看看它们之间的联系；也可以直接连线、编辑关系。");
-      feat("file-plus", "添加论文",
-        "选择一份 PDF，核对标题、作者和摘要后保存。没有 PDF，也可以先建笔记。");
-      feat("shuffle", "刷一刷",
-        "随机读一篇未读论文，直接修改阅读状态、重要度与笔记，再刷下一篇。");
-      feat("layout-list", "动态看板",
-        "看看收录了哪些论文、哪些还没读，随时调整阅读安排。");
-      feat("terminal", "搭配 AI 使用(推荐)",
-        "让 AI agent 先阅读 AGENTS.md，再帮你读论文、整理笔记；自己的想法和判断也留在这里。");
-
-      const steps = contentEl.createDiv({ cls: "pnx-welcome-steps" });
-      steps.createEl("b").setText("三步上手");
-      const ol = steps.createEl("ol");
-      ol.createEl("li").setText("添加第一篇论文，填写你的大类别和研究方向。");
-      ol.createEl("li").setText("选择 PDF 或只建笔记，论文会进入你选定的方向。");
-      ol.createEl("li").setText("从论文库的分类索引回到这个方向，打开论文并写下随记。");
-      steps.createDiv({ cls: "pnx-welcome-hint" }).setText(
-        "也可以让 AI agent 按项目约定帮你读论文、整理笔记，你的批注与判断会留在同一份笔记中。");
-
-      const acts = contentEl.createDiv({ cls: "pnx-welcome-acts" });
-      const primary = acts.createEl("button", { cls: "mod-cta" });
-      primary.setText("添加第一篇论文");
-      primary.addEventListener("click", () => {
-        this.close();
-        if (this.onFirstPaper) this.onFirstPaper();
-      });
-      const later = acts.createEl("button");
-      later.setText("先逛逛");
-      later.addEventListener("click", () => this.close());
-    }
-    onClose() {
-      this.contentEl.empty();
-      if (this.onDone) this.onDone();
-    }
   }
 
   return ExplorerPlugin;

@@ -198,7 +198,7 @@
       "naming_fields": [],
       "member_kind": "idea",
       "index_columns": [],
-      "status_field": null,
+      "status_field": "stage",
       "root_dir": "ideas"
     },
     "idea": {
@@ -605,6 +605,25 @@
       "description": "文献体裁（与方向正交）"
     },
     {
+      "id": "summary",
+      "type": "string",
+      "values": null,
+      "source": null,
+      "min": null,
+      "max": null,
+      "default": null,
+      "applies_to": [
+        "idea",
+        "idea_package",
+        "topic",
+        "topic_package"
+      ],
+      "encode": null,
+      "role": null,
+      "required": false,
+      "description": "项目目标或专题结论的简短摘要"
+    },
+    {
       "id": "archived",
       "type": "boolean",
       "values": null,
@@ -614,7 +633,9 @@
       "default": false,
       "applies_to": [
         "idea",
-        "topic"
+        "idea_package",
+        "topic",
+        "topic_package"
       ],
       "encode": null,
       "role": null,
@@ -632,9 +653,10 @@
       "source": null,
       "min": null,
       "max": null,
-      "default": "待调研",
+      "default": null,
       "applies_to": [
-        "topic"
+        "topic",
+        "topic_package"
       ],
       "encode": null,
       "role": null,
@@ -645,19 +667,27 @@
       "id": "stage",
       "type": "enum",
       "values": [
-        "待做",
-        "在做",
-        "已成稿",
+        "待探索",
+        "调研中",
+        "方案设计",
+        "实验中",
+        "结果分析",
+        "写作中",
         "已投稿",
         "已发表",
-        "废弃"
+        "暂停",
+        "废弃",
+        "待做",
+        "在做",
+        "已成稿"
       ],
       "source": null,
       "min": null,
       "max": null,
-      "default": "待做",
+      "default": "待探索",
       "applies_to": [
-        "idea"
+        "idea",
+        "idea_package"
       ],
       "encode": "badge",
       "role": null,

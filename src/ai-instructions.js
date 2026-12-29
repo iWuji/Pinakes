@@ -5,7 +5,7 @@ const path = require("path");
 const { createHash } = require("crypto");
 const sha256 = value => createHash("sha256").update(value || "").digest("hex");
 const { linkedPdfPath } = require("./paper-identity.js");
-const builtInSchema = require("../installer/template/_schema/.compiled.json");
+const builtInSchema = require("../installer/seed/_schema/.compiled.json");
 
 function loadText(bundled, source) {
   try { return bundled(); }

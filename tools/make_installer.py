@@ -34,7 +34,7 @@ Windows:双击 install.bat
 
 安装器会把论文知识库(含全部 Obsidian 插件)复制到你选的位置(默认 ~/Pinakes),
 并自动唤起 Obsidian。在弹出的对话框里点「Trust author and enable plugins」,
-首次启动会出现欢迎页 —— 点「新建第一篇论文」即可开始。
+打开 Pinakes 首页，输入研究问题和 AI 对话，或直接添加论文。
 
 完整库需要 Obsidian 1.13.3 或以上桌面版(macOS / Windows / Linux)。
 没有安装 Obsidian?先去 https://obsidian.md 下载(免费)。

@@ -193,8 +193,7 @@ function createPaperCardModal({ Modal, Notice, Component, TFile, MarkdownRendere
         const pdf = this.pdfPath && this.app.vault.getAbstractFileByPath(this.pdfPath);
         if (!pdf) return this.plugin.openPdfDialog(this.file.path, null, () => this.run(() => this.showPaper(this.file)));
         await this.rememberPosition();
-        const leaf = this.app.workspace.getLeaf("tab");
-        await leaf.openFile(pdf);
+        const leaf = await this.plugin.openPdfPage(pdf.path);
         this.aiKeepContext = true;
         this.closed = true;
         super.close();
@@ -846,18 +845,44 @@ function createPaperCardModal({ Modal, Notice, Component, TFile, MarkdownRendere
       await MarkdownRenderer.render(this.app, this.base.details, this.detailBody, this.file.path, this.renderComponent);
     }
 
+    revealReadingSection(leaf, file, section) {
+      const root = leaf?.view?.contentEl;
+      const win = root?.ownerDocument?.defaultView;
+      if (!section || !win?.requestAnimationFrame) return;
+      // Obsidian may render properties and resize the editor after the sidebar opens.
+      const reveal = () => {
+        if (leaf.view.file !== file) return;
+        const area = root.querySelector(leaf.view.getMode?.() === "preview" ? ".markdown-preview-view" : ".cm-scroller");
+        if (!area?.clientHeight) return;
+        const target = [...area.querySelectorAll("h1, h2, h3, h4, h5, h6, .HyperMD-header")]
+          .find(el => el.textContent.trim().replace(/^#+\s*/, "") === section);
+        if (!target) return;
+        const offset = target.getBoundingClientRect().top - area.getBoundingClientRect().top;
+        if (offset < 0 || offset > area.clientHeight * 0.4) area.scrollTop += offset - 28;
+      };
+      win.requestAnimationFrame(() => win.requestAnimationFrame(reveal));
+    }
+
     async askPaper({ selection, draft } = {}) {
       return this.run(async () => {
         const context = this.plugin.readAiContext();
         await this.savePending();
         await this.rememberPosition();
         const file = this.file;
-        await this.plugin.openPaperNote(file, false, this.readingPosition());
+        const line = this.article.getBoundingClientRect().top + 64;
+        const headings = [...this.reader.querySelectorAll("h1, h2, h3, h4, h5, h6")];
+        const visible = headings.findLast(el => el.getBoundingClientRect().top <= line && el.getBoundingClientRect().height);
+        const section = visible === this.sections.notes.titleEl ? this.base.notesSection?.title
+          : visible === this.sections.overview.titleEl ? this.base.overviewSection?.title
+          : visible?.textContent?.trim();
+        const heading = section || this.base.overviewSection?.title || this.base.notesSection?.title;
+        const leaf = await this.plugin.openPaperNote(file, false, this.readingPosition(), null, heading);
         this.aiKeepContext = true;
         this.closed = true;
         super.close();
-        const chat = await this.plugin.revealAiChat({ ...context, ...(selection ? { selection } : {}),
+        const chat = await this.plugin.revealAiChat({ ...context, section: heading, ...(selection ? { selection } : {}),
           type: "paper", path: file.path, title: context.title || this.title.textContent });
+        this.revealReadingSection(leaf, file, heading);
         if (draft) chat?.draftQuestion(draft);
       });
     }
@@ -1086,10 +1111,15 @@ function createPaperCardModal({ Modal, Notice, Component, TFile, MarkdownRendere
 
     async nextPaper(step = 1) {
       if (this.context.mode === "queue") {
-        const next = this.nextQueuedFile();
-        if (!next) return;
         await this.savePending();
-        await this.showPaper(next);
+        let next = this.nextQueuedFile();
+        while (next) {
+          const reading = parseFrontmatter(await this.app.vault.read(next)).reading;
+          if (!reading || reading === READING_UNREAD || reading === "在读") return this.showPaper(next);
+          this.context.queue = this.context.queue.filter(path => path !== next.path);
+          next = this.nextQueuedFile();
+        }
+        this.nextButton.disabled = true;
       } else if (this.context.mode === "shuffle") {
         await this.savePending();
         await this.showDiscovery({ step, path: this.file?.path });

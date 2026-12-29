@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""从 wiki/ 生成空库模板 installer/template/ —— 新用户一键复刻的起点。
+"""从 installer/seed/ 生成空库模板 installer/template/ —— 新用户一键复刻的起点。
 
 模板来自仓库中的库结构、插件构建产物与 installer/defaults/，不带个人内容:
   * 骨架笔记:模板专用空库版(根笔记 / papers 入口 / _unfiled / deep-research / ideas),
@@ -8,8 +8,8 @@
   * _schema/:kinds.yml + fields.yml + .compiled.json(实体模型真源)
   * _templates/ + _dashboards/:Templater 模板与 Dataview 看板
 
-用法(wiki 变了重新生成;幂等,清空 installer/template/ 后重建):
-  python3 tools/make_template.py [--wiki-dir wiki/]
+用法(seed 变了重新生成;幂等,清空 installer/template/ 后重建):
+  python3 tools/make_template.py [--wiki-dir installer/seed/]
 
 生成后新用户的安装:
   双击 installer/install.command(macOS)/ install.bat(Windows),或 ./installer/install.sh。
@@ -37,14 +37,8 @@ title: "【索引】研究总览"
 库按**大类别(域)**组织:域是一张索引笔记,域下平铺各个方向(方向名带域前缀)。
 
 > [!tip] 第一次使用
-> 在 Pinakes 首页选择「添加第一篇论文」，填写自己的大类别和研究方向，再选择 PDF 或先建笔记。
-> 从论文库的「分类索引」可以按大类别和方向回到已收录的论文。
-> 命令面板里有「欢迎与功能介绍」;Python 工具链(lint / rebuild-index,依赖只有 PyYAML)
-> 在仓库根的 `tools/`,用法见 `AGENTS.md`。
->
-> **推荐搭配 AI agent 使用**(Codex / Claude Code 等):给 AI 的规范已写在 `AGENTS.md`
-> (工具/命令)与 `wiki/AGENTS.md`(内容/frontmatter)——读 PDF、写笔记、跑 lint 校验
-> 都可以交给它。人和 AI 读写的是同一套 frontmatter,两边都方便。
+> 在 Pinakes 首页输入研究问题，点「问 AI」开始对话。也可以点「添加论文」，或把 PDF 拖到首页。
+> 已有知识库可以直接选择「导入知识库」。
 
 ## 大类别
 
@@ -95,8 +89,8 @@ IDEAS_NOTE = """---
 title: "【索引】Ideas"
 ---
 
-研究想法 / 草稿区。每个想法一个子目录(含 `【索引】<名字> 方案包.md` 作入口),
-方案稿前缀 `【idea】`;进度写在 frontmatter 的 `stage`(待做/在做/已成稿/已投稿/已发表/废弃)。
+独立想法使用 `【idea】<名字>.md`，方案包使用带索引笔记的目录。
+研究阶段写在 frontmatter 的 `stage`。打开项目就能阅读完整笔记、浏览子文档并记录进展。
 
 ## 方案包
 
@@ -187,7 +181,7 @@ def make_template(wiki: Path, out: Path) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--wiki-dir", default="wiki")
+    ap.add_argument("--wiki-dir", default="installer/seed")
     ap.add_argument("--out", default="installer/template")
     args = ap.parse_args()
     make_template(Path(args.wiki_dir).resolve(), Path(args.out).resolve())

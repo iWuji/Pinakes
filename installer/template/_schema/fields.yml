@@ -106,23 +106,26 @@ fields:
     applies_to: [paper]
     description: 文献体裁（与方向正交）
 
-  # ---------- 想法（idea）----------
+  # ---------- 研究工作台 ----------
+  - id: summary
+    type: string
+    applies_to: [idea, idea_package, topic, topic_package]
+    description: 项目目标或专题结论的简短摘要
   - id: archived
     type: boolean
-    applies_to: [idea, topic]
+    applies_to: [idea, idea_package, topic, topic_package]
     default: false
     description: 收入列表的已归档分组，保留当前进度
   - id: research_status
     type: enum
     values: [待调研, 调研中, 已完成]
-    applies_to: [topic]
-    default: 待调研
+    applies_to: [topic, topic_package]
   - id: stage
     type: enum
-    values: [待做, 在做, 已成稿, 已投稿, 已发表, 废弃]
-    applies_to: [idea]
+    values: [待探索, 调研中, 方案设计, 实验中, 结果分析, 写作中, 已投稿, 已发表, 暂停, 废弃, 待做, 在做, 已成稿]
+    applies_to: [idea, idea_package]
     encode: badge
-    default: 待做
+    default: 待探索
     description: 想法进度；ideas 专用，不用 reading
 
   # ---------- 关系（权威词表在 tools/relation_vocabulary.yml）----------

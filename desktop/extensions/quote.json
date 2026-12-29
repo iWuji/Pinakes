@@ -1,0 +1,9 @@
+{
+  "apiVersion": 1,
+  "name": "服务报价",
+  "id": "example.quote",
+  "type": "note",
+  "area": "报价记录",
+  "views": ["list"],
+  "app": { "permissions": ["read", "draft"] }
+}

@@ -13,6 +13,34 @@ const svc = f => createLibraryService({ app: f.app, plugin: f.plugin, model });
 const tests = [];
 const test = (name, fn) => tests.push({ name, fn });
 
+test('Logged external papers reconcile offline and live imports without changing the ledger', async () => {
+  const f = fixture(), log = ledger(f);
+  const note = (p, id) => f.contents.set(p, f.contents.get(p).replace(/^---\n/, '---\narxiv: "' + id + '"\n'));
+  note(a,'2612.14174'); note(b,'2612.28748');
+  await log.init();
+  await log.record('added', 'legacy');
+  const before = await f.app.vault.adapter.read(storage);
+  await f.app.vault.create('log.md', [
+    '## [2026-11-19] Daily Paper 收录 A（2612.14174v2）、B（2612.28748v1）。',
+    '## [2026-11-19] 收录 A（2612.14174）',
+    '## [2026-11-18] 修改索引 2612.14174',
+    '## [2026-02-30] 收录 2612.14174',
+  ].join('\n'));
+  for (const instance of [log,log,ledger(f)]) {
+    const view = await instance.snapshot();
+    assert.equal(view.days['2026-11-19'].added, 2);
+    assert.equal(activityCalendar(view, clock()).todayCount, 2);
+  }
+  assert.equal(await f.app.vault.adapter.read(storage),before);
+  await log.record('added','import:separate');
+  assert.equal((await log.snapshot()).days['2026-11-19'].added,3);
+  const {paperKey} = require('../src/intake-history');
+  await f.app.vault.adapter.write(storage+'.desktop', JSON.stringify({
+    [paperKey({arxiv:'2612.14174'},a)]:'2026-11-19',
+    [paperKey({},'papers/new.md')]:'2026-11-19'
+  }));
+  assert.equal((await log.snapshot()).days['2026-11-19'].added,4);
+});
 const calendarDays = chart => chart.weeks.flat().filter(cell => cell.inRange);
 test('Initialization and browsing never count existing papers or fabricate earlier history', async () => {
   const f = fixture(), log = ledger(f); await log.init();

@@ -21,8 +21,12 @@ function metricValues(text, claim) {
   const metrics = namedMetrics(text);
   return metrics.flatMap((metric, index) => {
     const start = metric.index + metric.label.length;
-    const tail = text.slice(start, Math.min(start + 85, metrics[index + 1]?.index ?? text.length)).split(/[;；\n。|]/, 1)[0];
+    // Evidence may enumerate several long variant names under one metric.
+    // Never cut a value midway or cross another metric or sentence.
+    const tail = text.slice(start, metrics[index + 1]?.index ?? text.length)
+      .split(claim ? /[;；\n。|]/ : /[\n。|]|[;；](?!\s*(?:去掉?|移除|不含|保留|加入|完整|without\b|w\/o\b))/i, 1)[0];
     return [...tail.matchAll(RATIO)].flatMap(match => {
+      if (match.index > (claim ? 85 : 240)) return [];
       const prefix = tail.slice(Math.max(0, match.index - 18), match.index);
       const after = tail.slice(match.index + match[0].length);
       if (claim && (/(?:相对|绝对提升|增量|差值|relative|delta|gain)[^,，;；]{0,12}$/i.test(prefix) || /\+\s*$/.test(prefix) ||
@@ -77,7 +81,7 @@ function singleMention(text, matches, field) {
 
 function quantities(text, claim = false) {
   const value = text.normalize("NFKC");
-  return [...value.matchAll(MEASURE)].flatMap(match => {
+  const units = [...value.matchAll(MEASURE)].flatMap(match => {
     const [, number, unit] = match;
     const prefix = value.slice(Math.max(0, match.index - 20), match.index);
     if (claim && unit === "%" && /(?:相对|relative)[^，,。;；%]{0,12}$/i.test(prefix)) return [];
@@ -85,13 +89,25 @@ function quantities(text, claim = false) {
     const kind = unit === "%" ? "rate" : /^(?:毫秒|ms)$/i.test(unit) ? "ms" : "count";
     return [{ raw: match[0].trim(), kind, number: Number(number.replace(/,/g, "")) * scale }];
   });
+  if (!claim) {
+    // Chinese evidence can name the unit before both endpoints of a change.
+    const counts = /候选(?:物品)?(?:数(?:量)?|规模)\s*(?:从|由)\s*(\d+)\s*(?:扩(?:大)?|增(?:加)?|减(?:少)?|缩(?:小)?|降|升|变|调整)?(?:到|至)\s*(\d+)(?![\d.%万亿])/g;
+    for (const [, from, to] of value.matchAll(counts)) {
+      for (const raw of [from, to]) units.push({ raw, kind: "count", number: Number(raw) });
+    }
+  }
+  return units;
 }
 
 function auditCitations(reply, evidence) {
+  return evidence?.size ? auditCitationClaims(citationClaims(reply), evidence) : [];
+}
+
+function auditCitationClaims(claims, evidence) {
   if (!evidence?.size) return [];
   const warnings = [];
   const measured = new Map();
-  for (const { claim, ids } of citationClaims(reply)) {
+  for (const { claim, ids } of claims) {
     const cited = [...new Set(ids)].map(id => evidence.get(id)).filter(Boolean);
     if (!cited.some(source => source.body)) continue;
     const checked = cited.map(source => {
@@ -125,4 +141,4 @@ function auditCitations(reply, evidence) {
   return warnings;
 }
 
-module.exports = { auditCitations };
+module.exports = { auditCitations, auditCitationClaims };

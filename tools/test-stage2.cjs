@@ -61,6 +61,42 @@ test('Direction palette shows one branch at a time and only a selectable entry c
   assert.equal(scope.value, one.path);
 });
 
+test('Subgraph transitions follow the selected node and release frames on return, input and reduced motion', async () => {
+  const f = await setup();
+  const graph = await openGraph(f.plugin);
+  const canvas = graph.canvas;
+  let reduced = false;
+  canvas.ownerDocument.defaultView.matchMedia = () => ({ matches: reduced });
+  canvas.ownerDocument.createElement = () => ({ getContext: () => ({ drawImage() {} }) });
+  canvas.width = graph.w = 2000;
+  canvas.height = graph.h = 1000;
+  graph.ctx = { save() {}, restore() {}, drawImage() {} };
+  const node = graph.simById.get(a);
+  graph.k = 1; graph.tx = 260 - node.x; graph.ty = 320 - node.y;
+  graph.selectNode(a);
+  graph.fitView();
+  const entry = graph.scopeMotion;
+  assert.equal(entry.x, 260);
+  assert.equal(entry.y, 320);
+  assert.ok(entry.image.width * entry.image.height < 1610000);
+  graph.drawScopeMotion(100);
+  graph.drawScopeMotion(205);
+  assert.equal(graph.ctx.globalAlpha, 0.25);
+  graph.navigateGraph(-1);
+  assert.equal(entry.image.width, 0);
+  assert.equal(graph.scopeMotion.returning, true);
+  graph.drawScopeMotion(300);
+  graph.drawScopeMotion(510);
+  assert.equal(graph.scopeMotion, null);
+  graph.selectNode(a);
+  canvas.events.wheel({ preventDefault() {}, deltaY: 1, clientX: 12, clientY: 20 });
+  assert.equal(graph.scopeMotion, null);
+  reduced = true;
+  graph.navigateGraph(-1);
+  assert.equal(graph.scopeMotion, null);
+  await graph.onClose();
+});
+
 test('Graph direction palette, views, inspector, and history retain the same node scope', async () => {
   const f = await setup();
   const graph = await openGraph(f.plugin);

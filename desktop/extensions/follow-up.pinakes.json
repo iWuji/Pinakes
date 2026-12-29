@@ -1,0 +1,12 @@
+{
+  "apiVersion": 1,
+  "id": "example.follow-up",
+  "name": "客户跟进",
+  "type": "task",
+  "area": "客户跟进",
+  "views": ["board", "table"],
+  "fields": ["联系人", "下次沟通"],
+  "createLabel": "新增客户",
+  "body": "## 沟通记录\n\n",
+  "steps": ["确认需求", "约定下一步"]
+}

@@ -1,6 +1,7 @@
 "use strict";
 
 const { CHAT_TOOLS, CHAT_INSTRUCTIONS } = require("./instructions.js");
+const { historyMessages } = require("./history-context.js");
 
 const MAX_TOOL_ROUNDS = 8;
 
@@ -59,10 +60,11 @@ async function readErrorBody(response) {
   }
 }
 
-async function consumeSseStream(response, { onDelta, onToolDelta, onActivity, shouldStop }) {
+async function consumeSseStream(response, { onDelta, onToolDelta, onActivity, onUsage, shouldStop }) {
   const contentType = response.headers?.get?.("content-type") || "";
   if (contentType && !/event-stream/i.test(contentType) && /json/i.test(contentType)) {
     const json = await response.json();
+    if (json?.usage) onUsage?.(json.usage);
     const choice = json?.choices?.[0];
     const message = choice?.message || {};
     if (message.content) onDelta(String(message.content));
@@ -96,6 +98,7 @@ async function consumeSseStream(response, { onDelta, onToolDelta, onActivity, sh
     let event;
     try { event = JSON.parse(payload); } catch (_) { return; }
     if (event?.error?.message) throw new Error(event.error.message);
+    if (event?.usage) onUsage?.(event.usage);
     const choice = event?.choices?.[0];
     if (!choice) return;
     const delta = choice.delta || {};
@@ -278,11 +281,12 @@ function createNodeTransport() {
   };
 }
 
-function createOpenAiChat({ baseUrl = "", apiKey = "", model = "", idleTimeoutMs = 120000 } = {}, fetchImpl = undefined) {
+function createOpenAiChat({ standalone = false, baseUrl = "", apiKey = "", model = "", idleTimeoutMs = 120000 } = {}, fetchImpl = undefined) {
   const requestImpl = fetchImpl || createNodeTransport() || globalThis.fetch;
   const configuredModel = String(model || "").trim();
   const key = String(apiKey || "").trim();
   const history = [];
+  let requestUsage = true;
   let active = null;
   let disposed = false;
 
@@ -375,7 +379,7 @@ function createOpenAiChat({ baseUrl = "", apiKey = "", model = "", idleTimeoutMs
     return changed;
   }
 
-  function ask(prompt, onText = () => {}, { question = prompt, model: reqModel, images = [], onStarted, onTool } = {}) {
+  function ask(prompt, onText = () => {}, { question = prompt, model: reqModel, images = [], onStarted, onTool, prepareEvidence, messageHistory } = {}) {
     if (active) return Promise.reject(new Error("请等待当前回复结束。"));
     const url = (() => {
       try { return validateConfig(); } catch (err) { return err; }
@@ -403,26 +407,31 @@ function createOpenAiChat({ baseUrl = "", apiKey = "", model = "", idleTimeoutMs
     active = turn;
 
     return (async () => {
-      const messages = [{ role: "system", content: CHAT_INSTRUCTIONS }];
-      for (const item of history) {
+      const messages = [{ role: "system", content: standalone ? "仅按本轮要求处理提供的文本，不使用工具。" : CHAT_INSTRUCTIONS }];
+      // The view owns the current epoch. An empty array explicitly starts a new one.
+      const previous = messageHistory ?? history;
+      for (const item of previous) {
         messages.push({ role: "user", content: item.question });
         messages.push({ role: "assistant", content: item.answer });
       }
-      messages.push({ role: "user", content: buildUserContent(prompt, images) });
+      const current = previous.length && prepareEvidence?.standalone ? prepareEvidence.standalone() : prompt;
+      messages.push({ role: "user", content: buildUserContent(current, images) });
 
-      const tools = onTool ? formatOpenAiTools() : undefined;
+      const tools = !standalone && onTool ? formatOpenAiTools() : undefined;
       let started = false;
       let visionAllowed = true;
+      let usage = { input: 0, output: 0, cached: 0 };
 
       for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
         if (turn.stopping) return { text: turn.text, interrupted: true };
         turn.watch();
         let response;
-        for (let attempt = 0; attempt < 2; attempt++) {
+        for (let attempt = 0; attempt < 3; attempt++) {
           const body = {
             model: selectedModel,
             messages,
             stream: true,
+            ...(requestUsage ? { stream_options: { include_usage: true } } : {}),
             ...(tools ? { tools, tool_choice: "auto" } : {}),
           };
           response = await requestImpl(`${url}/chat/completions`, {
@@ -433,7 +442,11 @@ function createOpenAiChat({ baseUrl = "", apiKey = "", model = "", idleTimeoutMs
           });
           if (response.ok) break;
           const detail = await readErrorBody(response);
-          if (attempt === 0 && response.status === 400 && visionAllowed &&
+          if (requestUsage && [400, 422].includes(response.status) && /stream_options|include_usage/i.test(detail)) {
+            requestUsage = false;
+            continue;
+          }
+          if (response.status === 400 && visionAllowed &&
               /image_url|image|vision|multimodal|content.*string/i.test(detail) &&
               downgradeImages(messages)) {
             visionAllowed = false;
@@ -447,7 +460,9 @@ function createOpenAiChat({ baseUrl = "", apiKey = "", model = "", idleTimeoutMs
         }
         let roundText = "";
         const toolCalls = new Map();
+        let counts;
         const finishReason = await consumeSseStream(response, {
+          onUsage: value => { counts = value; },
           onActivity: () => turn.watch(),
           shouldStop: () => turn.stopping,
           onDelta: (chunk) => {
@@ -474,6 +489,15 @@ function createOpenAiChat({ baseUrl = "", apiKey = "", model = "", idleTimeoutMs
           .map(([, call]) => call)
           .filter((call) => call.function.name);
 
+        // Each tool round is a distinct request. Hide incomplete totals.
+        if (usage && [counts?.prompt_tokens, counts?.completion_tokens].every(n => Number.isSafeInteger(n) && n >= 0)) {
+          usage.input += counts.prompt_tokens;
+          usage.output += counts.completion_tokens;
+          const cached = counts.prompt_tokens_details?.cached_tokens;
+          if (usage.cached != null && Number.isSafeInteger(cached) && cached >= 0 && cached <= counts.prompt_tokens)
+            usage.cached += cached;
+          else delete usage.cached;
+        } else usage = null;
         if (turn.stopping) return { text: turn.text, interrupted: true };
         if (!calls.length || !onTool || finishReason === "length") {
           break;
@@ -528,11 +552,10 @@ function createOpenAiChat({ baseUrl = "", apiKey = "", model = "", idleTimeoutMs
         }
       }
 
-      if (turn.text) {
-        history.push({ question: question.slice(0, 1500), answer: turn.text.slice(0, 3500) });
-        if (history.length > 4) history.shift();
+      if (turn.text && !messageHistory) {
+        history.push({ question, answer: turn.text });
       }
-      return { text: turn.text, interrupted: false };
+      return { text: turn.text, interrupted: false, ...(usage ? { usage } : {}) };
     })().catch((error) => {
       if (turn.stopping) return { text: turn.text, interrupted: true };
       if (turn.timedOut) throw new Error("模型服务长时间没有响应，已结束本轮。可以重新发送。");
@@ -556,6 +579,7 @@ function createOpenAiChat({ baseUrl = "", apiKey = "", model = "", idleTimeoutMs
   }
 
   return {
+    historyMessages,
     connect,
     listModels,
     ask,

@@ -6,7 +6,7 @@
 
 **Your knowledge, experience, and intelligence.**
 
-[Install with AI](#install-with-ai) · [Download for Mac](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.5) · [Install the Obsidian plugin](#installation) · [iPhone & iPad](#continue-on-another-device) · [简体中文](README.md)
+[Install with AI](#install-with-ai) · [Download for Mac](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.6) · [Install the Obsidian plugin](#installation) · [iPhone & iPad](#continue-on-another-device) · [简体中文](README.md)
 
 [![Watch Pinakes in action, Research, Work and the AI sidebar](docs/showcase/desktop-preview.gif)](docs/showcase/Pinakes-Desktop.mp4?raw=true)
 
@@ -21,13 +21,15 @@ Pinakes is a local-first desktop app with **Research and Work** libraries. You a
 - **AI collaboration** — Drag sources into the sidebar, comment on a passage or cell and review the changes before applying them.
 - **Customization** — Use [desktop extensions](docs/work-extensions.md) to build a work board or extract an outline from a research note.
 
-> Mac alpha.5 includes Research, Work, custom apps and revisions based on comments. The film uses sample libraries and scripted AI replies. The mobile apps are in development.
+> Mac alpha.6 includes Research, Work, custom apps and revisions based on comments. The film uses sample libraries and scripted AI replies. The mobile apps are in development.
 
 | Platform | What you can do | Availability |
 | --- | --- | --- |
-| **Mac app** | Read papers, build custom work apps and review AI edits | [Apple Silicon preview](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.5) · macOS 13+, ad-hoc signed, not notarized |
-| **Obsidian desktop plugin** | Work in your existing vault with familiar links and editing tools | [0.1.2](https://github.com/iWuji/Pinakes/releases/tag/0.1.2) · macOS, Windows, Linux |
+| **Mac app** | Read papers, build custom work apps and review AI edits | [Apple Silicon preview](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.6) · macOS 13+, ad-hoc signed, not notarized |
+| **Obsidian desktop plugin** | Work in your existing vault with familiar links and editing tools | [0.1.3](https://github.com/iWuji/Pinakes/releases/tag/0.1.3) · macOS, Windows, Linux |
 | **iPhone & iPad** | Capture questions on the go and annotate papers on a tablet | In development · no public build yet |
+
+This repository contains the Obsidian plugin source and Desktop extension examples. The standalone macOS app is distributed via Releases. iOS and iPadOS support is planned.
 
 ## Install with AI
 
@@ -92,13 +94,13 @@ Older versions need one manual update using the instructions below. Only a manua
 
 ### Standalone Mac app
 
-1. [Download the DMG](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.5), open it, and drag Pinakes into Applications.
+1. [Download the DMG](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.6), open it, and drag Pinakes into Applications.
 2. Launch Pinakes from Applications. Try the sample library or open your own. Back up important work before using a preview build.
-3. If macOS cannot verify the developer, check the [source and SHA-256](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.5). Only if you trust the app, choose **Open Anyway** in System Settings → Privacy & Security. [Apple’s instructions](https://support.apple.com/en-us/102445)
+3. If macOS cannot verify the developer, check the [source and SHA-256](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.6). Only if you trust the app, choose **Open Anyway** in System Settings → Privacy & Security. [Apple’s instructions](https://support.apple.com/en-us/102445)
 
 ### Obsidian desktop plugin
 
-1. Use Obsidian desktop 1.7.0 or later. Download [main.js](https://github.com/iWuji/Pinakes/releases/download/0.1.2/main.js), [manifest.json](https://github.com/iWuji/Pinakes/releases/download/0.1.2/manifest.json), and [styles.css](https://github.com/iWuji/Pinakes/releases/download/0.1.2/styles.css) from the [same plugin release](https://github.com/iWuji/Pinakes/releases/tag/0.1.2).
+1. Use Obsidian desktop 1.7.0 or later. Download [main.js](https://github.com/iWuji/Pinakes/releases/download/0.1.3/main.js), [manifest.json](https://github.com/iWuji/Pinakes/releases/download/0.1.3/manifest.json), and [styles.css](https://github.com/iWuji/Pinakes/releases/download/0.1.3/styles.css) from the [same plugin release](https://github.com/iWuji/Pinakes/releases/tag/0.1.3).
 2. Put the three files in `.obsidian/plugins/pinakes-explorer/` inside your vault. Restart Obsidian and enable Pinakes under Settings → Community plugins.
 3. Open Pinakes from the ribbon. To update manually, disable the plugin and replace just those three files to keep your settings and conversations.
 

@@ -121,6 +121,20 @@ function searchEntries(entries, query, limit = Infinity) {
       String(a.entry.title || a.entry.basename).localeCompare(String(b.entry.title || b.entry.basename)) || a.entry.path.localeCompare(b.entry.path)).slice(0, limit);
 }
 
+function plainExcerpt(value) {
+  return String(value || "")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, target, alias) => alias || target)
+    .replace(/\[([^\]]+)\]\((?:<[^>]+>|[^)]+)\)/g, "$1")
+    .replace(/\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]/g, " ")
+    .replace(/\$([^$\n]+)\$|\\\((.*?)\\\)/g, (_, inline, math) => (inline || math)
+      .replace(/\\(?:left|right|mathrm|mathbf|mathcal|text)\b/g, "")
+      .replace(/\\([a-z]+)/gi, "$1 ").replace(/[{}^]/g, ""))
+    .replace(/[*_`~]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function formatSearchEvidence(matches) {
   const labels = matches.map(hit => {
     const label = FIELD_LABELS.get(hit.field);
@@ -154,7 +168,7 @@ function formatSearchEvidence(matches) {
     excerpt = (left ? "…" : "") + source.slice(left, end) + (end < source.length ? "…" : "");
   }
   const destination = matches.find(item => item.field === "body" || item.field === "link");
-  return { label: [...new Set(labels)].join("、"), excerpt,
+  return { label: [...new Set(labels)].join("、"), excerpt: plainExcerpt(excerpt),
     destination: destination ? { field: destination.field, term: destination.term } : null };
 }
 
@@ -164,12 +178,9 @@ function searchEvidence(entry, query) {
 
 function searchExcerpt(entry, query) {
   const terms = words(query);
-  const source = String(entry.overview || "")
+  const source = plainExcerpt(String(entry.overview || "")
     .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, target, label) => label || target)
-    .replace(/[`#>*\[\]]/g, "").replace(/\s+/g, " ").trim();
+    .replace(/[`#>*]/g, ""));
   const text = normalize(source);
   const at = terms.map(term => text.indexOf(term)).find(index => index >= 0);
   const start = at > 90 ? Math.max(0, at - 40) : 0;
@@ -281,4 +292,4 @@ function createPaperSearch({ vault, schema, parseFrontmatter, kindOfPath, fallba
   return { invalidate, clear, entries, suggest };
 }
 
-module.exports = { createPaperSearch, prepareSearchEntry, searchEntries, searchExcerpt, paperOverviewExcerpt, searchEvidence, formatSearchEvidence, findSearchLine };
+module.exports = { plainExcerpt, createPaperSearch, prepareSearchEntry, searchEntries, searchExcerpt, paperOverviewExcerpt, searchEvidence, formatSearchEvidence, findSearchLine };

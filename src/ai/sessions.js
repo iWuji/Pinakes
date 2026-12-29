@@ -2,7 +2,10 @@
 
 const { randomUUID } = require("crypto");
 const { contextKey } = require("./context.js");
+const { copyEditRecords } = require("./edit-checkpoint.js");
 const { createChatStorage } = require("./chat-storage.js");
+
+const MAX_CITATION_PREVIEW_CHARS = 256 * 1024;
 
 function compactContext(context) {
   const { type, path, title, section, page, pdf, filterKey, filtered } = context;
@@ -13,29 +16,37 @@ function compactContext(context) {
 function recordOf(session) {
   return {
     version: 1, id: session.id, context: session.context, createdAt: session.createdAt, lastUsed: session.lastUsed,
-    archivedAt: session.archivedAt, draft: session.draft, scroll: session.scroll, activeSkill: session.activeSkill || undefined,
-    autoSkillPrompt: session.autoSkillPrompt || undefined,
+    archivedAt: session.archivedAt, draft: session.draft, scroll: session.scroll,
     name: session.name,
+    research: session.research,
     connection: session.version, epoch: session.epoch, boundary: session.boundary,
-    turns: session.turns.map(turn => ({
+    turns: copyEditRecords(session.turns, session.turns.map(turn => ({
       question: turn.question, reply: turn.reply, context: compactContext(turn.context), skill: turn.skill || undefined,
-      sources: turn.sources, audit: turn.audit, epoch: turn.epoch, boundary: turn.boundary, isNoteEdit: turn.isNoteEdit || undefined,
+      sources: turn.sources.map(({ body, ...source }) => source),
+      audit: turn.audit, usage: turn.usage, epoch: turn.epoch, boundary: turn.boundary, isNoteEdit: turn.isNoteEdit || undefined,
+      isResearchDraft: turn.isResearchDraft || undefined,
       phase: turn.done ? turn.phase : "上次生成未完成",
-    })),
+    }))),
   };
 }
 
 function sessionOf(record) {
+  const research = record.research;
+  if (research && ["planning", "running"].includes(research.phase)) {
+    research.resume = research.phase === "running" ? "run" : "plan";
+    research.phase = "paused";
+  }
   return {
     id: record.id, context: record.context, createdAt: record.createdAt, lastUsed: record.lastUsed,
-    archivedAt: record.archivedAt, draft: record.draft || "", scroll: record.scroll ?? null, activeSkill: record.activeSkill, autoSkillPrompt: record.autoSkillPrompt,
-    name: record.name,
+    archivedAt: record.archivedAt, draft: record.draft || record.activeSkill?.defaultPrompt || "", scroll: record.scroll ?? null,
+    name: record.name, research,
     version: record.connection, epoch: record.epoch, boundary: record.boundary, attachments: [], persisted: true,
-    turns: record.turns.map(turn => ({ ...turn, done: true, attachments: [] })),
+    turns: copyEditRecords(record.turns,
+      record.turns.map(({ edit, editCheckpoint, editUnavailable, editState, ...turn }) => ({ ...turn, done: true, attachments: [] }))),
   };
 }
 
-const hasContent = session => Boolean(session.summary?.hasContent || session.draft || session.activeSkill || session.turns.length);
+const hasContent = session => Boolean(session.summary?.hasContent || session.draft || session.turns.length || session.research);
 
 function createChatSessions(vault, options = {}) {
   const sessions = new Map();
@@ -43,6 +54,9 @@ function createChatSessions(vault, options = {}) {
   const listeners = new Set();
   const storage = createChatStorage(vault);
   const dirty = new Set();
+  const previews = new Map();
+  const previewLimit = options.previewLimit ?? MAX_CITATION_PREVIEW_CHARS;
+  let previewChars = 0;
   let saving = options.persist !== false;
   let loaded = false, reportedFailure = false, closed = false, lastUsed = 0, timer, timerDelay;
 
@@ -135,6 +149,16 @@ function createChatSessions(vault, options = {}) {
     return start(context);
   }
 
+  function researchTasks() {
+    load();
+    return [...sessions.values()].filter(session => {
+      if (!(session.research || session.summary?.researchPhase) || session.archivedAt || (!saving && !session.temporary)) return false;
+      const phase = session.research?.phase || session.summary?.researchPhase;
+      return session.busy?.isResearchDraft || ["planning", "running", "direction", "choice", "confirm", "paused", "blocked", "revise"].includes(phase) ||
+        (phase === "collect" && Boolean(session.research?.question || session.summary?.researchStarted));
+    });
+  }
+
   function list() {
     load();
     return [...sessions.values()].filter(session => !session.temporary && hasContent(session)).sort((a, b) => b.lastUsed - a.lastUsed || b.createdAt - a.createdAt);
@@ -153,6 +177,40 @@ function createChatSessions(vault, options = {}) {
     session.client = null;
   }
 
+  function dropPreview(turn) {
+    previewChars -= previews.get(turn) || 0;
+    previews.delete(turn);
+    if (turn.evidence?.size) turn.evidenceExpired = true;
+    delete turn.evidence;
+  }
+
+  function retainCitationPreviews(session, turn, cited) {
+    const supplied = turn.evidence;
+    if (!supplied) return;
+    if (closed || !sessions.has(session.id)) {
+      delete turn.evidence;
+      return;
+    }
+    const retained = new Map();
+    let length = 0;
+    for (const id of cited) {
+      const body = supplied.get(id)?.body;
+      if (!body) continue;
+      if (length + body.length > previewLimit) {
+        turn.evidenceExpired = true;
+        continue;
+      }
+      retained.set(id, { body: Buffer.from(body, "utf16le").toString("utf16le") });
+      length += body.length;
+    }
+    while (previewChars + length > previewLimit) dropPreview(previews.keys().next().value);
+    if (retained.size) {
+      turn.evidence = retained;
+      previews.set(turn, length);
+      previewChars += length;
+    } else delete turn.evidence;
+  }
+
   function trim() {
     const idle = [...sessions.values()].filter(session => session.client && !session.busy).sort((a, b) => b.lastUsed - a.lastUsed);
     for (const session of idle.slice(4)) release(session);
@@ -161,6 +219,7 @@ function createChatSessions(vault, options = {}) {
   function close() {
     flush();
     closed = true;
+    for (const turn of previews.keys()) dropPreview(turn);
     for (const session of sessions.values()) release(session);
   }
 
@@ -171,7 +230,7 @@ function createChatSessions(vault, options = {}) {
       dirty.clear();
       for (const session of sessions.values()) {
         if (!session.temporary && session.busy) {
-          session.busy.stop = true;
+          session.busy.stop = true; session.busy.cancelIngest?.();
           session.busy = null;
           release(session);
         }
@@ -191,7 +250,8 @@ function createChatSessions(vault, options = {}) {
   function remove(session) {
     if (!sessions.has(session.id)) return;
     if (session.persisted) storage?.remove(session);
-    if (session.busy) { session.busy.stop = true; session.busy = null; }
+    if (session.busy) { session.busy.stop = true; session.busy.cancelIngest?.(); session.busy = null; }
+    for (const turn of session.turns) if (previews.has(turn)) dropPreview(turn);
     release(session);
     sessions.delete(session.id);
     dirty.delete(session);
@@ -204,8 +264,9 @@ function createChatSessions(vault, options = {}) {
     clearTimeout(timer);
     timer = null;
     dirty.clear();
+    for (const turn of previews.keys()) dropPreview(turn);
     for (const session of sessions.values()) {
-      if (session.busy) { session.busy.stop = true; session.busy = null; }
+      if (session.busy) { session.busy.stop = true; session.busy.cancelIngest?.(); session.busy = null; }
       release(session);
     }
     sessions.clear();
@@ -240,6 +301,12 @@ function createChatSessions(vault, options = {}) {
         for (const paper of turn.context.papers || []) relocate(paper);
         if (turn.context.papers) turn.context.paths = turn.context.papers.map(item => item.path);
         for (const source of turn.sources) relocate(source);
+        const target = turn.edit?.path || turn.editCheckpoint?.path;
+        if (target && nextPath(target) !== target) {
+          delete turn.editCheckpoint;
+          turn.editUnavailable = true;
+          moved = true;
+        }
       }
       if (moved) {
         if (active.get(oldKey) === session.id) {
@@ -254,7 +321,8 @@ function createChatSessions(vault, options = {}) {
 
   function notify(session, turn) { for (const listener of listeners) listener(session, turn); }
   function subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); }
-  return { get, start, activate, open, list, archive, release, trim, close, flush, changed, setPersistence, clear, rename, renameChat, remove,
+  return { get, researchTasks, start, activate, open, list, archive, release, trim, close, flush, changed, setPersistence, clear, rename, renameChat, remove,
+    retainCitationPreviews,
     searchSession: session => session.summary ? storage.search(session.id) : Promise.resolve(session),
     canCompose: session => !session.archivedAt && (saving || session.temporary), allowsSaving: () => saving, notify, subscribe };
 }

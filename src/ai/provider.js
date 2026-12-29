@@ -28,6 +28,7 @@ function createAiProvider(settings = {}, deps = {}) {
   const provider = settings.aiProvider === "openai" ? "openai" : "codex";
   if (provider === "openai") {
     return createOpenAiChat({
+      standalone: deps.tools === false,
       baseUrl: settings.aiApiBaseUrl,
       apiKey: settings.aiApiKey,
       model: settings.aiApiModel,
@@ -35,9 +36,11 @@ function createAiProvider(settings = {}, deps = {}) {
     }, deps.fetch);
   }
   return createCodexChat({
+    tools: deps.tools,
     executable: settings.aiExecutable,
     model: settings.aiModel,
     directory: settings.aiConfigDirectory,
+    fullAccessCwd: deps.fullAccessCwd,
     idleTimeoutMs: deps.idleTimeoutMs,
     stopTimeoutMs: deps.stopTimeoutMs,
   }, deps.spawn);

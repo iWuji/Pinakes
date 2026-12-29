@@ -237,10 +237,8 @@ def index_note(direction: Path) -> Path:
 GRAPH_PALETTE = [
     0x4C8DFF, 0x2ECC71, 0xFF8C42, 0xA8639F, 0xE0556C, 0x9AA0A6,
     0x00BCD4, 0xFFC107, 0x8BC34A, 0xE91E63, 0x795548, 0x3F51B5,
-    # 2026-10-19: the first twelve were all claimed once Ocean-02 existed.
     # Both additions keep >=80 distance from every colour in use.
     0xFF7043, 0x00897B,
-    # 2026-10-20: Physics's three directions exhausted those again.
     # Picked by grid search for >=95 distance from every colour then in use.
     0xF4F47D, 0x7DF4F4, 0x8E28F4,
     # 2026-10-26: the new `llm` domain opened eight directions at once and used up

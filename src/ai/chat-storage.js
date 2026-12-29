@@ -21,14 +21,15 @@ function signature(target) {
 }
 
 function summaryOf(record) {
-  const { id, context, title, name, createdAt, lastUsed, archivedAt, turns, draft, activeSkill } = record;
+  const { id, context, title, name, createdAt, lastUsed, archivedAt, turns, draft, activeSkill, research } = record;
   const references = new Set();
   for (const path of context.paths || []) references.add(path);
-  for (const turn of turns) for (const path of [turn.context.path, turn.context.pdf, ...(turn.context.paths || []), ...turn.sources.map(item => item.path)]) {
+  for (const turn of turns) for (const path of [turn.context.path, turn.context.pdf, turn.editCheckpoint?.path, ...(turn.context.paths || []), ...turn.sources.map(item => item.path)]) {
     if (path) references.add(path);
   }
   return { id, context, name, createdAt, lastUsed, archivedAt, title: (name || title || turns[0]?.question || draft || activeSkill?.name || "").slice(0, 240),
-    hasContent: Boolean(draft || activeSkill || turns.length), turnCount: turns.length, references: [...references] };
+    hasContent: Boolean(draft || activeSkill || turns.length || research), turnCount: turns.length, references: [...references],
+    researchPhase: research?.phase, researchStarted: Boolean(research?.question) };
 }
 
 function createChatStorage(vault) {
@@ -110,7 +111,7 @@ function createChatStorage(vault) {
     remove(record) {
       const name = record.id + ".json";
       if (!RECORD.test(name)) return;
-      for (const suffix of ["", ".tmp", ".summary", ".summary.tmp"]) rmSync(join(directory, name + suffix), { force: true });
+      for (const suffix of [".tmp", ".summary", ".summary.tmp", ""]) rmSync(join(directory, name + suffix), { force: true });
     },
   };
 }

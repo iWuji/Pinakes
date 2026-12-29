@@ -4,16 +4,18 @@ const { randomUUID } = require("crypto");
 const { renderChatMarkdown } = require("../ai/chat-markdown.js");
 
 const AI_EDIT_VIEW_TYPE = "pinakes-ai-edit";
-const operationLabel = { append: "补充", replace: "更新", create: "新增", selection: "改写选区" };
+const operationLabel = { append: "补充", replace: "更新", create: "新增", selection: "改写选区", cleanup: "删除依据" };
 
 async function writeAiNoteEdit(plugin, edit, undo = false) {
   const { app } = plugin;
   const expected = undo ? edit.next : edit.original;
   const next = undo ? edit.original : edit.next;
   const state = undo ? "applied" : "pending";
+  if (edit.superseded) throw new Error("已有更新的研究初稿，请从对话打开最新版本。");
   if (edit.state !== state || edit.busy) throw new Error("这份修改方案已处理。");
   edit.busy = true;
   const checkOpenEditors = () => {
+    if (!undo) edit.verifyPdf?.();
     const file = app.vault.getAbstractFileByPath(edit.path);
     if (file !== edit.file || file.path !== edit.path) throw new Error("笔记已移动或删除，请重新生成方案。");
     if (plugin.browseModal?.file === file && (plugin.browseModal.editing || plugin.browseModal.isDirty?.()))
@@ -120,23 +122,27 @@ function createAiEditView(deps) {
         title.createSpan({ text: change.title });
         title.createSpan({ cls: "pnx-ai-edit-operation", text: operationLabel[change.operation] });
         const pair = section.createDiv({ cls: "pnx-ai-edit-pair" });
-        for (const [label, text] of [["修改前", change.before.trim()], [change.operation === "append" ? "新增内容" : "修改后", change.content]]) {
+        for (const [label, text] of [["修改前", change.before.trim()], [change.operation === "append" ? "新增内容" : "修改后",
+          change.previewContent ?? change.content]]) {
           const column = pair.createDiv();
           column.createEl("h4", { text: label });
           const body = column.createDiv({ cls: "pnx-ai-edit-markdown" });
           if (text) renderChatMarkdown(body, text, deps);
           else body.createEl("p", { cls: "pnx-ai-edit-operation", text: "暂无正文" });
         }
-        const references = section.createEl("details", { cls: "pnx-ai-edit-sources" });
-        const summary = references.createEl("summary");
-        setIcon(summary.createSpan({ attr: { "aria-hidden": "true" } }), "book-open");
-        summary.createSpan({ text: "修改依据" });
-        for (const id of change.sources) {
-          const source = this.turn.evidence?.get(id);
-          if (!source) continue;
-          references.createEl("p", { text: [`[${id}] ${source.title}`, source.section, source.page && `第 ${source.page} 页`,
-            source.locator?.label].filter(Boolean).join(" · ") });
-          references.createEl("pre", { text: source.body });
+        if (change.sources.length) {
+          const references = section.createEl("details", { cls: "pnx-ai-edit-sources" });
+          const summary = references.createEl("summary");
+          setIcon(summary.createSpan({ attr: { "aria-hidden": "true" } }), "book-open");
+          summary.createSpan({ text: "修改依据" });
+          for (const id of change.sources) {
+            const excerpt = this.turn.evidence?.get(id);
+            const source = this.turn.sources?.find(item => item.id === id) || excerpt;
+            if (!source) continue;
+            references.createEl("p", { text: [`[${id}] ${source.title}`, source.section, source.page && `第 ${source.page} 页`,
+              source.locator?.label].filter(Boolean).join(" · ") });
+            if (excerpt?.body) references.createEl("pre", { text: excerpt.body });
+          }
         }
         if (change.audit.length) {
           const numbers = [...new Set(change.audit.flatMap(item => item.numbers))];

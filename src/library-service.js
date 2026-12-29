@@ -18,6 +18,7 @@ const {
 const hash = (value) => createHash("sha256").update(typeof value === "string" ? value : Buffer.from(value)).digest("hex");
 const { identityOf, paperIdentityMatches, linkedPdfPath } = require("./paper-identity.js");
 const { sharePaperNote, safeBody } = require("./share-bundle.js");
+const { DEFAULT_IDEA_STAGE } = require("./core/constants.js");
 const { markdownHeadings } = require("./markdown-headings.js");
 const { isSkillPath } = require("./ai/skills.js");
 const AI_GUIDE_PATHS = ["AGENTS.md", "_pinakes/AI-GUIDE.md"];
@@ -158,7 +159,7 @@ function createLibraryService({ app, plugin, model }) {
           try { content = await readNote(file); }
           catch (error) { if (fileAt(path) !== file) return null; throw error; }
           if (file.path !== path || fileAt(path) !== file) return null;
-          const record = { path, basename, content };
+          const record = { path, basename, content, mtime: stat?.mtime ?? 0 };
           if (stamp && reuseRecords && revision === recordRevision) recordCache.set(path, { file, stamp, record });
           return record;
         }));
@@ -501,16 +502,21 @@ function createLibraryService({ app, plugin, model }) {
       await finishDirectionMove(operation);
     });
   }
-  async function rebuildDirection(dir, { allowMissing = false } = {}) {
+  async function rebuildDirection(dir, { allowMissing = false, expectedPaper } = {}) {
     const state = await snapshot();
     const node = [...state.index.nodes.values()].find((n) => dirname(n.path) === dir && model.isPaperContainer(n, state.schema));
     if (!node && allowMissing) return false;
     if (!node) throw new Error(`找不到方向索引：${dir}`);
+    if (expectedPaper && (!node.children.includes(expectedPaper) || state.index.nodes.get(expectedPaper)?.kind !== "paper"))
+      throw new Error("未能确认论文归属，已保留原方向索引。");
     const columns = state.schema.kinds[node.kind]?.index_columns || state.schema.kinds.direction?.index_columns;
     const section = model.buildIndexSection(node, state.index.nodes, columns);
     await vault.process(requireNote(node.path), (text) => {
+      if (expectedPaper && text !== state.records.find(r => r.path === node.path)?.content)
+        throw new Error("方向索引已在其他地方修改，请重新载入。");
       const headings = markdownHeadings(text);
       const at = headings.findIndex(heading => heading.level === 2 && heading.name === "论文");
+      if (model.patchDirectionTable) return model.patchDirectionTable(text, section, headings, at);
       if (at < 0) return text.trimEnd() + "\n\n" + section;
       const next = headings.slice(at + 1).find(heading => heading.level <= 2);
       const suffix = next ? "\n" + text.slice(next.start) : "";
@@ -616,7 +622,10 @@ function createLibraryService({ app, plugin, model }) {
       if (!/^\d{4}$/.test(String(year)) || !/^[a-z0-9][a-z0-9-]*$/.test(baseSlug || "")) throw new Error("请填写四位年份和英文文件名，例如 2026、my-paper。");
       const state = await snapshot();
       const classification = newDirection ? planClassification(newDirection, state) : null;
-      let direction = directions(state).find(d => d.name === (classification?.dirName || payload.dirName));
+      let direction = directions(state).find(d => payload.directionPath && !classification
+        ? d.path === payload.directionPath
+        : d.name === (classification?.dirName || payload.dirName));
+      if (!direction && payload.directionPath && !classification) throw new Error("请选择有效的研究方向。");
       if (!direction && !newDirection && payload.dirName !== "_unfiled") throw new Error("这个研究方向已不存在，请重新选择。");
       const bytes = file ? await file.arrayBuffer() : null;
       const pdfHash = bytes ? hash(bytes) : null;
@@ -752,7 +761,10 @@ function createLibraryService({ app, plugin, model }) {
         throw new Error("分类路径已变化，请核对已写入的笔记。");
       await createClassification(validated, latest);
     } else if (operation.initializeUnfiled) await ensurePaperStructure({ withIndexes: true });
-    await rebuildDirection(operation.direction);
+    // The desktop table writer requires an indexed child before replacing rows.
+    // Obsidian may still be indexing the newly created note at this point.
+    await rebuildDirection(operation.direction,
+      model.patchDirectionTable ? { expectedPaper: operation.notePath } : undefined);
   }
 
   async function finishImport(id) {
@@ -818,14 +830,16 @@ function createLibraryService({ app, plugin, model }) {
         `title: '${fmTitle}'`,
       ];
       if (needsParentField && parentBasename) lines.push(`parent: "[[${parentBasename}]]"`);
-      if (noteKind === "idea") lines.push("stage: 待做");
+      if (kind === "idea") lines.push(`stage: ${DEFAULT_IDEA_STAGE}`);
       lines.push("---", "");
       const linksSection = links.length ? "## 参考论文\n\n" + links.map(name => `- [[${name}]]`).join("\n") + "\n\n" : "";
       const originalNotes = kind === "idea" ? String(options.readingNotes || "").trim() : "";
       const notesSection = originalNotes ? "## 来自阅读随记\n\n" + originalNotes + "\n\n" : "";
+      const firstTask = kind === "idea" ? String(options.firstTask || "").trim() : "";
+      if (/[\r\n]/.test(firstTask)) throw new Error("请用一行文字描述下一步实验。");
       const body = (asPackage ? `# ${clean}\n\n` : kind === "topic"
         ? "## 研究问题\n\n## 论文与发现\n\n"
-        : "## 想法\n\n## 下一步\n\n") + linksSection + notesSection;
+        : "## 研究目标\n\n## 待办\n\n" + (firstTask ? "- [ ] " + firstTask + "\n\n" : "")) + linksSection + notesSection;
       await vault.create(notePath, lines.join("\n") + "\n" + body);
       return notePath;
     });

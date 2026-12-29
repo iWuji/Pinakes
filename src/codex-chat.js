@@ -5,14 +5,14 @@ const { createInterface } = require("readline");
 const { delimiter, isAbsolute, join } = require("path");
 const { stat } = require("fs").promises;
 const { homedir, tmpdir } = require("os");
-const { CHAT_TOOLS, CHAT_INSTRUCTIONS } = require("./ai/instructions.js");
+const { CHAT_TOOLS, chatInstructions } = require("./ai/instructions.js");
 const CHAT_ARGS = [
   "app-server", "--listen", "stdio://",
-  "-c", "features.shell_tool=false", "-c", "features.apps=false",
+  "-c", "features.apps=false",
   "-c", "features.multi_agent=false", "-c", "features.plugins=false",
   "-c", "features.memories=false", "-c", "features.view_image=false",
   "-c", "features.hooks=false",
-  "-c", "mcp_servers={}", "-c", 'web_search="disabled"',
+  "-c", "mcp_servers={}",
 ];
 
 function useMacSystemProxy(env) {
@@ -88,16 +88,21 @@ function replyError(message, otherwise) {
   return new Error(otherwise);
 }
 
-function createCodexChat({ executable = "", model = "", directory = "", stopTimeoutMs = 3500, idleTimeoutMs = 120000 } = {}, spawnProcess = spawn) {
+function createCodexChat({ tools = true, executable = "", model = "", directory = "", fullAccessCwd = "", scheduledTask,
+  stopTimeoutMs = 3500, idleTimeoutMs = 120000 } = {}, spawnProcess = spawn) {
   const configuredExecutable = String(executable || "").trim();
   const configuredModel = String(model || "").trim();
   const path = configuredExecutable || (process.platform === "win32" ? "codex.exe" : "codex");
   if (configuredExecutable && !isAbsolute(path)) throw new Error("请填写 Codex CLI 的绝对路径，或留空自动查找。");
+  if (fullAccessCwd && !isAbsolute(fullAccessCwd)) throw new Error("完全访问需要本地库的绝对路径。");
+  const fullAccess = Boolean(fullAccessCwd);
+  if (scheduledTask && (fullAccess || !isAbsolute(scheduledTask.cwd))) throw new Error("定时任务需要本机知识库的绝对路径。");
   const home = codexHome(directory);
   let child, reader, ready, thread, active, disposed = false, nextId = 0, stderr = "";
   const requests = new Map();
   const history = [];
   let restoreContext = false;
+  let evidence, totals;
 
   function disconnect(error) {
     const current = child;
@@ -106,6 +111,7 @@ function createCodexChat({ executable = "", model = "", directory = "", stopTime
     reader?.close();
     reader = null;
     thread = null;
+    evidence = totals = undefined;
     ready = null;
     for (const { reject, timeout } of requests.values()) {
       clearTimeout(timeout);
@@ -150,7 +156,7 @@ function createCodexChat({ executable = "", model = "", directory = "", stopTime
         };
         try {
           if (threadId !== thread?.id || !active?.id || turnId !== active.id || active.stopping || !active.onTool ||
-            !CHAT_TOOLS.some(item => item.name === tool)) throw new Error("本轮未授权此工具。");
+            !tools || !CHAT_TOOLS.some(item => item.name === tool)) throw new Error("本轮未授权此工具。");
           const result = active.onTool(tool, args);
           const format = output => {
             if (output && typeof output === "object" && output._image) {
@@ -181,9 +187,24 @@ function createCodexChat({ executable = "", model = "", directory = "", stopTime
     }
     const turn = active;
     const params = message.params;
+    if (thread && params?.threadId === thread.id && (message.method === "thread/compacted" ||
+        (message.method === "item/completed" && params.item?.type === "contextCompaction"))) {
+      evidence = undefined;
+      if (turn) turn.nextEvidence = undefined;
+    }
     if (!turn || params?.threadId !== thread?.id) return;
     const turnId = params.turnId || params.turn?.id;
     if (turn.id && turn.id !== turnId) return;
+    if (message.method === "thread/tokenUsage/updated" && params.tokenUsage?.total) {
+      const current = params.tokenUsage.total;
+      const delta = field => current[field] - (turn.before?.[field] || 0);
+      const input = delta("inputTokens"), output = delta("outputTokens"), cached = delta("cachedInputTokens");
+      if ([input, output].every(value => Number.isSafeInteger(value) && value >= 0)) {
+        turn.usage = { input, output, ...(cached >= 0 && cached <= input ? { cached } : {}) };
+        totals = current;
+      }
+      return;
+    }
     if (turnId && !turn.stopping) turn.watch();
     if (message.method === "turn/started") {
       turn.id = turnId;
@@ -210,7 +231,11 @@ function createCodexChat({ executable = "", model = "", directory = "", stopTime
     if (disposed) return Promise.reject(new Error("对话已关闭。"));
     if (ready) return ready;
     stderr = "";
-    const processHandle = child = spawnProcess(path, CHAT_ARGS, launchOptions(home));
+    const sandbox = fullAccess ? "danger-full-access" : scheduledTask?.ingest ? "workspace-write" : "read-only";
+    const processHandle = child = spawnProcess(path, [
+      ...CHAT_ARGS, "-c", `web_search="${scheduledTask ? "live" : "disabled"}"`,
+      "-c", `features.shell_tool=${fullAccess || Boolean(scheduledTask?.ingest)}`,
+    ], launchOptions(home));
     reader = createInterface({ input: child.stdout, crlfDelay: Infinity });
     reader.on("line", onLine);
     child.stderr.on("data", chunk => { stderr = (stderr + chunk).slice(-4000); });
@@ -228,9 +253,12 @@ function createCodexChat({ executable = "", model = "", directory = "", stopTime
       if (account?.requiresOpenaiAuth && !account.account) throw new Error("请在终端运行 codex login，然后再使用聊天。");
       const result = await request("thread/start", {
         ...(configuredModel ? { model: configuredModel } : {}),
-        cwd: tmpdir(), approvalPolicy: "never", sandbox: "read-only", ephemeral: true,
-        developerInstructions: CHAT_INSTRUCTIONS,
-        dynamicTools: CHAT_TOOLS.map(tool => ({ ...tool, type: "function", deferLoading: false })),
+        cwd: scheduledTask?.cwd || fullAccessCwd || tmpdir(), approvalPolicy: "never", sandbox, ephemeral: true,
+        ...(scheduledTask?.ingest ? { config: {
+          "sandbox_workspace_write": { network_access: true, writable_roots: [] },
+        } } : {}),
+        developerInstructions: scheduledTask?.instructions || (tools ? chatInstructions(fullAccess) : "仅按本轮要求处理提供的文本，不使用工具。"),
+        dynamicTools: scheduledTask || !tools ? [] : CHAT_TOOLS.map(tool => ({ ...tool, type: "function", deferLoading: false })),
       });
       if (!result?.thread?.id) throw new Error("当前 Codex CLI 无法创建对话，请更新 Codex CLI。");
       thread = result.thread;
@@ -256,7 +284,7 @@ function createCodexChat({ executable = "", model = "", directory = "", stopTime
     return { defaultModel: model, defaultEffort: effort, models: [...models.values()] };
   }
 
-  function ask(prompt, onText = () => {}, { question = prompt, model, effort, onStarted, onTool } = {}) {
+  function ask(prompt, onText = () => {}, { question = prompt, model, effort, onStarted, onTool, prepareEvidence, outputSchema } = {}) {
     if (active) return Promise.reject(new Error("请等待当前回复结束。"));
     return new Promise((resolve, reject) => {
       const turn = {
@@ -283,14 +311,14 @@ function createCodexChat({ executable = "", model = "", directory = "", stopTime
           clearTimeout(turn.idleTimer);
           clearTimeout(turn.stopTimer);
           active = null;
+          evidence = !error && status === "completed" && turn.text() ? turn.nextEvidence : undefined;
           if (error) reject(error);
           else {
             const text = turn.text();
             if (status === "completed" && text) {
-              history.push({ question: question.slice(0, 1500), answer: text.slice(0, 3500) });
-              if (history.length > 4) history.shift();
+              history.push({ question, answer: text });
             }
-            resolve({ text, interrupted: status === "interrupted" });
+            resolve({ text, interrupted: status === "interrupted", ...(turn.usage ? { usage: turn.usage } : {}) });
           }
         },
       };
@@ -299,15 +327,20 @@ function createCodexChat({ executable = "", model = "", directory = "", stopTime
         const session = await connect();
         if (active !== turn) return;
         if (turn.stopping) { turn.finish(null, "interrupted"); return; }
-        const text = restoreContext ? `此前对话（用于继续当前讨论）\n${JSON.stringify(history)}\n\n${prompt}` : prompt;
+        turn.before = totals;
+        const activeModel = model || session.model;
+        const prepared = prepareEvidence?.(evidence?.model === activeModel ? evidence?.state : undefined);
+        if (prepared) turn.nextEvidence = { model: activeModel, state: prepared.state };
+        const text = restoreContext ? `此前对话（用于继续当前讨论）\n${JSON.stringify(history)}\n\n${prompt}` : prepared?.text || prompt;
         turn.submitted = true;
         turn.watch();
-        const selectedModel = model || session.model;
+        const selectedModel = activeModel;
         const selectedEffort = effort || (selectedModel === session.model ? session.effort : undefined);
         const response = await request("turn/start", {
           threadId: thread.id, input: [{ type: "text", text, text_elements: [] }],
           ...(selectedModel ? { model: selectedModel } : {}),
           ...(selectedEffort ? { effort: selectedEffort } : {}),
+          ...(outputSchema ? { outputSchema } : {}),
         });
         restoreContext = false;
         if (active !== turn) return;

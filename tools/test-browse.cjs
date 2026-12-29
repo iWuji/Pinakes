@@ -235,6 +235,7 @@ const note = (slug) => `---\ntitle: '${slug}'\nyear: 2026\nreading: 未读\nimpo
   assert.equal(home.featuredBody.animations.length, initialMotion + 1);
   const featured = home.featuredPath;
   const featuredNote = homeFixture.contents.get(featured);
+  assert.ok([...home.discoveryPreviews.values()].every(preview => preview.length <= 151));
   assert.match(home.featuredSummary.textContent, /综述/);
   assert.match(home.featuredLead.textContent, /简介/);
   assert.doesNotMatch(home.featuredSummary.textContent, /简介/);

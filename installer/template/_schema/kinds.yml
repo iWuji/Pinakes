@@ -118,6 +118,7 @@ kinds:
     default_depth: full
     member_kind: idea
     root_dir: ideas
+    status_field: stage
 
   idea:
     description: 想法/方案稿（【idea】<名字>.md）

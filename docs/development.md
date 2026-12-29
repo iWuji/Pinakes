@@ -15,6 +15,16 @@ npm test
 
 `npm run dev` 持续构建；`npm run test:vault` 在本地完整研究库上运行回归。`npm test` 使用公开空库模板并验证发布包只依靠三个标准文件即可加载，覆盖内嵌 locator 模块。
 
+## AI 对话质量回归
+
+`npm test` 中的 `test-research-quality.cjs` 检查跨轮次指代、引用范围与中断恢复。`test-research-bridge.cjs` 覆盖从专题讨论到想法和进展的写入。`test-pdf-translation.cjs` 在回环地址和模拟接口下验证缓存、密钥边界与出错时不调用模型。
+
+常规测试使用模拟模型。需要检查真实回复时，单独运行 `node tools/test-chat-live.cjs`。它使用本机 Codex CLI 和当前模型配置，可能产生费用。只使用内存中的合成论文和想法，不读取本地研究库，不应用修改预览。默认测试和 CI 不调用模型。
+
+六轮检查覆盖分组证据引用、改口后的加权结果、只给建议、笔记预览范围、逐轮追问和停止后的实验设计。自动断言只能定位明显退化。人工复核时还要看引用是否直接支持结论、差异是否来自混杂变量、预览有没有覆盖原有有效内容，以及回复有没有擅自补充约束。
+
+聊天按上下文提供简短目录，模型选中后才返回完整流程。`src/ai/research-methods.js` 中的核查规则也供结构化研究流程复用。设计参考了 [Scientific Critical Thinking](https://github.com/K-Dense-AI/scientific-agent-skills/blob/main/skills/scientific-critical-thinking/SKILL.md)、[Hypothesis Generation](https://github.com/K-Dense-AI/scientific-agent-skills/blob/main/skills/hypothesis-generation/SKILL.md)、[Peer Review](https://github.com/K-Dense-AI/scientific-agent-skills/blob/main/skills/peer-review/SKILL.md)、[Literature Review](https://github.com/K-Dense-AI/scientific-agent-skills/blob/main/skills/literature-review/SKILL.md) 与 [Grilling](https://github.com/mattpocock/skills/blob/main/skills/productivity/grilling/SKILL.md)。流程针对 Pinakes 的资料授权、单轮提问和修改预览重新编写，不下载或执行这些仓库的脚本。
+
 ## 目录与唯一来源
 
 | 路径 | 用途 |
@@ -34,8 +44,8 @@ npm test
 | `versions.json` | 插件版本到最低 Obsidian 版本的映射 |
 | `main.js` | 构建产物，不提交 Git；发布时作为附件上传 |
 | `docs/` | 用户指南、知识库规范、开发维护与参考原文 |
-| `AGENTS.md`、`wiki/AGENTS.md` | agent 自动发现入口，指向 `docs/` 中的规范正文 |
-| `wiki/_schema/` | 实体类型与字段定义 |
+| `AGENTS.md` | agent 自动发现入口，指向 `docs/` 中的规范正文 |
+| `installer/seed/_schema/` | 实体类型与字段定义 |
 | `installer/` | 可选的完整研究库发行方案 |
 | `tools/` | 构建、模板生成与可选 Python 工具 |
 
@@ -69,7 +79,7 @@ npm test
 
 ```bash
 python3 -m pip install -r requirements.txt
-python3 tools/lint.py --wiki-dir wiki/
+python3 tools/lint.py --wiki-dir installer/template/
 ```
 
 schema、frontmatter、标签和关系变更遵循 [维护约定](maintenance.md) 与 [知识库约定](wiki-conventions.md)。修改插件后生成完整库模板时，先运行 `npm run build`，再运行 `python3 tools/make_template.py`；该命令从根目录发行文件复制 Pinakes，不从个人 vault 取源码。模板生成会重建 `installer/template/`，提交前检查 diff。发行配置只维护在 `installer/defaults/`。安装 Python 依赖后运行 `npm run test:template`，可在没有个人设置的临时库重建并验证 QuickAdd、Templater 的预设和笔记生成；真实 Obsidian 的命令注册与界面仍需手动验收。

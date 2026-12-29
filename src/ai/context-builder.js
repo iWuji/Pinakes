@@ -1,21 +1,28 @@
 "use strict";
 
+const { declinesLibrarySearch } = require("./research-methods.js");
+const { digest } = require("./thread-evidence.js");
 const { directionCatalog } = require("../components/directions.js");
 const { publicSections, safeBody } = require("../share-bundle.js");
 const { markdownHeadings } = require("../markdown-headings.js");
 const { citationIds } = require("./chat-markdown.js");
+const { SMALL_TALK, listedPaper } = require("./history-context.js");
 const { createEvidenceAccess } = require("./evidence-reader.js");
 const { extractPdfPage, selectPdfExcerpt } = require("./pdf-reading.js");
+const { identityOf, paperIdentityMatches } = require("../paper-identity.js");
+const { researchDraftQuestion } = require("./research-draft-input.js");
 
 const normalize = text => String(text || "").normalize("NFKC").toLowerCase();
 const REVIEW = [[/^(方向综述|研究综述|研究问题|主要技术路线|当前关注的问题|方法演进|评测条件|开放问题)$/, "方向综述"]];
-const TOPIC = [[/^(概览|整体综述|综述|摘要|研究背景|研究问题|论文与发现|方法|方法对比|证据|实验|讨论|结论|参考论文|参考文献|overview)$/i, "专题资料"]];
-const FOLLOW_UP = /(?:这篇|上一篇|上述|刚才|继续|接着|第[一二三四五六七八九十\d]+个|什么区别|再说|\b(?:it|this|that|those|continue|the (?:first|second|third))\b)/i;
+const TOPIC = [[/^(概览|整体综述|综述|摘要|研究背景|研究问题|核心问题|研究路线|主要结论|开放问题|综合分析|研究综述|论文与发现|方法|方法对比|证据|实验|讨论|结论|参考论文|参考文献|overview)$/i, "专题资料"]];
+// Active public reviews often use numbered chapter titles instead of template labels.
+const ACTIVE_TOPIC = [...TOPIC, [/^(?:[一二三四五六七八九十百]+、|\d+[、.．]\s*)\s*[^\s\d]/, "专题章节", "title"]];
+const FOLLOW_UP = /(?:这篇|上一篇|前者|后者|上述|上轮|刚才|继续|接着|其余不变|改(?:成|为)|重算|按这个|换成|重新算|沿用|第[一二三四五六七八九十\d]+个|什么区别|再说|\b(?:it|this|that|those|continue|recalculate|recompute|the former|the latter|the (?:first|second|third))\b)/i;
 const SECTION_CONCEPTS = [
   [/冷启动|新物品|新品|未见物品|没[有过]*交互|无交互|零交互|cold[ -]?start|unseen items?|zero[ -]?interaction/i,
     /冷启动|候选构造|新品|前缀匹配|cold[ -]?start|unseen items?|zero[ -]?interaction/i, ["冷启动", "候选构造", "新物品", "cold start", "unseen item"]],
-  [/编码|量化|几位|tokeniz|quantiz|dataset|semantic id/i,
-    /编码|量化|编.{0,5}(?:ID|码)|消歧|tokeniz|quantiz|dataset|semantic id/i, ["残差量化", "消歧", "quantization", "collision"]],
+  [/编码|量化|几位|tokeniz|quantiz|codebook|semantic id/i,
+    /编码|量化|编.{0,5}(?:ID|码)|消歧|tokeniz|quantiz|codebook|semantic id/i, ["残差量化", "消歧", "quantization", "collision"]],
   [/消融|去掉|去除|移除|替换|贡献了多少|ablation|remov/i,
     /消融|模块贡献|去除|替换|ablation/i, ["消融", "ablation"]],
   [/召回|入列|检索|retri[e]?v|candidate/i,
@@ -25,14 +32,13 @@ const PAPER_READABLE = [[/^(整体综述|整体概括|论文概览|摘要|overvi
 const ORDINAL = /第[一二三四五六七八九十\d]+(?:个|篇|项|组|种|轮)|\b(?:the )?(?:first|second|third|fourth) (?:paper|experiment|method|study|result)\b/i;
 const EVIDENCE = {
   setup: /设置|设定|配置|候选|切分|数据集|实验条件|评测协议|setup|protocol|dataset|split|candidate/i,
-  result: /评测|实验结果|基线|消融|指标|提升|显著性|recall|ndcg|result|baseline|ablation|metric|performance/i,
+  result: /评测|实验结果|分组结果|命中率|重算|重新算|recalculate|recompute|基线|消融|指标|提升|显著性|recall|ndcg|result|baseline|ablation|metric|performance/i,
   method: /方法|机制|架构|原理|算法|框架|技术路线|method|mechanism|algorithm|architecture|framework/i,
   limits: /局限|不足|失败|泛化|适用范围|可比|不能证明|limitations?|generalizability|failure|robustness/i,
   conclusion: /结论|发现|讨论|综述|总结|conclusion|finding|discussion|overview|summary/i,
 };
 const TIMELINE = /演进|历史|发展|脉络|代表|综述|进展|时间线|近年|最近|timeline|evolution|survey/i;
 const META_ONLY = /(?:多少|篇数|分布|年份|统计|how many|count|distribution)/i;
-const SMALL_TALK = /^(?:好的?|谢谢(?:你)?|多谢|收到|明白了?|了解了?|了解|嗯+|行|可以|ok(?:ay)?|thanks?|thank you|got it)(?:[，, ]*(?:好的?|谢谢(?:你)?|多谢|收到|明白了?))?[\s。.!！~～👍]*$/i;
 const DIRECTION_QUESTIONS = [
   ["recent", /最近|新进展|最新|recent|latest/i, ["进展", "改进", "实验"]],
   ["timeline", /演进|历史|脉络|时间线|timeline|evolution/i, ["方法", "技术路线"]],
@@ -54,6 +60,7 @@ const DIRECTION_REPORTS = {
 const STOPWORDS = new Set("what how why tell paper papers about which effects please explain show their your when with that this are from 哪些 论文 这个 这些 如何 怎么 是否 什么 分析 效果 影响 一下 以及 可以 用过 使用 方法 结果 区别".split(" "));
 const segmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter("zh", { granularity: "word" }) : null;
 const publicCache = new WeakMap();
+const PUBLIC_CACHE_IDLE_MS = 3 * 60 * 1000;
 
 function queryTerms(question) {
   const normalized = normalize(question);
@@ -94,7 +101,10 @@ function publicLibrary(service, state, parseFrontmatter) {
     paperData.set(node.path, { raw, path: node.path, title, year: fm.year || node.year, importance: Number(fm.importance || node.importance || 0), authors: fm.authors || [],
       summary, blocks, normalized: normalize([title, ...((fm.tags || [])), ...(fm.authors || []), summary].join(" ")) });
   }
-  publicCache.set(service, { names, papers: paperData });
+  clearTimeout(cached?.timer);
+  const timer = setTimeout(() => publicCache.delete(service), PUBLIC_CACHE_IDLE_MS);
+  timer.unref?.();
+  publicCache.set(service, { names, papers: paperData, timer });
   return { paperData, records, names };
 }
 
@@ -117,6 +127,44 @@ function searchAuthorizedPapers(papers, query) {
   const exact = papers.filter(paper => paper.normalized.includes(phrase) || paper.blocks.some(block => block.normalized.includes(phrase)));
   const { rank } = makeRanker(papers, queryTerms(query));
   return [...new Set([...exact, ...rank.map(hit => hit.paper)])];
+}
+
+async function researchDraftSources(service, parseFrontmatter, question) {
+  const query = researchDraftQuestion(question);
+  if (!query) return { options: [], candidates: [] };
+  const state = await service.snapshot({ reuseRecords: true });
+  const { paperData } = publicLibrary(service, state, parseFrontmatter);
+  const catalog = directionCatalog(service, state);
+  const terms = queryTerms(query);
+  const papers = [...paperData.values()].filter(paper => !parseFrontmatter(paper.raw).archived);
+  const { rank, weight } = makeRanker(papers, terms);
+  const directionCounts = new Map();
+  for (const { paper } of rank) {
+    const path = catalog.byPaper.get(paper.path)?.path;
+    if (path) directionCounts.set(path, (directionCounts.get(path) || 0) + 1);
+  }
+  const seen = [];
+  const candidates = [];
+  for (const { paper } of rank) {
+    const passages = paperSources(paper, undefined, terms, weight, ["method", "setup", "result", "limits"], [], 4, false)
+      .filter(item => item.section && item.body.length >= 45 &&
+        !/^(?:摘要|abstract|整体综述|整体概括|论文概览|overview)$/i.test(item.section))
+      .map(({ extract, ...source }) => ({ ...source, body: (extract ? extract(1150) : source.body)
+        .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, name, alias) => alias || name.split("/").pop()) }));
+    const identity = identityOf({ ...paper, ...parseFrontmatter(paper.raw) });
+    const candidate = { title: paper.title, path: paper.path, year: paper.year, summary: paper.summary.slice(0, 380), passages };
+    const duplicate = seen.findIndex(other => paperIdentityMatches(identity, other).length);
+    if (duplicate < 0) {
+      seen.push(identity);
+      candidates.push(candidate);
+    } else if (!candidates[duplicate].passages.length && passages.length) {
+      candidates[duplicate] = candidate;
+    }
+  }
+  candidates.sort((a, b) => Number(Boolean(b.passages.length)) - Number(Boolean(a.passages.length)));
+  return { options: catalog.directions.map(({ path, fullLabel }) => ({
+    path, label: fullLabel, matches: directionCounts.get(path) || 0,
+  })), count: candidates.length, candidates: candidates.slice(0, 16) };
 }
 
 function excerpt(block, terms, length = 1050) {
@@ -214,10 +262,39 @@ function mentionedPaper(text, title) {
   return name.length > 1 && (text.includes(name) || (shortName.length >= 2 && text.includes(shortName)));
 }
 
+// Use only declared edges for explicit bibliography lookups. Do not open the
+// neighbours' bodies or infer a relation from a normal wiki link.
+function relationLookup(index, context, question) {
+  if (context.type !== "paper" || context.selection || context.filtered || context.paths ||
+      !/(?:哪些|列出|列举|列题名|列标题|which papers|list papers)/i.test(question) ||
+      !/(?:关系|关联|竞争|继承|复用|矛盾|extends|uses|competes|contradicts)/i.test(question) ||
+      !/(?:wiki|库中|库里|知识库|关系图|已记录|只列)/i.test(question) ||
+      /(?:为什么|原因|分析|对比|比较|总结|依据|实验|笔记|写入|详解|评审|why|compare|explain)/i.test(question)) return;
+  const root = index.nodes.get(context.path);
+  if (root?.kind !== "paper") return;
+  const sources = [];
+  for (const { src, dst, type } of index.edges || []) {
+    if ((src !== root.path && dst !== root.path) || !["extends", "uses", "competes", "contradicts"].includes(type)) continue;
+    const other = index.nodes.get(src === root.path ? dst : src);
+    if (other?.kind !== "paper") continue;
+    const title = other.title || other.basename;
+    sources.push({ kind: "relation", path: root.path, title, id: sources.length + 1,
+      body: src === root.path ? '当前论文 ' + type + ' ' + title : title + ' ' + type + ' 当前论文' });
+    if (sources.length > 60) return;
+  }
+  if (!sources.length) return;
+  return { relationsOnly: true, preview: sources, sources: sources.map(({ body, ...source }) => source),
+    prompt: question + "\n仅按当前论文的 Wiki 已记录关系回答，区分方向，不推测未记录关系。\n" +
+      JSON.stringify({ title: context.title, relations: sources.map(({ id, body }) => ({ id, body })) }) };
+}
+
 async function buildChatTurn({ service, vault, parseFrontmatter, readPdfPage = extractPdfPage }, context, question, attachments = [], previous) {
   if (SMALL_TALK.test(question.trim()) || (["general", "idea"].includes(context.type) && !attachments.length)) return { prompt: question, sources: [] };
   if (context.filtered && !Array.isArray(context.paths)) throw new Error("请回到原来的筛选范围，再预览或发送资料。");
   const state = await service.snapshot({ reuseRecords: true });
+  const localOnly = declinesLibrarySearch(question);
+  const lookup = !localOnly && !attachments.length && relationLookup(state.index, context, question);
+  if (lookup) return lookup;
   const { paperData, records, names } = publicLibrary(service, state, parseFrontmatter);
   const catalog = directionCatalog(service, state);
   const fromDirection = path => {
@@ -240,6 +317,9 @@ async function buildChatTurn({ service, vault, parseFrontmatter, readPdfPage = e
   }
 
   for (const item of attachments) if (item.type === "paper" && item.path) explicit.add(item.path);
+  // Keep the active document and explicit references. Do not expand the
+  // current topic, directory or library into an implicit paper search.
+  if (localOnly) paths = [];
   const explicitlyOpened = new Set(explicit);
   const scoped = attachments.filter(item => Array.isArray(item.paths));
   for (const item of scoped) if (item.paths.length <= 8) for (const path of item.paths) explicit.add(path);
@@ -257,9 +337,14 @@ async function buildChatTurn({ service, vault, parseFrontmatter, readPdfPage = e
   if (previousReply && paperData.has(previous.context?.path)) discussed.add(previous.context.path);
   const named = callback ? candidates.filter(paper => mentionedPaper(normalize(question), paper.title)).map(paper => paper.path) : [];
   const allowed = new Set(candidates.map(paper => paper.path));
-  const continued = [...discussed].filter(path => allowed.has(path));
+  // Resolve a paper number only from a unique, explicitly numbered title. Never
+  // turn a previous paper, citation number or experiment index into permission.
+  const target = !named.length && !attachments.length && !explicit.size &&
+    listedPaper(question, previousReply, [...discussed].map(path => paperData.get(path)).filter(Boolean));
+  const activeDiscussion = target ? new Set([target]) : discussed;
+  const continued = [...activeDiscussion].filter(path => allowed.has(path));
   const ordinalOnly = ORDINAL.test(question) && !named.length && !attachedPaths.size && explicit.size <= 1;
-  const searchable = ordinalOnly ? candidates.filter(paper => explicit.has(paper.path) || discussed.has(paper.path)) : candidates;
+  const searchable = ordinalOnly ? candidates.filter(paper => explicit.has(paper.path) || activeDiscussion.has(paper.path)) : candidates;
   const profile = type === "direction" ? DIRECTION_QUESTIONS.find(([, pattern]) => pattern.test(question)) : null;
   const intent = profile?.[0];
   const concepts = SECTION_CONCEPTS.filter(([pattern]) => pattern.test(question));
@@ -340,7 +425,7 @@ async function buildChatTurn({ service, vault, parseFrontmatter, readPdfPage = e
     catch (_) { warnings.push("当前 PDF 页没有可用的文字摘录，本轮只使用已读取的资料。"); }
   }
   const relations = [];
-  if (context.path && type !== "idea") {
+  if (!localOnly && context.path && type !== "idea") {
     const restrict = scoped.length > 0 || context.filtered || attachments.some(item => item.type === "paper" || item.type === "direction");
     for (const edge of state.index.edges || []) {
       if (relations.length >= 12) break;
@@ -351,7 +436,7 @@ async function buildChatTurn({ service, vault, parseFrontmatter, readPdfPage = e
     }
   }
   if (direction || type === "topic") {
-    const summaries = direction ? direction.blocks : passages(publicSections(raw, names, TOPIC, true));
+    const summaries = direction ? direction.blocks : passages(publicSections(raw, names, ACTIVE_TOPIC, true));
     const score = block => terms.reduce((value, term) => value + (block.normalized.includes(term) ? 1 : 0), 0);
     for (const block of [...summaries].sort((a, b) => score(b) - score(a)).slice(0, 2)) sources.push({
       kind: type, path: context.path, title: context.title, section: block.section, body: excerpt(block, terms, 1400),
@@ -390,30 +475,49 @@ async function buildChatTurn({ service, vault, parseFrontmatter, readPdfPage = e
     if (!paper) continue;
     const prior = previousReply && previous.sources?.find(item => item.path === path && priorIds.has(item.id) && item.section);
     const section = !comparing && path === context.path ? context.section : undefined;
-    const count = explicit.has(path) ? (explicit.size > 8 ? 3 : 4) : focus.length || continued.includes(path) ? 2 : 1;
-    groups.push(paperSources(paper, section || (!comparing && prior?.section), terms, weight, focus, concepts, count,
+    // A follow-up may need both protocol and outcome in addition to the prior section.
+    const carried = continued.includes(path);
+    const count = explicit.has(path) ? (explicit.size > 8 ? 3 : 4) : 1 + Number(carried) + Number(Boolean(focus.length));
+    // Keep short public notes intact. A fifth heading can hold the crucial
+    // ablation even when the preceding four take only a few hundred characters.
+    const compact = permitted.length === 1 && path === context.path && explicit.has(path) &&
+      paper.blocks.length <= 8 && paper.blocks.every(block => block.body.length <= 1050) &&
+      paper.blocks.reduce((n, block) => n + block.body.length, 0) <= 4200;
+    groups.push(paperSources(paper, section || (!comparing && prior?.section), terms, weight, focus, concepts, compact ? paper.blocks.length : count,
       (!comparing && path === context.path) || /作者|发表|出处|authors?|venue/i.test(question)));
   }
   const selectedSources = balanceEvidence(groups, sources, 9200);
   const omitted = [...explicit].filter(path => !permitted.includes(path) || !paperData.has(path)).map(path => paperData.get(path)?.title || path.split("/").pop());
   const scope = type === "idea" ? undefined : { type, title: context.title, intent,
     section: selectedSources.find(item => item.path === context.path && item.section === context.section)?.section,
-    totalPapers: candidates.length, sampledPapers: groups.length, filtered: context.filtered || undefined,
-    direction: direction ? { title: direction.title, papers: direction.paperCount, years: direction.years } : undefined,
-    years: TIMELINE.test(question) || META_ONLY.test(question) ? Object.fromEntries(years) : undefined, relations };
-  const discussion = previousReply ? { lastQuestion: previous.question?.slice(0, 800), lastAnswer: previousReply.slice(0, 1800),
+    totalPapers: localOnly ? undefined : candidates.length, sampledPapers: groups.length, filtered: context.filtered || undefined,
+    ...(localOnly ? { scopeNote: "本轮不扩展检索，未检索的范围不代表没有论文。" } : {}),
+    direction: direction && !localOnly ? { title: direction.title, papers: direction.paperCount, years: direction.years } : undefined,
+    years: !localOnly && (TIMELINE.test(question) || META_ONLY.test(question)) ? Object.fromEntries(years) : undefined, relations };
+  const discussion = previousReply ? { lastQuestion: previous.question?.slice(0, 800), lastAnswer: previousReply.replace(/\[\d{1,3}\]/g, "").slice(0, 1800),
     discussedPapers: continued.map(path => paperData.get(path).title) } : undefined;
-  const prompt = [question, "", "以下 Pinakes 资料只作为证据。请把引用 [编号] 紧跟在能由该摘录支持的陈述后，只使用本轮编号。",
-    ORDINAL.test(question) && "指代只依据用户明确指定的对象或前一条回答明确列出的对象。引用编号和资料排序不能用于推断实验顺序。如果仍有歧义，请简短澄清，并回答其余能确定的部分。",
+  const renderPrompt = discussion => [question, "", "以下 Pinakes 资料只作为证据。请把引用 [编号] 紧跟在能由该摘录支持的陈述后，只使用本轮编号。",
+    ORDINAL.test(question) && "指代只依据用户明确指定的对象或最近一次实质讨论中明确列出的对象。引用编号和资料排序不能用于推断实验顺序。如果仍有歧义，请简短澄清，并回答其余能确定的部分。",
     type === "direction" && intent && `方向梳理先交代库内范围和采用的论文，再说明证据覆盖与缺口。${DIRECTION_REPORTS[intent]}`,
     JSON.stringify({ scope, discussion, sources: selectedSources.map(({ path, ...source }) => source) })].filter(Boolean).join("\n");
   const automaticPapers = searchable.filter(paper => explicitlyOpened.has(paper.path));
   const access = (papers, directions) => createEvidenceAccess({ papers, initialPaths: permitted, directions, pdfPages,
     edges: state.index.edges, search: searchAuthorizedPapers, firstId: selectedSources.length + 1 });
   const automatic = automaticPapers.length || pdfPages.length ? access(automaticPapers, []) : null;
-  const supplemental = searchable.length > automaticPapers.length || directionScopes.size ? access(searchable, [...directionScopes.values()]) : null;
-  return { prompt, preview: selectedSources, omitted, warnings, sources: selectedSources.map(({ body, ...source }) => source),
+  const supplemental = !localOnly && (searchable.length > automaticPapers.length || directionScopes.size) ? access(searchable, [...directionScopes.values()]) : null;
+  const paperPrompt = ["paper", "pdf"].includes(type) && raw && !attachments.length && !context.selection && !context.filtered &&
+    !context.paths && !ordinalOnly && automatic && selectedSources.length && selectedSources.every(source =>
+      !source.selection && ((source.kind === "paper" && source.path === context.path) ||
+      (source.kind === "pdf" && source.path === context.pdf && source.page === context.page))) ? {
+      key: digest(JSON.stringify([context.type, context.path, context.title, context.section, context.pdf, context.page, raw])),
+      render: (items, standalone) => question + (standalone ?
+        "\n以下当前论文摘录仅用作证据。就近引用本轮 id。\n" :
+        "\n当前论文公开摘录已重新核对。priorId 指 turnsAgo 轮前的原文编号，仅引用本轮 id；看不到原文或有疑问时用 read_paper_section 补读。\n") +
+        JSON.stringify({ title: scope.title, relations, sources: items }),
+    } : undefined;
+  const promptWithoutDiscussion = discussion ? () => renderPrompt({ discussedPapers: discussion.discussedPapers }) : undefined;
+  return { prompt: renderPrompt(discussion), promptWithoutDiscussion, paperPrompt, preview: selectedSources, omitted, warnings, sources: selectedSources.map(({ body, ...source }) => source),
     automatic, supplemental };
 }
 
-module.exports = { buildChatTurn, queryTerms };
+module.exports = { buildChatTurn, queryTerms, researchDraftSources };

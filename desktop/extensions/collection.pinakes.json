@@ -1,0 +1,11 @@
+{
+  "apiVersion": 1,
+  "id": "example.collection",
+  "name": "素材库",
+  "type": "note",
+  "area": "素材库",
+  "views": ["table", "list"],
+  "fields": ["来源", "用途", "授权范围"],
+  "createLabel": "收集素材",
+  "body": "## 使用说明\n\n"
+}

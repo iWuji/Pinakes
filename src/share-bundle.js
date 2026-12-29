@@ -55,8 +55,8 @@ function publicSections(text, names, acceptedSections = PAPER_SECTIONS, keepTitl
   const sections = new Map();
   for (let index = 0; index < headings.length; index++) {
     const heading = headings[index];
-    if (heading.level !== 2) continue;
-    const label = acceptedSections.find(([pattern]) => pattern.test(heading.name))?.[1];
+    if (heading.level !== 2 || PRIVATE.test(heading.name)) continue;
+    const label = acceptedSections.find(([pattern, , field = "name"]) => pattern.test(heading[field]))?.[1];
     const key = keepTitles ? heading.name : label;
     if (!label || sections.has(key)) continue;
     let end = index + 1;

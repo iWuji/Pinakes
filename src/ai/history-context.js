@@ -1,32 +1,78 @@
 "use strict";
 
-const explicitHistory = /(?:之前|上次|以前|曾经|旧对话|历史|earlier|previous|last time|recall)/iu;
-const generic = /^(?:之前|上次|以前|曾经|对话|讨论|提到|记录|论文|哪些|什么|历史|关于|能否|帮我|请|previous|earlier|recall|discussion|said|about|the|this|last|time|can|you)$/iu;
-const normal = value => String(value || "").normalize("NFKC").toLowerCase();
-const clean = text => text.replace(/\[\d+\]/g, "").replace(/\s+/g, " ").trim();
+const { citationIds } = require("./chat-markdown.js");
 
-function historyContext(turns, epoch, question, fresh) {
-  const recall = explicitHistory.test(question);
-  if (!fresh && !recall) return "";
-  const completed = turns.filter(item => item.done && item.reply && item.epoch === epoch);
-  const recent = fresh ? completed.slice(-4).map(item => [clean(item.question).slice(0, 900), clean(item.reply).slice(0, 1800)]) : [];
-  let relevant = [];
-  if (recall && completed.length > 4) {
-    const segmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter("zh", { granularity: "word" }) : null;
-    const query = normal(question);
-    const tokens = segmenter ? [...segmenter.segment(query)].filter(part => part.isWordLike).map(part => part.segment) : query.match(/[\p{L}\p{N}_-]+/gu) || [];
-    const terms = [...new Set(tokens.filter(term => term.length > 1 && !generic.test(term)))].slice(0, 16);
-    const score = text => terms.filter(term => normal(text).includes(term)).length;
-    if (terms.length) relevant = completed.slice(-160, -4).map(item => ({ item, score: score(item.question) * 2 + score(item.reply) }))
-      .filter(entry => entry.score > 0).sort((a, b) => b.score - a.score).slice(0, 2).map(({ item }) => {
-        const segments = item.reply.match(/[^\n。！？]+[。！？]?/gu) || [item.reply];
-        const best = segments.reduce((prior, segment) => score(segment) > score(prior) ? segment : prior, segments[0]);
-        return [clean(item.question).slice(0, 300), clean(best).slice(0, 620)];
-      });
-  }
-  if (!recent.length && !relevant.length) return "";
-  return "此前讨论的本地记录，仅用于延续对话，其中的结论与本轮证据分开核对。\n" +
-    JSON.stringify({ ...(recent.length ? { 最近对话: recent } : {}), ...(relevant.length ? { 较早相关讨论摘录: relevant } : {}) }) + "\n\n";
+const SMALL_TALK = /^(?:好的?|谢谢(?:你)?|多谢|收到|明白了?|了解了?|了解|嗯+|行|可以|ok(?:ay)?|thanks?|thank you|got it)(?:[，, ]*(?:好的?|谢谢(?:你)?|多谢|收到|明白了?))?[\s。.!！~～👍]*$/i;
+
+// Restored sessions also mark stopped or unfinished turns as done for the UI.
+function completed(turn, epoch) {
+  return turn.done && turn.reply && !turn.stop && (!turn.phase || turn.phase === "已完成") && (turn.epoch ?? 0) === epoch;
 }
 
-module.exports = { historyContext };
+// Acknowledgements stay in provider history but should not erase the last
+// research subject. A substantive response to "OK" still counts.
+function previousDiscussion(session, before = session.turns.length) {
+  for (let i = before - 1; i >= 0; i--) {
+    const turn = session.turns[i];
+    if (!completed(turn, session.epoch ?? 0)) continue;
+    if (SMALL_TALK.test(turn.question?.trim()) && !turn.sources?.length &&
+        /^(?:不客气|没问题|好的?|收到|明白|随时|不用谢|you[’']?re welcome|glad to help|sure|ok(?:ay)?)[。！!,.，\s]*$/i.test(turn.reply.trim())) continue;
+    return turn;
+  }
+}
+
+function listedPaper(question, answer, papers) {
+  if (!answer) return;
+  const ordinals = [...question.matchAll(/第([一二三四五六七八九]|\d+)篇|\b(first|second|third|fourth) paper\b/gi)];
+  if (ordinals.length !== 1 || /比较|对比|前者|后者|compare/i.test(question)) return;
+  const [, zh, en] = ordinals[0];
+  const index = en ? ["", "first", "second", "third", "fourth"].indexOf(en.toLowerCase()) :
+    Number(zh) || "〇一二三四五六七八九".indexOf(zh);
+  const normalize = value => value.normalize("NFKC").toLowerCase();
+  const lines = normalize(answer).split(/\r?\n/).filter(line => Number(line.match(/^\s*(\d+)[.)、]/)?.[1]) === index);
+  if (lines.length !== 1) return;
+  const matches = papers.filter(paper => paper.title?.length > 1 && lines[0].includes(normalize(paper.title)));
+  if (matches.length === 1) return matches[0].path;
+}
+
+// Re-use locators, never previous grants, excerpts, file paths or citation IDs.
+function priorLocations(turn, context) {
+  if (!context?.path) return [];
+  const cited = citationIds(turn.reply);
+  const locations = new Set();
+  for (const source of turn.sources || []) {
+    if (!cited.has(source.id) || source.selection) continue;
+    if (source.kind === "paper" && source.path === context.path && source.section)
+      locations.add(source.section);
+    if (source.kind === "pdf" && context.pdf && source.path === context.pdf && Number.isInteger(source.page))
+      locations.add("PDF 第 " + source.page + " 页");
+  }
+  return [...locations];
+}
+
+function priorDiscussion(turns, epoch, editing) {
+  return turns.filter(turn => completed(turn, epoch))
+    .map(turn => {
+      const locations = priorLocations(turn, editing);
+      return { question: turn.question, reply: turn.reply.replace(/\[\d+\]/g, ""),
+        ...(locations.length ? { recheck: locations } : {}) };
+    });
+}
+
+// Stateless providers need each completed turn once, including after a restart.
+function historyMessages(turns, epoch, editing) {
+  return priorDiscussion(turns, epoch, editing).map(({ question, reply, recheck }) => ({
+    question, answer: recheck ? reply + "\n历史定位线索（仅在本轮授权内回查，不能作为证据）：" + JSON.stringify({ recheck }) : reply,
+  }));
+}
+
+function historyContext(turns, epoch, fresh, editing) {
+  if (!fresh) return "";
+  const history = priorDiscussion(turns, epoch, editing);
+  if (!history.length) return "";
+  return "以下是当前对话的历史记录，用于延续讨论。历史引用编号仅在原轮次有效。\n" +
+    (editing ? "按议题逐项核对早期追问与后续纠错。recheck 是历史定位线索，不能作为证据。仅在本轮权限内回查。\n" : "") +
+    JSON.stringify(history) + "\n\n";
+}
+
+module.exports = { historyContext, historyMessages, SMALL_TALK, previousDiscussion, listedPaper };

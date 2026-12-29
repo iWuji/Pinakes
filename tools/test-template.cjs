@@ -12,20 +12,26 @@ const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
 async function test() {
-  const inputs = ['tools', 'installer/defaults', 'wiki/_schema', 'wiki/_templates', 'wiki/_dashboards',
-    'wiki/.obsidian/snippets', 'main.js', 'manifest.json', 'styles.css'];
+  const inputs = ['tools', 'installer/defaults', 'installer/seed/_schema', 'installer/seed/_templates', 'installer/seed/_dashboards',
+    'installer/seed/.obsidian/snippets', 'main.js', 'manifest.json', 'styles.css'];
   const enabled = readJson(path.join(root, 'installer/template/.obsidian/community-plugins.json'));
   for (const plugin of enabled.filter(id => id !== 'pinakes-explorer'))
-    for (const file of ['main.js', 'manifest.json', 'styles.css']) inputs.push(`wiki/${config}/${plugin}/${file}`);
+    for (const file of ['main.js', 'manifest.json', 'styles.css']) inputs.push(`installer/seed/${config}/${plugin}/${file}`);
   for (const src of inputs) fs.cpSync(path.join(root, src), path.join(tmp, src), { recursive: true });
   const build = output => execFileSync(process.env.PYTHON || 'python3', ['tools/make_template.py', '--out', output], { cwd: tmp, stdio: 'pipe' });
   build('clean');
-  const personal = path.join(tmp, 'wiki', config, 'quickadd');
+  const personal = path.join(tmp, 'installer/seed', config, 'quickadd');
   fs.writeFileSync(path.join(personal, 'data.json'), '{"private":"not for release"}');
   fs.writeFileSync(path.join(personal, 'operations.json'), '{"private":true}');
+  const pinakes = path.join(tmp, 'installer/seed', config, 'pinakes-explorer');
+  fs.mkdirSync(pinakes, { recursive: true });
+  fs.writeFileSync(path.join(pinakes, 'data.json'), '{"pdfDeepLKey":"private-test"}');
+  fs.writeFileSync(path.join(pinakes, 'pdf-annotations.json'), '{"private":true}');
+  fs.mkdirSync(path.join(pinakes, 'pdf-translations'));
+  fs.writeFileSync(path.join(pinakes, 'pdf-translations', '1.json'), '[["test","private translation"]]');
   fs.mkdirSync(path.join(personal, 'backups'));
   fs.writeFileSync(path.join(personal, 'backups/note.md'), 'private content');
-  fs.writeFileSync(path.join(tmp, 'wiki/.obsidian/appearance.json'), '{"personal":true}');
+  fs.writeFileSync(path.join(tmp, 'installer/seed/.obsidian/appearance.json'), '{"personal":true}');
   build('personal');
   const inventory = dir => Object.fromEntries(fs.readdirSync(dir, { recursive: true }).sort()
     .filter(rel => fs.statSync(path.join(dir, rel)).isFile()).map(rel => [rel, fs.readFileSync(path.join(dir, rel)).toString('base64')]));

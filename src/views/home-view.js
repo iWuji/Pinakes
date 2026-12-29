@@ -8,6 +8,7 @@ const { transitionDiscovery } = require("../components/discovery-motion.js");
 const { paperDisplayTitle, paperPublication } = require("../components/entity-labels.js");
 
 function createHomeView({ ItemView, Notice, setIcon, HOME_VIEW_TYPE, PINAKES_ICON_ID, READING_UNREAD, homeArtwork, LibraryActions, libraryService, paperSearch, activityLog, animateContent, viewDirectionCatalog, discoveryInput, readOverview }) {
+  const previewByRecord = new WeakMap();
   return class HomeView extends ItemView {
     constructor(leaf, plugin) {
       super(leaf);
@@ -36,7 +37,7 @@ function createHomeView({ ItemView, Notice, setIcon, HOME_VIEW_TYPE, PINAKES_ICO
       setIcon(brand.createSpan({ cls: "pnx-logo-mark pnx-logo-mark-lg", attr: { "aria-hidden": "true" } }), PINAKES_ICON_ID);
       brand.createEl("h1", { text: "Pinakes" });
       const actions = header.createDiv({ cls: "pnx-home-library-actions" });
-      const ai = actions.createEl("button", { cls: "pnx-home-ai", text: "问 AI", attr: { type: "button", title: "打开 AI 对话" } });
+      const ai = this.askButton = actions.createEl("button", { cls: "pnx-home-ai", text: "问 AI", attr: { type: "button", title: "打开 AI 对话" } });
       ai.addEventListener("click", () => this.perform(() => this.plugin.revealAiChat()));
       const create = actions.createDiv({ cls: "pnx-home-create", attr: { role: "group", "aria-label": "新建" } });
       const addPaper = options => this.perform(() => new LibraryActions(this.app, this.plugin).openAddPaper(options));
@@ -57,7 +58,7 @@ function createHomeView({ ItemView, Notice, setIcon, HOME_VIEW_TYPE, PINAKES_ICO
       setIcon(management, "ellipsis");
       management.addEventListener("click", event => this.plugin.openManagementMenu(event, management, () => this.refreshHome()));
       this.stats = this.page.createDiv({ cls: "pnx-home-stats" });
-      const search = this.page.createEl("form", { cls: "pnx-home-search" });
+      const search = this.searchForm = this.page.createEl("form", { cls: "pnx-home-search" });
       this.searchWrap = search.createDiv({ cls: "pnx-home-search-field" });
       setIcon(this.searchWrap.createSpan({ cls: "pnx-search-icon", attr: { "aria-hidden": "true" } }), "search");
       const searchId = "pnx-search-" + Math.random().toString(36).slice(2);
@@ -111,6 +112,7 @@ function createHomeView({ ItemView, Notice, setIcon, HOME_VIEW_TYPE, PINAKES_ICO
         this.closeSuggestions();
         return this.perform(() => this.plugin.activateLibrary("papers", { q: this.search.value.trim() }));
       });
+      const grid = this.toolGrid = this.page.createDiv({ cls: "pnx-home-grid" });
       this.continueEl = this.page.createDiv({ cls: "pnx-home-continue" });
       this.featured = this.page.createEl("section", { cls: "pnx-home-featured", attr: {
         tabindex: "0", "aria-label": "刷一刷", "aria-keyshortcuts": "Enter",
@@ -126,11 +128,10 @@ function createHomeView({ ItemView, Notice, setIcon, HOME_VIEW_TYPE, PINAKES_ICO
       this.recentPapersEl = this.page.createEl("section", { cls: "pnx-home-recent-papers" });
       this.featuredBody = null;
       this.presentedHome = false;
-      const grid = this.toolGrid = this.page.createDiv({ cls: "pnx-home-grid" });
       const toolDefs = [
-        { id: "papers", icon: "layout-list", title: "论文库", action: () => this.plugin.activateLibrary("papers", {}) },
+        { id: "papers", icon: "layout-list", title: "论文库", action: () => this.plugin.activateLibrary("papers") },
         { id: "graph", icon: "network", title: "关系图谱", action: () => this.plugin.activateView() },
-        { id: "queue", icon: "list-todo", title: "阅读队列", action: () => this.plugin.activateLibrary("queue", {}) },
+        { id: "queue", icon: "list-todo", title: "阅读队列", action: () => this.plugin.activateLibrary("queue") },
         { id: "topic", icon: "book-open", title: "专题研究", action: () => this.plugin.activateLibrary("topic") },
         { id: "idea", icon: "lightbulb", title: "研究想法", action: () => this.plugin.activateLibrary("idea") },
       ];
@@ -588,8 +589,27 @@ function createHomeView({ ItemView, Notice, setIcon, HOME_VIEW_TYPE, PINAKES_ICO
 
     renderEmpty() {
       const intro = this.featured.createDiv({ cls: "pnx-home-empty-copy" });
-      intro.createEl("h2", { text: "开始建立你的研究库" });
-      intro.createEl("p", { text: "收录第一篇论文，或导入已有的 Pinakes 知识库。" });
+      intro.createEl("h2", { text: "你想研究什么？" });
+      const form = intro.createEl("form", { cls: "pnx-home-question" });
+      const input = this.firstQuestion = form.createEl("input", { type: "text",
+        placeholder: "和 AI 聊聊你的研究方向",
+        attr: { "aria-label": "向 AI 提问", autocomplete: "off" } });
+      const ask = form.createEl("button", { cls: "mod-cta", text: "问 AI", attr: { type: "submit", title: "输入问题开始新对话" } });
+      form.addEventListener("submit", event => {
+        event.preventDefault();
+        if (ask.disabled || event.isComposing) return;
+        const question = input.value.trim();
+        ask.disabled = true;
+        return this.perform(async () => {
+          try {
+            const chat = await this.plugin.revealAiChat();
+            if (chat && question && !this.closed) {
+              chat.askFromHome(question);
+              if (input.value.trim() === question) input.value = "";
+            }
+          } finally { ask.disabled = false; }
+        });
+      });
       const actions = intro.createDiv({ cls: "pnx-home-paper-actions" });
       actions.createEl("button", { text: "新建研究方向" }).addEventListener("click", () => this.plugin.openPaperClassification());
       actions.createEl("button", { text: "导入知识库" }).addEventListener("click", () => this.plugin.openLibraryAttachment({ importMode: true }));
@@ -610,6 +630,9 @@ function createHomeView({ ItemView, Notice, setIcon, HOME_VIEW_TYPE, PINAKES_ICO
         if (this.closed || version !== this.refreshVersion) return;
         if (papers.length && this.hasPapers === false) { this.hasPapers = true; this.refreshActivity(); }
         this.hasPapers = !!papers.length;
+        this.noSearchTargets = !papers.length && !catalog.domains.length && !catalog.other.length;
+        this.searchForm.toggle(!this.noSearchTargets);
+        this.askButton.toggle(this.hasPapers);
         this.plugin.directionCatalog = catalog;
         this.activityEl.toggle(this.hasPapers);
         this.continueEl.empty();
@@ -635,11 +658,22 @@ function createHomeView({ ItemView, Notice, setIcon, HOME_VIEW_TYPE, PINAKES_ICO
         this.stats.setText(papers.length ? [`${papers.length} 篇论文`, unread && `${unread} 篇未读`,
           inProgress && `${inProgress} 篇在读`].filter(Boolean).join(" · ") : "");
         this.renderDirections(catalog, papers.length);
-        this.directionEl.toggle(!!(catalog.domains.length || catalog.other.length || papers.length));
+        this.directionEl.toggle(!this.noSearchTargets);
         this.renderRecentPapers(papers, next?.path, catalog);
         this.discoveryInput = discoveryInput(state, catalog, this.app.vault);
-        const paperPaths = new Set(papers.map(paper => paper.path));
-        this.discoveryRecords = new Map(state.records.filter(record => paperPaths.has(record.path)).map(record => [record.path, record.content]));
+        const previews = new Map();
+        for (const record of state.records) {
+          if (!byPath.has(record.path)) continue;
+          let preview = previewByRecord.get(record);
+          if (preview === undefined) {
+            const excerpt = paperOverviewExcerpt(readOverview(record.content));
+            // Copy the short string so a slice cannot keep the original Markdown alive.
+            preview = Buffer.from(excerpt, "utf16le").toString("utf16le");
+            previewByRecord.set(record, preview);
+          }
+          previews.set(record.path, preview);
+        }
+        this.discoveryPreviews = previews;
         this.selectDiscovery(discoveryOptions);
         if (this.closed || version !== this.refreshVersion) return;
         if (!this.presentedHome) {
@@ -743,6 +777,10 @@ function createHomeView({ ItemView, Notice, setIcon, HOME_VIEW_TYPE, PINAKES_ICO
       this.featuredPath = paper?.path || null;
       const emptyLibrary = !this.discoveryInput.papers.length;
       this.featured.toggleClass("is-empty", emptyLibrary);
+      this.featured.setAttribute("aria-label", emptyLibrary ? "开始研究" : "刷一刷");
+      this.featured.setAttribute("tabindex", emptyLibrary ? "-1" : "0");
+      if (emptyLibrary) this.featured.removeAttribute("aria-keyshortcuts");
+      else this.featured.setAttribute("aria-keyshortcuts", "Enter");
       if (emptyLibrary) {
         if (this.featuredBody || !this.presentedHome) {
           this.featured.empty();
@@ -774,8 +812,7 @@ function createHomeView({ ItemView, Notice, setIcon, HOME_VIEW_TYPE, PINAKES_ICO
         this.featuredTitle.setAttribute("title", title);
         this.featuredTitle.disabled = !paper;
         const lead = searchExcerpt({ overview: paper?.summary || "" }, "");
-        const overview = paper ? readOverview(this.discoveryRecords.get(paper.path) || "") : "";
-        const preview = paperOverviewExcerpt(overview);
+        const preview = paper ? this.discoveryPreviews.get(paper.path) || "" : "";
         setLine(this.featuredLead, lead);
         setLine(this.featuredSummary, preview === lead ? "" : preview);
         this.discoveryTags.empty();
@@ -794,7 +831,7 @@ function createHomeView({ ItemView, Notice, setIcon, HOME_VIEW_TYPE, PINAKES_ICO
       this.clearDomainDrag?.();
       this.closeSuggestions();
       this.searchResults = [];
-      this.discoveryRecords = null;
+      this.discoveryPreviews = null;
       this.discoveryInput = null;
       this.discoverySelection = null;
       ++this.refreshVersion;

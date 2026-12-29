@@ -8,7 +8,7 @@
 
 让思想在你与AI之间生长。
 
-[下载 Mac 预览版](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.5)　·　[让 AI 安装](#让-ai-安装)　·　[Obsidian 插件](#obsidian-桌面插件)　·　[移动端](#在不同设备上继续研究)　·　[English](README.en.md)
+[下载 Mac 预览版](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.6)　·　[让 AI 安装](#让-ai-安装)　·　[Obsidian 插件](#obsidian-桌面插件)　·　[移动端](#在不同设备上继续研究)　·　[English](README.en.md)
 
 [![Pinakes 桌面版演示，科研、工作与 AI 协作，点击观看完整版](docs/showcase/desktop-preview.gif)](docs/showcase/Pinakes-Desktop.mp4?raw=true)
 
@@ -23,7 +23,9 @@ Pinakes 是一款本地优先的 AI 原生桌面应用，提供**科研和工作
 - **AI 协作**　把资料拖进侧栏，或选中一段文字、一格表格直接评论。核对差异，再决定是否写回。
 - **自定义应用**　在工作库告诉 AI 需要哪些字段和视图，预览配置，确认安装后直接使用。
 
-> [Mac alpha.5](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.5) 已包含科研库、工作库、自定义应用和多轮评论修改。视频使用示例库和预设 AI 回复。移动端仍在开发。
+> [Mac alpha.6](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.6) 已包含科研库、工作库、自定义应用和多轮评论修改。视频使用示例库和预设 AI 回复。移动端仍在开发。
+
+开源仓库提供 Obsidian 插件源码和 Desktop 扩展开发示例。macOS 独立应用通过 Release 分发，iOS 和 iPadOS 版正在规划中。
 
 ## Pinakes Research · 从阅读到自己的研究
 
@@ -97,7 +99,7 @@ Mac 可通过 Git、GitHub 或共享文件夹同步。新设备先建立相同�
 
 ### Mac 独立应用
 
-1. 使用 Apple Silicon（M 系列）Mac 和 macOS 13 或更高版本。从 [Mac 预览版发布页](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.5)下载 DMG 并核对 SHA-256。无需安装 Obsidian。
+1. 使用 Apple Silicon（M 系列）Mac 和 macOS 13 或更高版本。从 [Mac 预览版发布页](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.6)下载 DMG 并核对 SHA-256。无需安装 Obsidian。
 2. 退出旧版，打开 DMG，把 Pinakes 拖到「应用程序」。首次使用可先试读示例库。打开自己的资料前建议备份。
 3. 预览版使用临时签名，尚未通过 Apple 公证。如果系统无法验证开发者，确认来源和校验值后参考 [Apple 说明](https://support.apple.com/zh-cn/102445)。如提示文件损坏或含恶意软件，请停止安装。
 
@@ -113,7 +115,7 @@ Mac 可通过 Git、GitHub 或共享文件夹同步。新设备先建立相同�
 
 适用于 macOS、Windows 和 Linux 上的 Obsidian 1.7.0 或更高版本。已有研究库的用户可以继续在 Obsidian 中阅读、编辑和管理论文关系。
 
-1. 从[插件 0.1.2 发布页](https://github.com/iWuji/Pinakes/releases/tag/0.1.2)下载同一版本的 [main.js](https://github.com/iWuji/Pinakes/releases/download/0.1.2/main.js)、[manifest.json](https://github.com/iWuji/Pinakes/releases/download/0.1.2/manifest.json) 和 [styles.css](https://github.com/iWuji/Pinakes/releases/download/0.1.2/styles.css)。
+1. 从[插件 0.1.3 发布页](https://github.com/iWuji/Pinakes/releases/tag/0.1.3)下载同一版本的 [main.js](https://github.com/iWuji/Pinakes/releases/download/0.1.3/main.js)、[manifest.json](https://github.com/iWuji/Pinakes/releases/download/0.1.3/manifest.json) 和 [styles.css](https://github.com/iWuji/Pinakes/releases/download/0.1.3/styles.css)。
 2. 将三个文件放进目标知识库的 `.obsidian/plugins/pinakes-explorer/`，重启 Obsidian，在「设置 → 第三方插件」启用 Pinakes。
 3. 点左侧 Pinakes 图标打开首页。需要迁移或分享时，可用 `.pinakes.zip` 导入、导出选定资料。[插件演示](docs/demo.md#obsidian) · [使用指南](docs/guide.md) · [隐私说明](docs/privacy.md)
 

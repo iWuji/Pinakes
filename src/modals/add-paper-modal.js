@@ -46,6 +46,7 @@ function createAddPaperModal({ Modal, Notice, setIcon, styleModal, paperClassifi
       category.toggle(initial === ":new");
 
       const drop = root.createDiv({ cls: "pnx-pdf-drop" });
+      root.insertBefore(drop, location);
       const line = drop.createDiv({ cls: "pnx-pdf-drop-main" });
       setIcon(line.createSpan({ cls: "pnx-pdf-drop-icon" }), "file-text");
       const text = line.createDiv({ cls: "pnx-pdf-drop-text" });
@@ -69,10 +70,25 @@ function createAddPaperModal({ Modal, Notice, setIcon, styleModal, paperClassifi
         input.addEventListener("input", () => edited.add(key));
         return input;
       };
-      const referenceRow = form.createDiv({ cls: "pnx-add-link" });
+      const referenceRow = root.createDiv({ cls: "pnx-add-link" });
+      root.insertBefore(referenceRow, location);
       const reference = field(referenceRow, "reference", "论文链接或标识", "DOI 或 arXiv，可选");
       const lookup = referenceRow.createEl("button", { text: "读取信息", attr: { type: "button" } });
-      const referenceStatus = form.createDiv({ cls: "pnx-form-hint", attr: { role: "status" } });
+      const referenceStatus = root.createDiv({ cls: "pnx-form-hint", attr: { role: "status" } });
+      root.insertBefore(referenceStatus, location);
+      const manual = root.createEl("button", { text: "手动填写", cls: "pnx-add-manual", attr: { type: "button" } });
+      root.insertBefore(manual, location);
+      let showFields = false;
+      const showMetadata = () => {
+        showFields = true;
+        manual.hide();
+        form.show();
+      };
+      manual.addEventListener("click", () => {
+        showMetadata();
+        fields.title.focus();
+      });
+      form.hide();
       let lookedUp;
       lookup.addEventListener("click", async () => {
         const entered = reference.value.trim();
@@ -84,6 +100,7 @@ function createAddPaperModal({ Modal, Notice, setIcon, styleModal, paperClassifi
         try {
           const metadata = arxiv ? await fetchArxivMeta(arxiv) : await fetchDoiMeta?.(doi);
           if (this.closed || this.submitting || currentSelection !== this.request || reference.value.trim() !== entered) return;
+          showMetadata();
           if (!metadata) { referenceStatus.setText("暂未查到论文信息，可以手动填写。"); return; }
           lookedUp = { entered, ...metadata, authors: authorNames(metadata.authors).join(", ") };
           for (const key of ["title", "year", "authors"])
@@ -131,6 +148,7 @@ function createAddPaperModal({ Modal, Notice, setIcon, styleModal, paperClassifi
         for (const key of ["title", "year", "authors"]) if (!edited.has(key)) fields[key].value = "";
         if (!edited.has("reference")) fields.reference.value = "";
         if (!file) return;
+        showMetadata();
         const size = Number.isFinite(file.size) ? (file.size >= 1048576 ? (file.size / 1048576).toFixed(1) + " MB" : Math.ceil(file.size / 1024) + " KB") : "PDF";
         const current = () => request === this.request && !this.closed && !this.submitting;
         const referenceMetadata = lookedUp?.entered === fields.reference.value.trim() ? lookedUp : null;
@@ -215,7 +233,10 @@ function createAddPaperModal({ Modal, Notice, setIcon, styleModal, paperClassifi
         ++this.request;
         batching = files.length > 1;
         root.toggleClass("is-batch", batching);
-        form.toggle(!batching);
+        referenceRow.toggle(!batching);
+        referenceStatus.toggle(!batching);
+        manual.toggle(!batching && !showFields);
+        form.toggle(!batching && showFields);
         batchList.toggle(batching);
         status.removeClass("is-neutral");
         status.setText("");
@@ -260,7 +281,7 @@ function createAddPaperModal({ Modal, Notice, setIcon, styleModal, paperClassifi
         if (reference && !doi && !arxiv) { details.open = true; status.setText("请输入有效的 DOI 或 arXiv 链接。"); fields.reference.focus(); return; }
         const manualSlug = value("slug").toLowerCase().replace(/\s+/g, "-");
         const target = getTarget();
-        if (!title) { status.setText("请填写论文标题。"); fields.title.focus(); return; }
+        if (!title) { showMetadata(); status.setText("请填写论文标题。"); fields.title.focus(); return; }
         if (!/^\d{4}$/.test(year)) { status.setText("请填写四位年份。"); fields.year.focus(); return; }
         if (manualSlug && !/^[a-z0-9][a-z0-9-]{0,79}$/.test(manualSlug)) {
           details.open = true; status.setText("文件名可使用英文字母、数字和短横线，最多 80 个字符。"); fields.slug.focus(); return;

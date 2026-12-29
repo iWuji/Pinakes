@@ -358,8 +358,9 @@ function buildWikiIndex(records, opts = {}) {
     relPairs.add(e.dst + "|" + e.src);
   }
   for (const node of nodes.values()) {
-    for (const base of node.bodyLinks || []) {
-      const dst = byBasename.get(base);
+    for (const link of node.bodyLinks || []) {
+      const path = link.endsWith(".md") ? link : `${link}.md`;
+      const dst = nodes.get(path) || byBasename.get(link);
       if (!dst || dst.path === node.path) continue;
       if (dst.parent === node.path || node.parent === dst.path) continue;
       const key = node.path + "|" + dst.path;

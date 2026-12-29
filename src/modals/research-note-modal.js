@@ -22,17 +22,18 @@ function openResearchAction(plugin, deps, service, entry, action) {
       if (current !== expected || file.path !== path) throw new Error(changed);
       return next;
     });
+    service.invalidateRecord(file);
   };
   if (action === "archive") {
     return write(vault.getAbstractFileByPath(path), patch(header, "archived", fm.archived ? (entry.legacyArchive ? "false" : null) : "true") + body)
       .then(() => plugin.refreshBrowseViews());
   }
-  const idea = kind === "idea";
+  const idea = kind === "idea" || kind === "idea_package";
   const field = idea ? "stage" : "research_status";
   const values = new Set(idea ? deps.stages.map(item => item.key) : ["待调研", "调研中", "已完成"]);
-  const initialStage = fm[field] || values.values().next().value;
-  values.add(initialStage);
-  const statusOptions = { field, values, initialStage, label: idea ? "阶段" : "状态" };
+  const initialStage = fm[field] || "";
+  const statusValues = new Set(["", ...values, initialStage]);
+  const statusOptions = { field, values: statusValues, initialStage, label: idea ? "阶段" : "状态" };
   if (card) return openResearchCard(plugin, deps, entry, statusOptions, write, patch);
   return openManagementDialog(plugin.app, deps, deleting ? "删除" : "编辑", async dialog => {
     const { content, footerActions, button, close, closeButton, el, isOpen } = dialog;
@@ -69,7 +70,7 @@ function openResearchAction(plugin, deps, service, entry, action) {
       if (vault.getAbstractFileByPath(path) !== file) throw new Error(changed);
       let nextHeader = header;
       if (nextTitle !== title) nextHeader = patch(nextHeader, "title", "'" + nextTitle.replace(/'/g, "''") + "'");
-      if (stageChanged) nextHeader = patch(nextHeader, field, stage.value);
+      if (stageChanged) nextHeader = patch(nextHeader, field, stage.value || null);
       const nextBody = editor.value === initialBody ? body : editor.value.replace(/\r?\n/g, eol);
       if (nextHeader && nextBody && !nextHeader.endsWith("\n")) nextHeader += eol;
       await write(file, nextHeader + nextBody);
@@ -83,7 +84,7 @@ function renderStatus(parent, { label, values, initialStage }) {
   const row = parent.createEl("label", { cls: "pnx-research-bar" });
   row.createSpan({ text: label });
   const select = row.createEl("select", { attr: { "aria-label": label } });
-  for (const value of values) select.createEl("option", { text: value, attr: { value } });
+  for (const value of values) select.createEl("option", { text: value || "未设置", attr: { value } });
   select.value = initialStage;
   return select;
 }
@@ -224,7 +225,7 @@ function openResearchCard(plugin, deps, entry, statusOptions, write, patch) {
       if (stageChanged) {
         const parts = deps.splitFrontmatter(next);
         const length = parts ? next.length - parts.tail.length : 0;
-        next = patch(next.slice(0, length), statusOptions.field, stage.value) + next.slice(length);
+        next = patch(next.slice(0, length), statusOptions.field, stage.value || null) + next.slice(length);
       }
       await write(vault.getAbstractFileByPath(path), next, original);
       original = next;

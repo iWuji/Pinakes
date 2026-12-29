@@ -2,7 +2,7 @@
 
 const { contextKey } = require("./context.js");
 
-const titleOf = session => (session.name || session.summary?.title || session.turns[0]?.question || session.draft || session.activeSkill?.name || "新对话").replace(/\s+/g, " ").trim() || "新对话";
+const titleOf = session => (session.name || session.summary?.title || session.turns[0]?.question || session.draft || "新对话").replace(/\s+/g, " ").trim() || "新对话";
 const normalized = value => String(value || "").normalize("NFKC").toLowerCase();
 
 function openChatHistory({ app, Modal, styleModal, setIcon, Notice }, sessions, actions) {

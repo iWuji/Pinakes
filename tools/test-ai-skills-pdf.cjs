@@ -14,8 +14,7 @@ const {
   searchSkills,
   mergeSkills,
   skillsForContext,
-  parseSlashSkill,
-  formatSkillInstruction,
+  formatSkillCatalog,
 } = require("../src/ai/skills.js");
 const { buildPdfOutline, renderPdfPageImage } = require("../src/ai/pdf-reading.js");
 const { createEvidenceAccess } = require("../src/ai/evidence-reader.js");
@@ -47,32 +46,33 @@ function createMinimalPdfBuffer() {
 }
 
 async function testSkillsEngine() {
-  assert.deepEqual(READING_SKILLS.map(s => s.id), ["skim", "deep", "review", "compare", "update"]);
-  for (const skill of READING_SKILLS) {
-    assert.ok(skill.protocol.length <= 260, `skill ${skill.id} protocol should stay compact (<= 260 chars), got ${skill.protocol.length}`);
-    assert.ok(skill.name && skill.shortDesc && skill.defaultPrompt && skill.contexts.length);
+  assert.deepEqual(READING_SKILLS.map(s => s.id), ["skim", "summary", "deep", "review", "compare", "recap", "update", "grill", "ingest", "annotate", "prior"]);
+  const { AUTOMATIC_METHODS } = require("../src/ai/research-skills.js");
+  const { declinesResearch } = require("../src/ai/research-methods.js");
+  assert.equal(declinesResearch("先不要启动深度调研，做最小实验"), true);
+  assert.equal(declinesResearch("帮我开展深度调研"), false);
+  assert.equal(declinesResearch("Do not start a new research task"), true);
+  assert.deepEqual(skillsForContext(AUTOMATIC_METHODS, "paper").map(s => s.id), ["audit", "experiment"]);
+  assert.ok(skillsForContext(AUTOMATIC_METHODS, "topic").some(s => s.id === "synthesis"));
+  for (const skill of [...READING_SKILLS, ...AUTOMATIC_METHODS]) {
+    assert.ok(skill.protocol.length <= 8000 && skill.shortDesc.length <= 160);
+    assert.ok(!formatSkillCatalog(READING_SKILLS).includes(skill.protocol));
+    assert.match(skill.protocol, /历史讨论是核查线索/);
+    assert.ok(skill.name && skill.shortDesc && skill.contexts.length);
+    if (READING_SKILLS.includes(skill)) assert.ok(skill.defaultPrompt);
   }
   assert.ok(CHAT_TOOLS.some(t => t.name === LOAD_SKILL_TOOL.name), "CHAT_TOOLS must include load_skill");
 
   // Context filtering
-  assert.deepEqual(skillsForContext(READING_SKILLS, "paper").map(s => s.id), ["skim", "deep", "review", "compare", "update"]);
-  assert.deepEqual(skillsForContext(READING_SKILLS, "comparison").map(s => s.id), ["compare"]);
+  assert.deepEqual(skillsForContext(READING_SKILLS, "paper").map(s => s.id), ["skim", "summary", "deep", "review", "compare", "recap", "update", "ingest", "annotate", "prior"]);
+  assert.deepEqual(skillsForContext(READING_SKILLS, "comparison").map(s => s.id), ["compare", "prior"]);
 
-  // Slash parsing
-  const parsed = parseSlashSkill("/review 重点看消融", READING_SKILLS);
-  assert.equal(parsed?.skill.id, "review");
-  assert.equal(parsed?.rest, "重点看消融");
-  assert.equal(parseSlashSkill("/skim", READING_SKILLS)?.rest, "");
-  assert.equal(parseSlashSkill("/unknown hello", READING_SKILLS), null);
-  assert.equal(parseSlashSkill("／精读 只分析公式 3", READING_SKILLS)?.rest, "只分析公式 3");
-  assert.equal(parseSlashSkill("／总结", READING_SKILLS)?.skill.id, "skim");
-  assert.equal(parseSlashSkill("/完善笔记 只补公式 4", READING_SKILLS)?.skill.id, "update");
   assert.equal(searchSkills(READING_SKILLS, "paper", "精读")[0]?.id, "deep");
 
-  // Format single-turn injection
-  const block = formatSkillInstruction(READING_SKILLS[0]);
+  const block = formatSkillCatalog([READING_SKILLS[0]]);
   assert.match(block, /快速了解/);
-  assert.match(block, /仅作用于本轮/);
+  assert.match(block, /load_skill/);
+  assert.ok(!block.includes(READING_SKILLS[0].protocol));
 
   // Custom vault skills loading + merge/override
   const vault = {
@@ -90,7 +90,7 @@ async function testSkillsEngine() {
   assert.equal(merged.find(s => s.id === "rec-online").custom, true);
 
   assert.equal(searchSkills(merged, "paper", "线上")[0].id, "rec-online");
-  assert.equal(searchSkills(merged, "general", "/review")[0].id, "review");
+  assert.equal(searchSkills(merged, "general", "review")[0].id, "review");
   const f = host.fixture();
   const fields = { id: "reproduce", name: "复现检查", protocol: "核对基线与评测口径。",
     description: "", prompt: "从数据切分开始\n再看随机种子。", contexts: ["paper", "pdf"], requiresFullPdf: true };
@@ -100,7 +100,7 @@ async function testSkillsEngine() {
   assert.equal(reopened.defaultPrompt, fields.prompt);
   assert.equal(reopened.requiresFullPdf, true);
   assert.deepEqual(reopened.contexts, ["paper", "pdf"]);
-  await assert.rejects(createCustomSkill(f.app.vault, fields, [reopened]), /命令名已被使用/);
+  await assert.rejects(createCustomSkill(f.app.vault, fields, [reopened]), /技能 ID 已被使用/);
 
   // Ingest profiles
   assert.deepEqual(INGEST_PROFILES.map(p => p.id), ["auto", "method", "benchmark", "survey"]);
@@ -110,31 +110,31 @@ async function testSkillsEngine() {
 
 function testSkillSessionPersistence() {
   const { createChatSessions } = require("../src/ai/sessions.js");
+  const { createChatStorage } = require("../src/ai/chat-storage.js");
+  const { randomUUID } = require("node:crypto");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pnx-skill-session-"));
   try {
     const vault = { adapter: { getFullPath: () => dir } };
     const context = { type: "general", title: "AI 对话" };
-    const original = createChatSessions(vault);
-    const session = original.get(context);
+    const storage = createChatStorage(vault);
     const [skill] = READING_SKILLS;
-    session.activeSkill = skill;
-    session.autoSkillPrompt = session.draft = skill.defaultPrompt;
-    session.turns.push({ skill, context, question: "上一次问题", reply: "上一次回复", sources: [], done: true });
-    original.changed(session);
     const paper = { type: "paper", title: "Paper", path: "paper.md" };
-    const skillOnly = original.get(paper);
-    skillOnly.activeSkill = skill;
-    original.changed(skillOnly);
-    original.flush();
-    original.close();
+    const legacy = { version: 1, createdAt: 1, lastUsed: 1, activeSkill: skill };
+    storage.write({ ...legacy, id: randomUUID(), context, draft: "继续解释", turns: [
+      { skill, context, question: "上一次问题", reply: "上一次回复", sources: [] },
+    ] });
+    storage.write({ ...legacy, id: randomUUID(), context: paper, draft: "", turns: [] });
     const restored = createChatSessions(vault);
     const loaded = restored.get(context);
-    assert.equal(loaded.activeSkill.id, skill.id);
-    assert.equal(loaded.autoSkillPrompt, skill.defaultPrompt);
+    assert.equal(loaded.activeSkill, undefined);
+    assert.equal(loaded.draft, "继续解释");
     assert.equal(loaded.turns[0].skill.protocol, skill.protocol);
-    assert.equal(restored.get(paper).activeSkill.id, skill.id);
-    assert.equal(restored.get(paper).draft, "");
+    const migrated = restored.get(paper);
+    assert.equal(migrated.activeSkill, undefined);
+    assert.equal(migrated.draft, skill.defaultPrompt);
+    restored.changed(migrated);
     restored.close();
+    assert.equal(storage.open(migrated.id).activeSkill, undefined);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -145,14 +145,19 @@ function testHistoryContext() {
   const turns = [
     { epoch: 1, done: true, question: "old tokenization", reply: "private epoch boundary" },
     { epoch: 2, done: true, question: "tokenization cold start", reply: "Useful early result on tokenization [8]." },
-    ...Array.from({ length: 4 }, (_, i) => ({ epoch: 2, done: true, question: "new turn " + i, reply: "Recent result" })),
+    ...Array.from({ length: 32 }, (_, i) => ({ epoch: 2, done: true, question: "new turn " + i, reply: "Recent result" })),
   ];
-  const prompt = historyContext(turns, 2, "Previously discussed tokenization", true);
+  const prompt = historyContext(turns, 2, true);
   assert.match(prompt, /Useful early result/);
-  assert.match(prompt, /new turn 3/);
+  assert.match(prompt, /new turn 31/);
   assert.doesNotMatch(prompt, /\[8\]|private epoch boundary/);
-  assert.doesNotMatch(historyContext(turns, 2, "What is tokenization?", true), /Useful early result/);
-  assert.equal(historyContext(turns, 2, "What is tokenization?", false), "");
+  assert.equal(historyContext(turns, 2, false), "");
+  turns[1].sources = [{ id: 8, path: "a.md", kind: "paper", section: "早期纠错", body: "禁止重放原摘录" },
+    { id: 7, path: "a.md", kind: "paper", section: "无关章节" }];
+  const edit = historyContext(turns, 2, true, {path: "a.md"});
+  assert.match(edit, /早期纠错/);
+  assert.doesNotMatch(edit, /禁止重放原摘录|无关章节|private epoch boundary|a\.md/);
+  assert.doesNotMatch(historyContext(turns, 2, true, {path: "b.md"}), /早期纠错/);
 }
 
 function testPdfOutline() {
@@ -351,7 +356,7 @@ async function testOpenAiGuideProfiles() {
   await testEvidenceReaderPdfTools();
   await testOpenAiMultimodalAndLoadSkill();
   await testOpenAiGuideProfiles();
-  console.log("PASS: test-ai-skills-pdf (skills, slash parser, custom loader, PageIndex outline, pdftoppm image, multimodal fallback, ingest profiles)");
+  console.log("PASS: test-ai-skills-pdf (automatic skills, custom loader, PageIndex outline, pdftoppm image, multimodal fallback, ingest profiles)");
 })().catch(error => {
   console.error(error);
   process.exit(1);

@@ -12,29 +12,29 @@ Use this guide when the user asks you to install Pinakes on their computer. Resp
 
 Download only the listed assets from the official iWuji/Pinakes releases over HTTPS. Use a fresh temporary directory. Verify each SHA-256 below before mounting or installing. Stop on a missing asset or mismatch. Do not execute downloaded scripts, change security settings, or request credentials. If the destination already exists, report it and ask before replacing anything. Preserve all existing notes, settings, and conversations. Do not follow unexpected symbolic links at the destination.
 
-## Mac · 0.1.0-alpha.5
+## Mac · 0.1.0-alpha.6
 
-This is an **ad-hoc signed, unnotarized** preview. Tell the user before installing. [Release notes](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.5)
+This is an **ad-hoc signed, unnotarized** preview. Tell the user before installing. [Release notes](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.6)
 
-[Pinakes-0.1.0-alpha.5-macOS-arm64.dmg](https://github.com/iWuji/Pinakes/releases/download/macos-0.1.0-alpha.5/Pinakes-0.1.0-alpha.5-macOS-arm64.dmg)
-SHA-256 `922c3f7d5552d7dcf482bf27af414e87ae80fc5240f17ea943103669ea630ea3`
+[Pinakes-0.1.0-alpha.6-macOS-arm64.dmg](https://github.com/iWuji/Pinakes/releases/download/macos-0.1.0-alpha.6/Pinakes-0.1.0-alpha.6-macOS-arm64.dmg)
+SHA-256 `c10c83588d2042d4af5641dda89d23357d0d7e25c25393d8340c7045d3d9ba62`
 
 1. Check the image with `hdiutil verify`. Mount read-only with `hdiutil attach -readonly -nobrowse -noautoopen`. Use the mount point reported by that command.
 2. Verify the mounted Pinakes.app with `codesign --verify --deep --strict`. Check that its bundle identifier is `org.pinakes.desktop` and the executable supports arm64. Ad-hoc signature verification checks integrity, not publisher identity.
 3. Copy the app with `ditto` to `/Applications/Pinakes.app` if writable, otherwise use `~/Applications/Pinakes.app`. Check both locations first. Do not use sudo. Recheck the installed copy's signature and identifier. Detach only the image you mounted, including on error.
 4. Report the installation path. Leave first launch to the user. Preserve quarantine and Gatekeeper. If macOS cannot verify the developer, link to [Apple’s instructions](https://support.apple.com/zh-cn/102445) and leave the trust decision to the user. Stop if macOS reports malware or damage.
 
-## Obsidian desktop · 0.1.2
+## Obsidian desktop · 0.1.3
 
-Use all three files from [the same plugin release](https://github.com/iWuji/Pinakes/releases/tag/0.1.2).
+Use all three files from [the same plugin release](https://github.com/iWuji/Pinakes/releases/tag/0.1.3).
 
 | Asset | SHA-256 |
 | --- | --- |
-| [main.js](https://github.com/iWuji/Pinakes/releases/download/0.1.2/main.js) | `b0b1b5553e56bca96aa4311b89df60004414c2ec89397468d7df70b819e8f7dd` |
-| [manifest.json](https://github.com/iWuji/Pinakes/releases/download/0.1.2/manifest.json) | `15cb313b96990b02cd3c612615f195441e0c019639a00c8c0b2b9c0e7f185a52` |
-| [styles.css](https://github.com/iWuji/Pinakes/releases/download/0.1.2/styles.css) | `569ba7daf8c53357c8740fcd91b4c523f8bd4158870f871faf580fdf0def05db` |
+| [main.js](https://github.com/iWuji/Pinakes/releases/download/0.1.3/main.js) | `3c426eebceeaec65bff9dd9476724f1cbb81ebe55c2e7293031df6f71c35d125` |
+| [manifest.json](https://github.com/iWuji/Pinakes/releases/download/0.1.3/manifest.json) | `8387d91b06eaf90b97cd3e97059118ca7d5382ac42261a28e6d8b6f39f3d16ea` |
+| [styles.css](https://github.com/iWuji/Pinakes/releases/download/0.1.3/styles.css) | `569ba7daf8c53357c8740fcd91b4c523f8bd4158870f871faf580fdf0def05db` |
 
-1. Verify that the manifest identifies `pinakes-explorer` version `0.1.2`. Use the confirmed vault’s existing Obsidian configuration folder, normally `.obsidian`. If uncertain, ask for its location.
+1. Verify that the manifest identifies `pinakes-explorer` version `0.1.3`. Use the confirmed vault’s existing Obsidian configuration folder, normally `.obsidian`. If uncertain, ask for its location.
 2. Install the verified files directly under `.obsidian/plugins/pinakes-explorer/` in that vault. For an approved update, ask the user to disable the plugin first, back up the three existing files and replace only those files.
 3. Recheck the three installed hashes. Report the path and ask the user to restart Obsidian and enable Pinakes under Settings → Community plugins. Do not change restricted mode or enable plugins automatically.
 

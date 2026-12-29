@@ -95,7 +95,8 @@ READING_RE = re.compile(r"^[^\s\[\]|#]{1,12}$")
 IMPORTANCE_MIN, IMPORTANCE_MAX = 1, 5
 # ideas/ 下的进度档(与论文的 reading 分开:论文是"读到哪了",想法是"做到哪了")。
 # 依据见 wiki/AGENTS.md §3.5:Stage-Gate 的 go/kill 闸门 → 除推进档还要有出口档。
-IDEA_STAGES = {"待做", "在做", "已成稿", "已投稿", "已发表", "废弃"}
+IDEA_STAGES = {"待探索", "调研中", "方案设计", "实验中", "结果分析", "写作中", "已投稿", "已发表", "暂停", "废弃",
+               "待做", "在做", "已成稿"}
 # 论文库里唯一的非方向分区(todolist):它和方向互斥 —— 可以当主方向(整体放进去),
 # 但绝不能出现在另一篇论文的 `sub_directions` 里。
 UNFILED_DIR = "_unfiled"
@@ -495,7 +496,7 @@ def lint(root: Path) -> list[dict]:
                     stage = str(meta_idea.get("stage") or "").strip()
                     if not stage:
                         issues.append({"level": "warn", "category": "stage-missing",
-                                       "file": str(rel), "message": "想法笔记缺 `stage`(待做/在做/已成稿/已投稿/已发表/废弃)"})
+                                       "file": str(rel), "message": "想法笔记缺 `stage`"})
                     elif stage not in IDEA_STAGES:
                         issues.append({"level": "warn", "category": "stage-unknown",
                                        "file": str(rel), "message": f"`stage` 取值 `{stage}` 不在档位里:{'/'.join(sorted(IDEA_STAGES))}"})
@@ -531,7 +532,11 @@ def lint(root: Path) -> list[dict]:
                 target = target[1:-1]
             if target.startswith(("http://", "https://", "mailto:")):
                 continue
-            dest = (path.parent / target).resolve()
+            if target.startswith(("file:///", "file://localhost/")):
+                local_path = urllib.parse.unquote(urllib.parse.urlsplit(target).path)
+                dest = Path(local_path).resolve()
+            else:
+                dest = (path.parent / target).resolve()
             # Same case trap as the PDF check: on macOS `exists()` says yes to a link
             # whose case drifted, and the break only shows up on GitHub. Confirm the
             # final component against its parent's real listing.
@@ -550,7 +555,7 @@ def lint(root: Path) -> list[dict]:
             issues.append({
                 "level": "warn", "category": "field-promotable", "file": "_schema",
                 "message": f"字段 `{field}` 已在 {uses} 篇里使用但未注册 —— "
-                           f"可以晋升为 facet（installer/seed/_schema/fields.yml）"})
+                           f"可以晋升为 facet（wiki/_schema/fields.yml）"})
 
     return issues
 

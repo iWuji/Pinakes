@@ -1,10 +1,9 @@
 "use strict";
 
-const { randomUUID, createHash } = require("crypto");
-const sha256 = text => createHash("sha256").update(String(text || "")).digest("hex");
+const {stateOf, difference, localDay} = require("./paper-activity");
+const { randomUUID } = require("crypto");
+const { mergeDesktop, intakeHistory, reconcile } = require("./intake-history");
 const TYPES = ["added", "status", "edited"];
-const pad = number => String(number).padStart(2, "0");
-function localDay(date = new Date()) { return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`; }
 function dayDate(day) { const [year, month, date] = day.split("-").map(Number); return new Date(year, month - 1, date, 12); }
 function shiftDay(day, offset) { const date = dayDate(day); date.setDate(date.getDate() + offset); return localDay(date); }
 const total = day => TYPES.reduce((sum, type) => sum + (day?.[type] || 0), 0);
@@ -77,33 +76,16 @@ function activityCalendar(data, now = new Date()) {
     startedOn: data.startedOn };
 }
 
-function comparableBody(text) {
-  // Auto-updated attachment/navigation paths are not note-writing activity.
-  return String(text).replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)?/, "")
-    .replace(/^> \[!note\][^\r\n]*原文 PDF[^\r\n]*(?:\r?\n)?/gm, "")
-    .replace(/^##[ \t]+路径[ \t]*\r?\n[\s\S]*?(?=^##[ \t]|$(?![\s\S]))/gm, "")
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/\[([^\]]*)\]\((?:<[^>]*>|[^)]*)\)/g, "$1")
-    .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, path, label) => label || path.split("/").pop())
-    .replace(/\r\n/g, "\n").trim();
-}
-
 /** Local successful actions only. Opening a paper does not change this ledger. */
 function createActivityLog({ vault, schema, model, now = () => new Date(), onChange = () => {}, onError = () => {} }) {
   const path = `${vault.configDir || ".obsidian"}/plugins/pinakes-explorer/activity.json`;
-  let data = null, initialized = null, queue = Promise.resolve(), stopped = false;
+  const changes = require("./footprint").changeQueue();
+  let native, debounce, readyView, data = null, initialized = null, queue = Promise.resolve(), stopped = false;
   const known = new Map(), suppressed = new Map(), timers = new Map(), knownIds = new Set();
   let schemaCache = null, skipDirs = new Set();
   const collectionStartedAt = now().getTime();
   const serial = task => { const result = queue.then(task); queue = result.catch(() => {}); return result; };
   const isSkippedPath = filePath => filePath.split("/").some(seg => skipDirs.has(seg));
-  const stateOf = (text, fm = model.parseFrontmatter(text)) => {
-    const metadata = JSON.stringify({ title: fm.title || "", summary: fm.summary || "", year: fm.year || "",
-      tags: [...fm.tags || []].sort(), authors: fm.authors || [],
-      relations: ["extends", "uses", "competes", "contradicts"].map(key => fm[key] || "") });
-    return { reading: fm.reading || "未读", importance: fm.importance ?? null,
-      body: sha256(comparableBody(text)), metadata: sha256(metadata) };
-  };
   const inspectPaper = (file, text) => {
     if (file?.extension !== "md" || isSkippedPath(file.path)) return null;
     const fm = model.parseFrontmatter(text);
@@ -156,6 +138,13 @@ function createActivityLog({ vault, schema, model, now = () => new Date(), onCha
       }
       knownIds.clear();
       for (const day of Object.values(data.days)) for (const id of day.ids || []) knownIds.add(id);
+      const root = vault.adapter.getBasePath?.();
+      if (root && require("fs").existsSync(require("path").join(root, "papers"))) {
+        if (!(await vault.adapter.exists(path))) await persist();
+        const tracker = require("./footprint").tracker(require("fs").realpathSync(root), {configDir:vault.configDir, schema:schemaCache, now});
+        try { await tracker.scan(data); native = tracker; return; }
+        catch (error) { onError(error); }
+      }
       // First scan seeds state only: never invent activity from existing notes or file timestamps.
       const files = vault.getMarkdownFiles().filter(file => !isSkippedPath(file.path));
       const BATCH = 32;
@@ -165,7 +154,7 @@ function createActivityLog({ vault, schema, model, now = () => new Date(), onCha
           try { text = await vault.cachedRead(file); }
           catch (error) { if (!vault.getAbstractFileByPath(file.path)) return; throw error; }
           const fm = inspectPaper(file, text);
-          if (fm) known.set(file.path, stateOf(text, fm));
+          if (fm) known.set(file.path, stateOf(text, fm, file.path));
         }));
       }
       if (!(await vault.adapter.exists(path))) await persist();
@@ -185,10 +174,30 @@ function createActivityLog({ vault, schema, model, now = () => new Date(), onCha
     await persist(); onChange(); return true;
   }
   async function record(type, id = randomUUID(), date = now()) {
-    await init(); return serial(() => append(type, id, date));
+    await init();
+    if (native && type === "added" && id.startsWith("import:")) {
+      changed(); return true;
+    }
+    return serial(() => append(type, id, date));
+  }
+  function refresh() {
+    clearTimeout(debounce);
+    debounce = null;
+    return serial(async () => {
+      if (stopped) return;
+      readyView = (await native.scan(data, changes.take())).view;
+      try { onChange(); } finally { queueMicrotask(() => { readyView = null; }); }
+    });
+  }
+  function changed(id) {
+    changes.add(id);
+    if (stopped) return;
+    clearTimeout(debounce);
+    debounce = setTimeout(() => refresh().catch(onError), 800);
   }
   async function observe(file, created = false, date = now()) {
     await init();
+    if (native) { changes.add(file?.path); return refresh(); }
     return serial(async () => {
       if (stopped || !file || suppressed.has(file.path)) return;
       const current = vault.getAbstractFileByPath(file.path);
@@ -196,27 +205,28 @@ function createActivityLog({ vault, schema, model, now = () => new Date(), onCha
       const text = await vault.read(current);
       const fm = inspectPaper(current, text);
       if (!fm) { known.delete(file.path); return; }
-      const state = stateOf(text, fm), before = known.get(file.path);
+      const state = stateOf(text, fm, file.path), before = known.get(file.path);
       known.set(file.path, state);
       if (!before) {
         // Obsidian may emit create while discovering existing vault files at startup.
         const createdAt = current.stat?.ctime;
-        if (created && (!Number.isFinite(createdAt) || createdAt >= collectionStartedAt)) await append("added", randomUUID(), date);
+        if (created && (!Number.isFinite(createdAt) || createdAt >= collectionStartedAt)) await append("added", state.key, date);
         return;
       }
       // One saved operation counts once; reading/importance is the status category.
-      if (state.reading !== before.reading || state.importance !== before.importance) await append("status", randomUUID(), date);
-      else if (state.body !== before.body || state.metadata !== before.metadata) await append("edited", randomUUID(), date);
+      const change = difference(before, state);
+      if (change) await append(change, randomUUID(), date);
     });
   }
   async function sync(notePath) {
     await init();
+    if (native) return changed(notePath);
     return serial(async () => {
       const file = vault.getAbstractFileByPath(notePath);
       if (!file) { known.delete(notePath); return; }
       const text = await vault.read(file);
       const fm = inspectPaper(file, text);
-      if (fm) known.set(notePath, stateOf(text, fm));
+      if (fm) known.set(notePath, stateOf(text, fm, file.path));
     });
   }
   async function guard(notePaths) {
@@ -233,7 +243,11 @@ function createActivityLog({ vault, schema, model, now = () => new Date(), onCha
     };
   }
   function schedule(file, created = false) {
-    if (stopped || !file || file.extension !== "md" || suppressed.has(file.path)) return;
+    if (stopped) return;
+    if (native && !file?.path) return changed();
+    if (!file || file.extension !== "md" || suppressed.has(file.path)) return;
+    if (native) { if (file.path === "log.md" || file.path.startsWith("papers/")) changed(file.path); return; }
+    if (file.path === "log.md") { onChange(); return; }
     const previous = timers.get(file.path);
     if (previous) clearTimeout(previous.timer);
     const path = file.path;
@@ -245,22 +259,45 @@ function createActivityLog({ vault, schema, model, now = () => new Date(), onCha
     timers.set(path, entry);
   }
   function rename(file, oldPath) {
+    if (native) { changes.add(oldPath); return changed(file?.path); }
     if (timers.has(oldPath)) { clearTimeout(timers.get(oldPath).timer); timers.delete(oldPath); }
     for (const path of [...known.keys()]) {
       if (path === oldPath || path.startsWith(oldPath + "/")) { known.set(file.path + path.slice(oldPath.length), known.get(path)); known.delete(path); }
     }
   }
   function remove(file) {
+    if (native) return changed(file?.path);
     for (const path of [...known.keys()]) if (path === file.path || path.startsWith(file.path + "/")) known.delete(path);
     for (const path of [...timers.keys()]) if (path === file.path || path.startsWith(file.path + "/")) { clearTimeout(timers.get(path).timer); timers.delete(path); }
   }
-  async function snapshot() { await init(); await queue; return JSON.parse(JSON.stringify(data)); }
+  async function snapshot() {
+    if (readyView) return JSON.parse(JSON.stringify(readyView));
+    await init(); await queue;
+    if (native) return (await native.scan(data)).view;
+    const view = JSON.parse(JSON.stringify(data));
+    const log = vault.getAbstractFileByPath("log.md");
+    const today = localDay(now());
+    let history = new Map();
+    if (log && !(log.stat?.size > 8 * 1024 ** 2)) {
+      try { history = intakeHistory(await vault.cachedRead(log), Array.from(known.values(), s => s.key), today); }
+      catch (error) { onError(error); }
+    }
+    const desktop = path + ".desktop";
+    try {
+      if (await vault.adapter.exists(desktop)) mergeDesktop(history, await vault.adapter.read(desktop), today);
+    } catch (error) { onError(error); }
+    reconcile(view.days, history);
+    for (const date of history.values()) if (date < view.startedOn) view.startedOn = date;
+    return view;
+  }
   async function flush() {
+    if (native) { clearTimeout(debounce); debounce = null; await queue; return; }
     const pending = [...timers.values()]; timers.clear();
     for (const entry of pending) { clearTimeout(entry.timer); await observe(entry.file, entry.created, entry.date); }
     await init(); return serial(persist);
   }
   function dispose() {
+    clearTimeout(debounce);
     // Finish already queued saves; capture pending note edits before disabling event collection.
     const pending = [...timers.values()]; timers.clear();
     for (const entry of pending) clearTimeout(entry.timer);
@@ -271,7 +308,8 @@ function createActivityLog({ vault, schema, model, now = () => new Date(), onCha
       knownIds.clear();
     })();
   }
-  return { init, record, observe, schedule, guard, sync, rename, remove, snapshot, flush, dispose };
+  function recheck() { if (native && debounce) refresh().catch(onError); }
+  return { init, record, observe, schedule, guard, sync, rename, remove, snapshot, flush, dispose, recheck };
 }
 
 module.exports = { createActivityLog, activityCalendar, activityLevel, localDay, shiftDay, total, mergeActivityHistory };

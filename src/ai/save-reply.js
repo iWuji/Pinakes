@@ -1,6 +1,8 @@
 "use strict";
 
 const { markdownHeadings } = require("../markdown-headings.js");
+const { parseFrontmatter } = require("../core/frontmatter.js");
+const { appendProjectProgress, researchSections, replaceResearchSection, nextStepFormat, changeNextTasks } = require("../research-content.js");
 const { citationIds } = require("./chat-markdown.js");
 
 async function resolveAiCitation(vault, source) {
@@ -22,7 +24,7 @@ async function citedReply(vault, turn) {
   const valid = new Map();
   const invalid = [];
   for (const id of ids) {
-    const source = turn.sources.find(item => item.id === id);
+    const source = turn.sources?.find(item => item.id === id);
     const ref = await resolveAiCitation(vault, source);
     if (ref) valid.set(id, `- [${id}] [[${ref.file.path}${ref.location}]]`);
     else invalid.push(id);
@@ -70,22 +72,47 @@ function appendAiReply(original, target, addition) {
     (offset === original.length ? "" : eol + original.slice(offset));
 }
 
+// Preserve the discussion as an attributed excerpt, never as a measured result.
+function recordDiscussion(text, addition, task) {
+  const fm = parseFrontmatter(text);
+  if (fm.archived || (fm.kind && fm.kind !== "idea")) throw new Error("请打开未归档的研究想法。");
+  const { next, progress } = researchSections(text, ["next", "progress"]);
+  if (progress?.ambiguous) throw new Error("有多个进展记录小节，请在原笔记中确认。");
+  if (task) {
+    if (next?.text && nextStepFormat(next).type !== "tasks")
+      throw new Error("原有下一步包含手写内容。请留空实验栏，仅保存讨论。");
+    const updated = changeNextTasks(next, { type: "add", label: task });
+    text = replaceResearchSection(text, "next", next?.text || "", updated);
+  }
+  return appendProjectProgress(text, addition.replace(/^> ?/gm, ""));
+}
+
 function openSaveAiReply(plugin, turn, { Modal, Notice, styleModal }, service) {
   const file = plugin.app.vault.getAbstractFileByPath(turn.context.path);
   if (!file) throw new Error("无法保存，原笔记已移动或删除。");
   const modal = new Modal(plugin.app);
   styleModal(modal);
-  modal.setTitle("保存回复");
+  const { type, path } = turn.context;
+  const progress = type === "idea";
+  const topic = type === "topic";
+  modal.setTitle(progress ? "记入研究进展" : topic ? "转为研究想法" : "保存回复");
   modal.onOpen = () => {
     const root = modal.contentEl;
     const direction = turn.context.type === "direction";
     root.createEl("p", { text: turn.context.title });
     const destination = root.createEl("select", { attr: { "aria-label": "插入位置" } });
-    const locations = direction ? ["方向综述", "新建研究想法"] : ["论文细节", "整体综述", "阅读随记", "新建研究想法"];
+    const locations = {
+      idea: ["进展记录"],
+      topic: ["新建研究想法"],
+      direction: ["方向综述", "新建研究想法"],
+    }[type] || ["论文细节", "整体综述", "阅读随记", "新建研究想法"];
     for (const label of locations) destination.createEl("option", { text: label, attr: { value: label } });
     destination.value = locations[0];
     const title = root.createEl("input", { attr: { "aria-label": "想法标题", placeholder: "想法标题", type: "text" } });
-    title.hide();
+    if (locations.length === 1) destination.hide();
+    title.toggle(topic);
+    const task = root.createEl("input", { attr: { "aria-label": "下一步实验", placeholder: "下一步实验（可选）", type: "text" } });
+    task.toggle(topic || progress);
     const preview = root.createEl("pre", { cls: "pnx-ai-save-preview" });
     preview.hide();
     const status = root.createEl("p", { attr: { role: "status" } });
@@ -94,40 +121,57 @@ function openSaveAiReply(plugin, turn, { Modal, Notice, styleModal }, service) {
     const save = actions.createEl("button", { text: "保存", cls: "mod-cta", attr: { type: "button" } });
     save.disabled = true;
     let plan = null;
-    const invalidate = () => { plan = null; save.disabled = true; preview.hide(); };
-    destination.addEventListener("change", () => { title.toggle(destination.value === "新建研究想法"); invalidate(); });
+    let revision = 0;
+    const invalidate = () => { revision++; plan = null; save.disabled = true; preview.hide(); status.setText(""); };
+    destination.addEventListener("change", () => {
+      const creating = destination.value === "新建研究想法";
+      title.toggle(creating);
+      task.toggle(progress || creating);
+      invalidate();
+    });
     title.addEventListener("input", invalidate);
+    task.addEventListener("input", invalidate);
     prepare.addEventListener("click", async () => {
+      invalidate();
+      const version = revision;
       try {
         const target = destination.value;
         const idea = target === "新建研究想法";
         if (idea && !title.value.trim()) throw new Error("请填写想法标题。");
         const current = idea ? null : await plugin.app.vault.read(file);
         const { addition, invalid } = await citedReply(plugin.app.vault, turn);
-        if (!idea) appendAiReply(current, target, addition);
-        if (destination.value !== target) return;
-        plan = { target, original: current, name: title.value.trim(), idea, addition };
-        preview.setText((idea ? "新建想法 " + plan.name : "追加到「" + target + "」") + "\n\n" + addition);
+        if (revision !== version) return;
+        const step = idea || progress ? task.value.trim() : "";
+        const next = idea ? null : progress ? recordDiscussion(current, addition, step) : appendAiReply(current, target, addition);
+        const link = idea && (direction || topic) && !/[#|\[\]\r\n]/.test(path) ? "来自 [[" + path + "]]\n\n" : "";
+        plan = { original: current, name: title.value.trim(), idea, addition, step, next, link };
+        preview.setText((idea ? "新建想法 " + plan.name : "追加到「" + target + "」") +
+          (step ? "\n- [ ] " + step : "") + "\n\n" + link + addition);
         preview.show();
         save.disabled = false;
         const warning = turn.audit?.flatMap(item => item.numbers) || [];
         status.setText([invalid.length && "无法验证的引用：" + invalid.map(id => `[${id}]`).join("、"),
           warning.length && "引用摘录中未匹配的数字：" + [...new Set(warning)].join("、")].filter(Boolean).join("\n"));
-      } catch (error) { status.setText(error.message); }
+      } catch (error) { if (revision === version) status.setText(error.message); }
     });
     save.addEventListener("click", async () => {
       if (!plan || save.disabled) return;
       const current = plan;
-      save.disabled = true;
+      save.disabled = prepare.disabled = title.disabled = task.disabled = destination.disabled = true;
+      let created;
       try {
         const { addition } = await citedReply(plugin.app.vault, turn);
         if (addition !== current.addition) throw new Error("引用资料已变更，请重新预览。");
+        if (file.path !== path || plugin.app.vault.getAbstractFileByPath(path) !== file)
+          throw new Error("原笔记已移动或删除。");
         if (current.idea) {
-          await service.createResearchNote("idea", current.name, { paperPaths: direction ? [] : [file.path], readingNotes: addition });
+          created = await service.createResearchNote("idea", current.name, {
+            paperPaths: direction || topic ? [] : [file.path], readingNotes: current.link + addition, firstTask: current.step,
+          });
         } else {
           await plugin.app.vault.process(file, text => {
             if (text !== current.original) throw new Error("笔记已修改，请重新预览。");
-            return appendAiReply(text, current.target, addition);
+            return current.next;
           });
         }
         save.setText("✓ 已保存");
@@ -136,8 +180,17 @@ function openSaveAiReply(plugin, turn, { Modal, Notice, styleModal }, service) {
           try { await save.animate?.([{ opacity: 0.65 }, { opacity: 1 }], { duration: 150 }).finished; } catch (_) {}
         }
         modal.close();
-        new Notice("已保存 AI 对话摘录。");
-      } catch (error) { status.setText(error.message); invalidate(); }
+        new Notice(created ? "已创建研究想法。" : progress ? "已记入研究进展。" : "已保存 AI 对话摘录。");
+      } catch (error) {
+        invalidate();
+        prepare.disabled = title.disabled = task.disabled = destination.disabled = false;
+        status.setText(error.message);
+        return;
+      }
+      if (created) {
+        try { await plugin.activateLibrary("idea", { scope: created }); }
+        catch (error) { new Notice("想法已保存，打开失败：" + error.message); }
+      }
     });
   };
   modal.open();

@@ -13,7 +13,7 @@ function openChatSkills({ Modal, styleModal, setIcon }, handlers) {
       modal.setTitle("管理技能");
       root.empty();
       const toolbar = root.createDiv({ cls: "pnx-skills-toolbar" });
-      const search = toolbar.createEl("input", { type: "search", placeholder: "搜索技能或 / 命令", attr: { "aria-label": "搜索技能" } });
+      const search = toolbar.createEl("input", { type: "search", placeholder: "搜索技能", attr: { "aria-label": "搜索技能" } });
       toolbar.createEl("button", { text: "新建" }).addEventListener("click", () => edit());
       const list = root.createDiv({ cls: "pnx-skills-list" });
       const render = () => {
@@ -43,10 +43,6 @@ function openChatSkills({ Modal, styleModal, setIcon }, handlers) {
               handlers.editFile(skill.sourcePath);
             });
             else actions.createEl("button", { text: "复制为自定义" }).addEventListener("click", () => edit(skill));
-            row.createEl("button", { cls: "pnx-skills-use", text: "使用", attr: { "aria-label": `使用 ${skill.name}` } }).addEventListener("click", () => {
-              modal.close();
-              handlers.select(skill);
-            });
           }
         }
       };
@@ -66,7 +62,7 @@ function openChatSkills({ Modal, styleModal, setIcon }, handlers) {
         return input;
       };
       const name = field("名称", "input", seed ? seed.name + "（自定义）" : "", "例如 论文复现检查");
-      const id = field("斜杠命令", "input", seed ? seed.id + "-custom" : "", "例如 reproduce");
+      const id = field("技能 ID", "input", seed ? seed.id + "-custom" : "", "例如 reproduce");
       const aliases = field("别名", "input", "", "多个别名用逗号分开");
       const protocol = field("技能指令", "textarea", seed?.protocol, "描述分析步骤和输出结构");
       protocol.setAttribute("rows", "6");

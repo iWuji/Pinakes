@@ -202,6 +202,7 @@ test('A 500-paper refresh rereads changed Markdown and graph perspectives preser
   assert.ok(structure.edges.some(edge => edge.type === 'hier'));
   const view = graphPerspective(state.index, graph, 'relations', ['extends']);
   assert.deepEqual(view.edges.map(edge => edge.type), ['extends']);
+  assert.equal(view.omitted, view.paperCount - view.nodes.length);
   const timeline = graphPerspective(state.index, graph, 'timeline', ['extends']);
   assert.equal(timeline.nodes.length, 26);
   assert.ok(timeline.omitted > 0);
@@ -261,19 +262,72 @@ test('Standalone empty-vault Home opens all four native content pages and can cr
   assert.ok(reader.file.path.includes('imported')); await click(reader, '已读'); await reader.close();
   assert.equal(queue.list.children[0].tag, 'div', 'Read papers leave the active reading queue');
   await click(home, '专题研究'); const topic = f.app.workspace.activeLeaf.view;
-  await click(topic, '新建专题'); const modal = openedModals.at(-1);
-  modal.contentEl.querySelectorAll('input')[0].value = '研究问题';
-  await click(modal, '创建');
-  assert.equal(modal.nativeClosed, true); assert.ok(f.app.openedFile.path.includes('【Deep Research】'));
+  const enter = { key: 'Enter', preventDefault() {}, stopPropagation() {} };
+  await click(topic, '新建专题');
+  topic.researchCreate.querySelector('input').value = '研究问题';
+  await topic.researchCreate.querySelector('input').events.keydown(enter);
+  assert.ok(topic.filters.scope.includes('【Deep Research】'));
   assert.equal(topic.visibleEntries[0].title, '研究问题');
-  await click(home, '研究想法'); const idea = f.app.workspace.activeLeaf.view;
-  await click(idea, '记录想法'); const ideaModal = openedModals.at(-1);
-  ideaModal.contentEl.querySelectorAll('input')[0].value = '新的方案';
-  await click(ideaModal, '创建');
-  assert.ok(f.app.openedFile.path.includes('【idea】')); assert.equal(model.parseFrontmatter(f.contents.get(f.app.openedFile.path)).stage, '待做');
+  await topic.refresh();
+  const question = topic.list.querySelectorAll('textarea')[0];
+  question.value = '能否保留长序列中的关键行为？';
+  question.events.input();
+  await topic.refresh();
+  assert.equal(topic.list.querySelectorAll('textarea')[0].value, '能否保留长序列中的关键行为？');
+  await click({ contentEl: topic.list }, '保存');
+  assert.match(f.contents.get(topic.filters.scope), /## 研究问题\n\n能否保留长序列中的关键行为？/);
+  assert.equal(topic.scopeHeader.visible, false);
+
+  const idea = await f.plugin.activateLibrary('idea');
+  await click(idea, '记录想法');
+  idea.researchCreate.querySelector('input').value = '新的方案';
+  await idea.researchCreate.querySelector('input').events.keydown(enter);
+  assert.ok(idea.filters.scope.includes('【idea】'));
+  assert.equal(model.parseFrontmatter(f.contents.get(idea.filters.scope)).stage, '待探索');
+  assert.equal(idea.add.visible, false);
   assert.equal(idea.visibleEntries[0].title, '新的方案');
+  const parent = idea.filters.scope;
+  await clickMenu({ contentEl: idea.list }, '想法操作', '新建子文档');
+  const field = idea.list.querySelector('.pnx-name-inline');
+  field.value = '子文档';
+  await field.events.keydown(enter);
+  assert.equal(idea.research.directChildren(parent)[0].path, idea.filters.scope);
   assert.equal(f.leaves.filter(l => l.type === 'pinakes-explorer-view').length, 0);
 });
+test('Empty home opens a fresh AI conversation only on submit and restores search for a real direction', async () => {
+  const f = fixture(true);
+  await f.plugin.onload();
+  const home = await f.plugin.activateHome();
+  assert.equal(home.searchForm.visible, false);
+  const chat = await f.plugin.revealAiChat();
+  const previous = chat.session;
+  previous.draft = chat.input.value = '未发出的草稿';
+  previous.attachments.push({ path: source });
+  previous.fullAccess = true;
+  chat.pinned = true;
+  const sent = [];
+  chat.submit = async () => { sent.push(chat.input.value); };
+  const input = home.firstQuestion;
+  const submit = () => input.parentElement.events.submit({ preventDefault() {} });
+  await submit();
+  assert.deepEqual(sent, []);
+  input.value = '如何入门数据分析？';
+  await home.refresh();
+  assert.equal(home.firstQuestion, input);
+  await submit();
+  assert.deepEqual(sent, ['如何入门数据分析？']);
+  assert.equal(input.value, '');
+  assert.notEqual(chat.session, previous);
+  assert.equal(previous.draft, '未发出的草稿');
+  assert.equal(chat.pinned, false);
+  assert.deepEqual(chat.session.attachments, []);
+  assert.ok(!chat.session.fullAccess);
+  await createService(f).createPaperClassification({ domain: '数据分析', direction: '召回' });
+  await home.refresh();
+  assert.equal(home.searchForm.visible, true);
+  home.onClose();
+});
+
 test('Home shows all domains and preserves independent expansion across refresh', async () => {
   const f = fixture(true);
   await f.plugin.onload();
@@ -389,6 +443,11 @@ test('Home opens both research forms directly and opens each created note', asyn
 test('Import dialog retains its form on async failure and closes only after a successful result', async () => {
   const f = await ready(); await f.plugin.onload(); const home = await f.plugin.activateHome();
   await click(home, '新建论文'); const modal = openedModals.at(-1);
+  const form = modal.contentEl.querySelector('.pnx-add-form');
+  assert.equal(form.visible, false);
+  await click(modal, '添加论文');
+  assert.equal(form.visible, true);
+  assert.match(textOf(modal.contentEl), /请填写论文标题/);
   const inputs = modal.contentEl.querySelectorAll('input');
   inputs.find(i => i.getAttribute('aria-label') === '年份').value = '2026';
   inputs.find(i => i.getAttribute('aria-label') === '文件名').value = 'dialog';
@@ -462,7 +521,7 @@ test('Topic and idea list actions preserve attachments, verify backups and guard
     assert.ok(f.contents.get(path).endsWith(body));
     if (kind === 'idea') assert.equal(view.entries[0].fm.stage, '在做');
     await click({ contentEl: view.list }, "Lab's idea");
-    await click({ contentEl: view.list }, '批注');
+    await clickMenu({ contentEl: view.list }, trigger, '批注');
     const card = openedModals.at(-1);
     await card.opened;
     const status = kind === 'idea' ? '已成稿' : '调研中';
@@ -542,17 +601,17 @@ test('Research lists display legacy notes and package names without their storag
   const view = await f.plugin.activateLibrary('topic');
   assert.equal(view.visibleEntries[0].title, '语义编码：码本设计');
   assert.equal(view.visibleEntries[0].direction, '');
-  assert.equal(view.filterControl.visible, false);
-  assert.equal(view.selects.sort.visible, false);
+  assert.equal(view.filterControl.visible, true);
+  assert.ok(view.filterControl.contains(view.selects.sort));
   await click({ contentEl: view.list }, '语义编码：码本设计');
-  await click({ contentEl: view.list }, '打开原文');
+  await clickMenu({ contentEl: view.list }, '专题操作', '打开原文');
   assert.equal(f.app.openedFile.path, topicPath);
   await f.plugin.activateLibrary('idea', { q: 'SamplePlan' });
   const matchedIdea = view.visibleEntries.find(e => e.title === '离线验证【第一轮】');
   assert.ok(matchedIdea);
   assert.equal(matchedIdea.direction, 'SamplePlan');
   await click({ contentEl: view.list }, '离线验证【第一轮】');
-  await click({ contentEl: view.list }, '打开原文');
+  await clickMenu({ contentEl: view.list }, '想法操作', '打开原文');
   assert.equal(f.app.openedFile.path, ideaPath);
   assert.equal(f.contents.get(ideaPath), ideaText);
 });
@@ -1306,7 +1365,7 @@ test('Paper AI tasks report review differences and research notes retain only in
   assert.equal(f.contents.get(topic).split(source.slice(0, -3)).length, 2);
 });
 
-test('Chat skills preserve a typed draft and survive the PDF authorization preview and retry', async () => {
+test('Automatic chat skills respect PDF authorization and preserve the draft after a failed send', async () => {
   const f = await ready();
   await f.plugin.onload();
   const sent = [];
@@ -1317,50 +1376,141 @@ test('Chat skills preserve a typed draft and survive the PDF authorization previ
   f.plugin.readAiFullPdf = () => assert.fail('Declining authorization must not read the PDF');
   let shouldFail = true;
   f.plugin.createAiClient = () => ({ close() {}, interrupt() {}, listModels: async () => ({ models: [] }),
-    ask: async prompt => {
+    ask: async (prompt, _update, options) => {
       sent.push(prompt);
       if (shouldFail) { shouldFail = false; throw new Error('mock connection failure'); }
+      const review = options.onTool('load_skill', { skill: 'review' });
+      assert.match(review.note, /未授权 PDF 全文/);
       return { text: '已核对消融。' };
     },
   });
   const chat = await f.plugin.revealAiChat();
   chat.pinned = true;
   chat.setContext({ type: 'paper', path: source, title: 'a' }, true);
-  chat.input.value = '重点看消融';
+  const question = '通读整篇论文，重点审查消融实验';
+  chat.input.value = question;
   chat.input.events.input();
-  await click(chat, '聊天技能');
+  assert.equal(chat.skillButton, undefined);
+  await chat.openSkillManager();
   assert.equal(chat.slashMenu.visible, false);
-  await click(openedModals.at(-1), '使用 论文评审');
-  assert.equal(chat.input.value, '重点看消融');
-  assert.equal(chat.session.activeSkill.id, 'review');
+  const skills = openedModals.at(-1);
+  assert.match(textOf(skills.contentEl), /论文评审/);
+  assert.match(textOf(skills.contentEl), /\/review/);
+  await skills.close();
+  assert.equal(chat.input.value, question);
   await click(chat, '发送');
   const preview = openedModals.at(-1);
-  assert.match(textOf(preview.contentEl), /本轮技能 · 论文评审/);
   assert.equal(sent.length, 0);
   await click(preview, '仅用当前资料');
-  assert.equal(chat.input.value, '重点看消融');
-  assert.equal(chat.session.activeSkill.id, 'review');
-  assert.match(sent[0], /当前启用阅读技能「论文评审」/);
+  assert.equal(chat.input.value, question);
+  assert.match(sent[0], /"id":"review"/);
   await click(chat, '发送');
   await click(openedModals.at(-1), '仅用当前资料');
   assert.equal(chat.session.turns.at(-1).skill.id, 'review');
-  assert.equal(chat.session.activeSkill, null);
   assert.equal(chat.input.value, '');
-  assert.match(sent[1], /当前启用阅读技能「论文评审」/);
-
-  chat.activateSkill(chat.skills.find(skill => skill.id === 'skim'));
-  chat.activateSkill(chat.skills.find(skill => skill.id === 'deep'));
-  assert.equal(chat.input.value, '');
-  assert.equal(chat.send.disabled, false);
-  await click(chat, '移除技能 深度精读');
-  assert.equal(chat.input.value, '');
-  chat.input.value = '/不存在';
-  chat.input.events.input();
-  await click(chat, '发送');
-  assert.equal(sent.length, 2);
+  assert.match(sent[1], /"id":"review"/);
 });
 
-test('Composer aliases, references, and skill-only sends share the same draft flow', async () => {
+test('PDF annotation command previews verified sentences, writes once and preserves manual changes on undo', async () => {
+  const f = await ready();
+  await f.plugin.onload();
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pinakes-ai-mark-'));
+  const pdfPath = 'papers/test/source.pdf';
+  await f.app.vault.createBinary(pdfPath, Buffer.from('PDF fixture'));
+  const store = f.plugin.annotationStore = require('../src/pdf-annotations').createAnnotationStore({
+    adapter: {getFullPath: name => path.join(dir, name)}
+  });
+  let refreshes = 0, requests = 0;
+  f.plugin.refreshAnnotations = () => { refreshes++; };
+  f.plugin.aiConnectionVersion = async () => 1;
+  f.plugin.annotationText = async () => ({ fingerprint: 'v1', candidates: [1,2].map(page => ({
+    page, quote: 'We keep the original model frozen during training ' + page + '.',
+    rects: [{x:.1,y:.1,w:.3,h:.05}]
+  })) });
+  f.plugin.createAiClient = opts => ({ close() {}, listModels: async () => ({ models: [] }),
+    ask: async prompt => {
+      requests++;
+      assert.equal(opts.fullAccess, false);
+      assert.equal(opts.tools, false);
+      assert.doesNotMatch(prompt, /rects|PRIVATE/);
+      return { text: JSON.stringify([2,1,1,999].map(id => ({ id, kind:'method', title:'参数冻结', comment:'冻结模型权重后仍然可以反向传播梯度。' }))) };
+    },
+  });
+  const chat = await f.plugin.revealAiChat();
+  chat.pinned = true;
+  chat.setContext({ type:'pdf', pdf:pdfPath, page:1, title:'Demo' }, true);
+  chat.input.value = '/annotate';
+  chat.input.events.input();
+  await click(chat,'发送');
+  await click(chat,'取消');
+  assert.equal(requests,0);
+  await click(chat,'发送');
+  await click(chat,'授权全文并发送');
+  const turn = chat.session.turns.at(-1);
+  assert.equal(turn?.annotationBatch?.entries.length,2,turn?.phase);
+  assert.equal(store.list(pdfPath).length,0);
+  await click(chat,'添加批注');
+  assert.equal(store.list(pdfPath).length,2);
+  store.save(pdfPath,{...store.list(pdfPath)[0],comment:'保留我的改动'});
+  await click(chat,'撤销本批');
+  assert.deepEqual(store.list(pdfPath).map(e=>e.comment),['保留我的改动']);
+  assert.equal(refreshes,2);
+  await fs.rm(dir,{recursive:true,force:true});
+});
+
+test('Whole PDF study requires a fresh grant and builds a pending two-section preview', async () => {
+  const f = await ready();
+  await f.plugin.onload();
+  const pdfPath = source.replace(/\.md$/, '.pdf');
+  await f.app.vault.createBinary(pdfPath, Buffer.from('PDF fixture'));
+  const original = model.patchScalarField(f.contents.get(source), 'pdf', JSON.stringify(pdfPath.split('/').pop())) + '\n## 阅读随记\nNEVER_SEND_THIS';
+  f.contents.set(source, original);
+  const sent = [];
+  let reads = 0;
+  f.plugin.aiConnectionVersion = async () => 1;
+  f.plugin.readAiFullPdf = async () => {
+    reads++;
+    return { pageCount: 3, read: n => ('Table ' + n + ' example results. ').repeat(20) };
+  };
+  f.plugin.createAiClient = options => ({ close() {}, listModels: async () => ({ models: [] }),
+    ask: async prompt => {
+      assert.equal(options.fullAccess, false);
+      assert.equal(options.tools, false);
+      assert.doesNotMatch(prompt, /NEVER_SEND_THIS/);
+      sent.push(prompt);
+      return { text: sent.length === 1 ? '证据 [1][2][3]' :
+        '## 整体综述\n' + '原文证据和适用范围。'.repeat(9) + '[1]\n## 论文细节\n### 方法\n' + '对照组与方法的区别。'.repeat(26) + '[2][3]' };
+    },
+  });
+  const chat = await f.plugin.revealAiChat();
+  chat.pinned = true;
+  chat.setContext({ type: 'paper', path: source, title: 'a' }, true);
+  assert.equal(chat.skillCall('$ingest').skill.id, 'ingest');
+  assert.equal(chat.skillCall('/prior 对照已有研究').skill.id, 'prior');
+  chat.input.value = '/ingest 重点检查消融';
+  chat.input.events.input();
+  await click(chat, '发送');
+  await click(chat, '取消');
+  assert.equal(reads, 0);
+  assert.equal(sent.length, 0);
+  await click(chat, '发送');
+  await click(chat, '授权全文并发送');
+  const turn = chat.session.turns.at(-1);
+  assert.equal(turn?.edit?.changes.length, 2, turn?.phase);
+  assert.equal(sent.length, 2);
+  assert.match(sent[1], /Table 3 example/);
+  assert.match(turn.edit.next, /#page=3/);
+  assert.ok(turn.edit.next.includes('NEVER_SEND_THIS'));
+  assert.equal(f.contents.get(source), original);
+  await click(chat, '查看修改');
+  const { view } = f.app.workspace.getLeavesOfType('pinakes-ai-edit')[0];
+  await click(view, '应用修改');
+  assert.equal(f.contents.get(source), turn.edit.next);
+  await click(view, '撤销修改');
+  assert.equal(f.contents.get(source), original);
+});
+
+test('Slash commands run locally while references and natural-language comparisons use the model', async () => {
   const f = await relationFixture();
   f.contents.set(target, model.patchScalarField(f.contents.get(target), 'title', '"LETTER"'));
   await f.plugin.onload();
@@ -1373,17 +1523,37 @@ test('Composer aliases, references, and skill-only sends share the same draft fl
   const chat = await f.plugin.revealAiChat();
   chat.pinned = true;
   chat.setContext({ type: 'paper', path: source, title: 'ORBIT' }, true);
-  chat.input.value = '／精读';
+  chat.input.value = '／';
   chat.input.events.input();
-  assert.equal(chat.slashMatches[0].label, '深度精读');
-  chat.input.events.keydown({ key: 'Enter', preventDefault() {} });
-  assert.equal(chat.input.value, '');
-  assert.equal(chat.session.activeSkill.id, 'deep');
-  assert.equal(chat.send.disabled, false);
-  await click(chat, '移除技能 深度精读');
-  assert.equal(chat.send.disabled, true);
-
-  chat.activateSkill(chat.skills.find(skill => skill.id === 'compare'));
+  const entries = chat.slashMatches.map(item => item.suffix);
+  assert.equal(new Set(entries).size, entries.length);
+  assert.deepEqual(entries, ['/annotate', '/ingest', '/compare', '/research', '/update']);
+  for (const id of ['new', 'clear', 'reset-input', 'resume']) {
+    chat.input.value = '/' + id;
+    chat.input.events.input();
+    assert.equal(chat.slashMatches[0].suffix, '/' + id);
+  }
+  for (const skill of chat.composerSkills()) {
+    chat.input.value = '/' + skill.id;
+    chat.input.events.input();
+    assert.equal(chat.slashMatches[0].suffix, chat.input.value);
+    assert.equal(chat.skillCall(chat.input.value)?.skill?.id, skill.id);
+  }
+  chat.input.value = '／批注';
+  chat.input.events.input();
+  chat.input.events.keydown({ key: 'Tab', preventDefault() {} });
+  assert.equal(chat.input.value, '/annotate ');
+  chat.input.events.input();
+  assert.equal(chat.slashMenu.visible, false);
+  assert.equal(chat.skillCall('／ＡＮＮＯＴＡＴＥ：核心方法').text, '核心方法');
+  assert.equal(chat.skillCall('/Users/test/file.pdf'), undefined);
+  chat.input.value = '/ann';
+  chat.input.events.input();
+  chat.input.events.keydown({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  assert.equal(chat.slashMenu.visible, false);
+  chat.input.value = '';
+  chat.input.events.input();
+  await click(chat, '添加参考资料');
   assert.equal(chat.manualPalette, 'reference');
   await chat.referenceRequest;
   chat.paletteSearch.value = 'LET';
@@ -1393,41 +1563,229 @@ test('Composer aliases, references, and skill-only sends share the same draft fl
   assert.equal(chat.session.attachments[0].path, target);
   assert.equal(chat.input.value, '');
 
-  chat.input.value = '/对比 @LET  只比方法';
-  chat.input.selectionStart = '/对比 @LET'.length;
+  chat.input.value = '请对比 @LET  只比方法';
+  chat.input.selectionStart = '请对比 @LET'.length;
   chat.input.events.input();
   await chat.referenceRequest;
   assert.equal(chat.slashMatches.length, 0, 'A selected reference is excluded from suggestions');
-  chat.input.value = '/对比 只比方法';
+  chat.input.value = '请对比两篇论文，只比方法';
   chat.input.selectionStart = chat.input.value.length;
   chat.input.events.input();
   await click(chat, '发送');
-  assert.equal(sent.at(-1).question, '只比方法');
+  assert.equal(sent.at(-1).question, '请对比两篇论文，只比方法');
   assert.match(sent.at(-1).prompt, /LETTER/);
+  assert.match(sent.at(-1).prompt, /"id":"compare"/);
 
-  chat.activateSkill(chat.skills.find(skill => skill.id === 'skim'));
-  assert.equal(chat.input.value, '');
+  const beforeSkill = chat.session;
+  chat.input.value = '核对消融实验 $rev';
+  chat.input.selectionStart = chat.input.value.length;
+  chat.input.events.input();
+  assert.equal(chat.slashMatches[0].suffix, '$review');
+  chat.slashMatches[0].choose();
+  assert.equal(chat.input.value, '$review 核对消融实验');
+  assert.equal(chat.session, beforeSkill);
   await click(chat, '发送');
-  assert.ok(sent.at(-1).question);
-  assert.match(sent.at(-1).prompt, /当前启用阅读技能「快速了解」/);
+  assert.equal(sent.at(-1).question, '核对消融实验');
+  assert.match(sent.at(-1).prompt, /本轮技能：论文评审/);
+  chat.input.value = '/review';
+  chat.input.events.input();
+  assert.equal(chat.slashMatches[0].suffix, '/review');
+  await click(chat, '发送');
+  assert.match(sent.at(-1).prompt, /本轮技能：论文评审/);
+  const count = sent.length;
+  chat.input.value = '/bad-skill 这是私有草稿';
+  chat.input.events.input();
+  await click(chat, '发送');
+  assert.equal(sent.length, count);
+
+  const savedConversation = chat.session;
+  chat.addAttachment({ type: 'paper', path: target, key: target, title: 'LETTER' });
+  chat.input.value = '/reset';
+  chat.input.events.input();
+  await click(chat, '清空输入');
+  assert.equal(chat.input.value, '/reset-input');
+  assert.equal(chat.session.attachments.length, 1);
+  await click(chat, '发送');
+  assert.equal(chat.input.value, '');
+  assert.equal(chat.session, savedConversation);
+  assert.equal(chat.session.attachments.length, 0);
+  chat.input.value = '/ne';
+  chat.input.events.input();
+  assert.equal(chat.slashMatches[0].suffix, '/new');
+  chat.input.events.keydown({ key: 'Enter', preventDefault() {} });
+  assert.equal(chat.session, savedConversation);
+  assert.equal(chat.input.value, '/new');
+  assert.equal(chat.slashMenu.visible, false);
+  await click(chat, '发送');
+  assert.notEqual(chat.session, savedConversation);
+  assert.ok(f.plugin.chatSessions.list().includes(savedConversation));
+  assert.equal(chat.session.turns.length, 0);
+  chat.input.value = '/history';
+  chat.input.events.input();
+  await click(chat, '发送');
+  assert.match(textOf(openedModals.at(-1).contentEl), /请对比两篇论文/);
+  assert.equal(sent.length, 3);
+});
+
+test('Slash clear confirms deletion, removes only the current transcript and starts with a fresh model client', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pinakes-chat-clear-'));
+  const f = await ready();
+  f.app.vault.adapter.getFullPath = relative => path.join(root, relative);
+  try {
+    await f.plugin.onload();
+    f.plugin.aiConnectionVersion = async () => 'fixture';
+    let nextClient = 0;
+    const closed = new Set();
+    const requests = [];
+    f.plugin.createAiClient = () => {
+      const client = ++nextClient;
+      return { listModels: async () => ({ models: [] }), close: () => closed.add(client),
+        ask: async prompt => { requests.push({ client, prompt }); return { text: '收到。' }; } };
+    };
+    const chat = await f.plugin.revealAiChat();
+    const send = text => { chat.input.value = text; chat.input.events.input(); return click(chat, '发送'); };
+    await send('保留的对话内容');
+    const retained = chat.session;
+    await send('/new');
+    await send('要清空的对话内容');
+    const discarded = chat.session;
+    const client = requests.at(-1).client;
+    f.plugin.chatSessions.flush();
+    const record = session => path.join(root, '.obsidian/plugins/pinakes-explorer/ai-chats', session.id + '.json');
+
+    await send('/clear');
+    assert.equal(chat.session, discarded);
+    await click(openedModals.at(-1), '取消');
+    assert.match(await fs.readFile(record(discarded), 'utf8'), /要清空的对话内容/);
+    await send('/clear');
+    await click(openedModals.at(-1), '清空对话');
+    assert.notEqual(chat.session, discarded);
+    assert.equal(chat.session.turns.length, 0);
+    assert.equal(chat.session.attachments.length, 0);
+    assert.equal(chat.input.value, '');
+    assert.ok(closed.has(client));
+    assert.deepEqual(f.plugin.chatSessions.list(), [retained]);
+    await assert.rejects(fs.stat(record(discarded)), { code: 'ENOENT' });
+    await assert.rejects(fs.stat(record(discarded) + '.summary'), { code: 'ENOENT' });
+    assert.match(await fs.readFile(record(retained), 'utf8'), /保留的对话内容/);
+    assert.equal(requests.length, 2);
+    await send('清空后的新问题');
+    assert.notEqual(requests.at(-1).client, client);
+    assert.doesNotMatch(requests.at(-1).prompt, /要清空的对话内容|保留的对话内容/);
+    chat.onClose();
+  } finally {
+    f.plugin.chatSessions?.close();
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });
 
 test('Explicit update opens a note-edit plan, and topic references use public sections', async () => {
   const f = await ready();
   await f.plugin.onload();
   const paper = { type: 'paper', path: source, title: 'ORBIT' };
-  const { parseSlashSkill, READING_SKILLS } = require('../src/ai/skills.js');
-  const update = parseSlashSkill('/完善笔记 只讲公式 4', READING_SKILLS);
   const before = f.contents.get(source);
-  const plan = await f.plugin.buildAiTurn(paper, update.rest, [], undefined, undefined, { skill: update.skill });
+  const plan = await f.plugin.buildAiTurn(paper, '完善笔记，只讲公式 4', []);
   assert.equal(plan.editPlan.file.path, source);
   assert.equal(f.contents.get(source), before);
-  await f.app.vault.create('deep-research/专题甲.md', '---\nkind: topic\ntitle: 专题甲\n---\n## 研究问题\n公开证据描述。\n## 私人随记\n只保留在本机的独有文本。\n');
+  await f.app.vault.create('deep-research/专题甲.md', '---\nkind: topic\ntitle: 专题甲\n---\n## 研究问题\n公开证据描述。\n## 一、路径与反馈\n### 1.1 目标存活\n公开章节比较。\n### 我的批注\n不发送子节。\n## 二、私人随记\n不发送编号随记。\n## 私人随记\n只保留在本机的独有文本。\n');
   const topic = (await f.plugin.listAiReferences()).find(item => item.type === 'topic' && item.path.endsWith('专题甲.md'));
   assert.ok(topic);
   const evidence = await f.plugin.buildAiTurn({ type: 'general', title: 'AI 对话' }, '说明这个专题的证据', [topic]);
+  const study = await f.plugin.buildAiTurn(topic, '解释目标存活与反馈', []);
+  assert.match(study.prompt, /公开章节比较/);
+  assert.doesNotMatch(study.prompt, /不发送子节|不发送编号随记|只保留在本机/);
   assert.match(evidence.prompt, /公开证据描述/);
   assert.doesNotMatch(evidence.prompt, /只保留在本机的独有文本/);
+});
+
+test('AI chat discovers custom skills and scopes Codex full access to the confirmed conversation', async () => {
+  const f = await ready();
+  await f.plugin.onload();
+  f.app.vault.adapter.getBasePath = () => '/test/Pinakes';
+  const { READING_SKILLS, parseSkillMarkdown } = require('../src/ai/skills.js');
+  const skill = parseSkillMarkdown('---\nname: 复现实验\ndescription: 检查实验能否复现\ncontexts: [paper]\n---\n核对随机种子与数据切分。', '_pinakes/skills/reproduce.md');
+  f.plugin.getAiSkills = async () => [...READING_SKILLS, skill];
+  let version = 'test-codex';
+  f.plugin.aiConnectionVersion = async () => version;
+  const calls = [];
+  f.plugin.createAiClient = ({ fullAccess } = {}) => ({
+    close() {}, listModels: async () => ({ models: [] }),
+    ask: async (prompt, _update, options) => {
+      calls.push({ fullAccess, prompt });
+      if (options.question === '完善一下笔记吧' && !fullAccess) {
+        assert.equal(fullAccess, false);
+        const sections = JSON.parse(prompt.split('\n').at(-1)).sections;
+        assert.deepEqual(sections.map(section => section.title), ['整体综述', '论文细节']);
+        options.onTool('propose_note_edits', { edits: [{ target: sections[1].id, content: '机制说明 [2]。', sources: [2] }] });
+      }
+      if (options.question === '这项实验容易复现吗？') {
+        assert.match(prompt, /"id":"reproduce"/);
+        assert.doesNotMatch(prompt, /核对随机种子与数据切分/);
+        assert.equal(options.onTool('load_skill', { skill: 'reproduce' }).protocol, skill.protocol);
+        assert.throws(() => options.onTool('load_skill', { skill: 'update' }), /不适用/);
+      }
+      return { text: '结论' };
+    },
+  });
+  const context = { type: 'paper', path: source, title: '论文 A' };
+  f.plugin.setAiContext(context);
+  const chat = await f.plugin.revealAiChat();
+  const send = text => { chat.input.value = text; chat.input.events.input(); return click(chat, '发送'); };
+  await send('这项实验容易复现吗？');
+  assert.equal(calls.at(-1).fullAccess, false);
+  assert.match(textOf(chat.log), /复现实验/);
+  async function enable() {
+    await click(chat, '开启完全访问');
+    const modal = openedModals.at(-1);
+    assert.equal(chat.permissionButton.getAttribute('aria-pressed'), 'false');
+    await click(modal, '开启完全访问');
+    assert.equal(chat.permissionButton.getAttribute('aria-pressed'), 'true');
+  }
+  await enable();
+  await send('继续检查');
+  assert.equal(calls.at(-1).fullAccess, true);
+  assert.match(calls.at(-1).prompt, /这项实验容易复现吗/);
+  const client = chat.session.client;
+  await send('完善一下笔记吧');
+  assert.match(calls.at(-1).prompt, /这项实验容易复现吗/);
+  assert.match(calls.at(-1).prompt, /对照原笔记组织修改/);
+  assert.match(calls.at(-1).prompt, /改变理解的关键解释.*后来修正/);
+  assert.match(calls.at(-1).prompt, /保留原有有效内容的完整目标正文/);
+  assert.doesNotMatch(calls.at(-1).prompt, /最小改动/);
+  assert.equal(calls.at(-1).fullAccess, true);
+  assert.equal(chat.session.client, client);
+  assert.match(calls.at(-1).prompt, /直接编辑对应文件/);
+  assert.doesNotMatch(calls.at(-1).prompt, /propose_note_edits/);
+  await click(chat, '完全访问已开启 · 点击关闭');
+  const original = f.contents.get(source);
+  const epoch = chat.session.epoch;
+  chat.session.turns.push({ context, epoch, done: true, question: '字段如何聚合？', reply: '事件内聚合示例 [99]', sources: [] });
+  await send('完善一下笔记吧');
+  assert.equal(calls.at(-1).fullAccess, false);
+  assert.match(calls.at(-1).prompt, /事件内聚合示例/);
+  assert.match(calls.at(-1).prompt, /对照原笔记组织修改/);
+  assert.match(calls.at(-1).prompt, /改变理解的关键解释.*后来修正/);
+  assert.match(calls.at(-1).prompt, /保留原有有效内容的完整目标正文/);
+  assert.doesNotMatch(calls.at(-1).prompt, /最小改动/);
+  assert.doesNotMatch(calls.at(-1).prompt, /事件内聚合示例 \[99\]/);
+  assert.match(calls.at(-1).prompt, /propose_note_edits/);
+  assert.equal(chat.session.turns.at(-1).isNoteEdit, true);
+  assert.match(chat.session.turns.at(-1).edit.next, /机制说明/);
+  assert.equal(chat.permissionButton.getAttribute('aria-pressed'), 'false');
+  assert.equal(f.contents.get(source), original);
+  await send('继续讨论');
+  assert.equal(calls.at(-1).fullAccess, false);
+  await enable();
+  version = 'changed';
+  const count = calls.length;
+  await send('换连接之后的消息');
+  assert.equal(calls.length, count);
+  assert.equal(chat.permissionButton.getAttribute('aria-pressed'), 'false');
+  await enable();
+  await click(chat, '新对话');
+  assert.equal(chat.permissionButton.getAttribute('aria-pressed'), 'false');
+  chat.onClose();
+  f.plugin.chatSessions.close();
 });
 
 test('AI chat reopens the right sidebar, switches models for follow-ups and keeps direction evidence read-only', async () => {
@@ -1466,10 +1824,10 @@ test('AI chat reopens the right sidebar, switches models for follow-ups and keep
   const input = chat.contentEl.querySelectorAll('textarea')[0];
   const send = async text => { input.value = text; input.events.input(); await click(chat, '发送'); };
   await send('近年的评测差异');
-  const picker = chat.contentEl.querySelectorAll('select')[0];
+  const picker = chat.modelSelect;
   picker.value = 'second';
   picker.events.change();
-  const effort = chat.contentEl.querySelectorAll('select')[1];
+  const effort = chat.effortSelect;
   effort.value = 'high';
   effort.events.change();
   assert.equal(await f.plugin.revealAiChat(), chat);
@@ -1549,6 +1907,145 @@ test('AI follows papers without losing background replies, drafts, or the pinned
   f.plugin.chatSessions.close();
 });
 
+test('Research continues on its own note while the sidebar follows another paper', async () => {
+  const f = await ready();
+  await f.plugin.onload();
+  f.plugin.aiConnectionVersion = async () => 1;
+  const ideaPath = 'ideas/记忆压缩.md';
+  const original = '---\nkind: idea\ntitle: 记忆压缩\n---\n\n## 研究目标\n\n## 待办\n';
+  await f.app.vault.create(ideaPath, original);
+  const note = { path: ideaPath, kind: 'idea', title: '记忆压缩' };
+  const candidates = Array.from({ length: 4 }, (_, index) => {
+    const path = 'papers/work-' + index + '.md';
+    const title = 'Fixture ' + index;
+    return { path, title, summary: '公开题录', passages: [{ path, title, section: '方法', kind: 'paper', body: '固定容量下组织序列记忆的公开实验条件。' }] };
+  });
+  f.plugin.researchDraftSources = async () => ({ count: 4, options: [
+    { path: 'memory', label: '记忆', matches: 2 }, { path: 'compression', label: '压缩', matches: 2 },
+  ], candidates });
+  let release;
+  const calls = [];
+  f.plugin.createAiClient = () => ({
+    listModels: async () => ({ models: [] }), close() {},
+    ask: async prompt => {
+      const data = JSON.parse(prompt.split('\n').at(-1));
+      calls.push(data);
+      if (data.phase === 'scope') {
+        if (!data.decisions.length) return new Promise(resolve => { release = () => resolve({ text: JSON.stringify({
+          status: 'ask', question: '是否允许重训？', options: [{ label: '只调整推理' }],
+        }) }); });
+        if (data.decisions.length === 1) return { text: JSON.stringify({
+          status: 'ask', question: '优先哪个指标？', options: [{ label: '测量精度' }],
+        }) };
+        return { text: JSON.stringify({ status: 'ready', focus: '固定预算比较测量精度', steps: ['核对基线', '设计最小对照'] }) };
+      }
+      const ids = data.evidence.map(source => source.id);
+      return { text: JSON.stringify({ status: 'preview', edits: data.targets.map(target => ({
+        target: target.id, content: '核对固定容量下的序列记忆。' + ids.map(id => `[${id}]`).join(''), sources: ids,
+      })) }) };
+    },
+  });
+  await f.plugin.openResearchDraft(note, '固定推理预算下如何保留长尾兴趣？');
+  const chat = await f.plugin.revealAiChat({ type: 'idea', path: ideaPath, title: note.title });
+  const study = chat.session;
+  assert.equal(study.research, undefined);
+  assert.equal(chat.input.value, '请制定研究方案：“记忆压缩”\n研究目标：固定推理预算下如何保留长尾兴趣？');
+  await chat.previewTurn();
+  assert.match(textOf(openedModals.at(-1).contentEl), /记忆压缩/);
+  openedModals.at(-1).close();
+  assert.equal(calls.length, 0);
+  const pending = click(chat, '发送');
+  while (!release) await new Promise(resolve => setImmediate(resolve));
+  f.plugin.setAiContext({ type: 'paper', path: source, title: '论文 B' });
+  assert.notEqual(chat.session, study);
+  assert.match(chat.researchStatusText.textContent, /1 个研究任务进行中/);
+  release();
+  await pending;
+  assert.equal(study.research.phase, 'choice');
+  assert.match(chat.researchStatusText.textContent, /1 个待处理/);
+  f.plugin.setAiContext({ type: 'idea', path: ideaPath, title: note.title });
+  assert.equal(chat.session, study);
+  assert.match(chat.input.getAttribute('placeholder'), /直接回答/);
+  await click(chat, '只调整推理');
+  assert.equal(chat.input.value, '');
+  chat.input.value += '测量精度';
+  chat.input.events.input();
+  await click(chat, '发送');
+  assert.equal(study.research.phase, 'confirm');
+  assert.deepEqual(calls.map(x => x.phase), ['scope', 'scope', 'scope']);
+  assert.ok(calls.every(x => !x.evidence));
+  assert.equal(chat.researchCard.querySelectorAll('input').length, 0);
+  assert.equal(chat.researchCard.querySelectorAll('select').length, 0);
+  assert.match(textOf(chat.researchCard), /已匹配 4 篇论文/);
+  await click(chat, '开始调研');
+  assert.equal(study.research.phase, 'result');
+  assert.deepEqual(calls.slice(-2).map(x => x.phase), ['draft', 'verify']);
+  assert.equal(calls.at(-1).evidence.length, 4);
+  assert.equal(f.contents.get(ideaPath), original);
+  chat.input.value = '普通问题';
+  chat.input.events.input();
+  f.plugin.createAiClient = () => ({ listModels: async () => ({ models: [] }), close() {},
+    ask: async () => ({ text: '普通回答' }) });
+  await click(chat, '发送');
+  assert.equal(chat.session, study);
+  assert.equal(study.turns.at(-1).reply, '普通回答');
+  assert.equal(study.research.phase, 'result');
+  await click(chat, '查看初稿');
+  assert.equal(f.app.workspace.activeLeaf.view.getViewType(), 'pinakes-ai-edit');
+  chat.onClose();
+  f.plugin.chatSessions.close();
+});
+
+test('Natural research requests load a scoped workflow and wait for confirmation before retrieval', async () => {
+  const f = await ready();
+  await f.plugin.onload();
+  f.plugin.aiConnectionVersion = async () => 1;
+  const context = { type: 'idea', path: 'ideas/retrieval.md', title: '测量精度' };
+  await f.app.vault.create(context.path, '---\nkind: idea\ntitle: 测量精度\n---\n## 研究目标\n');
+  let searches = 0;
+  f.plugin.researchDraftSources = async () => {
+    searches++;
+    return { options: [], count: 1, candidates: [{ path: 'papers/test.md', title: 'Test', summary: '测量精度' }] };
+  };
+  f.plugin.createAiClient = () => ({
+    listModels: async () => ({ models: [] }), close() {},
+    ask: async (prompt, _, options) => {
+      if (!options?.onTool) return { text: JSON.stringify({ status: 'ask', question: '能重训吗？', options: [] }) };
+      if (options.question.includes('不启动调研')) {
+        assert.doesNotMatch(prompt, /"id":"proposal"/);
+        assert.throws(() => options.onTool('load_skill', { skill: 'proposal' }), /不适用/);
+        assert.match(options.onTool('load_skill', { skill: 'experiment' }).protocol, /替代解释/);
+        assert.equal(options.onTool('load_skill', { skill: 'experiment' }).protocol, undefined);
+        return { text: '按最新约束设计一个等预算对照。' };
+      }
+      assert.match(prompt, /"id":"proposal"/);
+      assert.throws(() => options.onTool('load_skill', { skill: 'research' }), /不适用/);
+      assert.throws(() => options.onTool('propose_note_edits', {}), /未授权/);
+      const skill = options.question.includes('追问') ? 'grill' : 'proposal';
+      const result = options.onTool('load_skill', { skill });
+      assert.match(result.protocol, skill === 'grill' ? /最简单的替代解释/ : /等待用户/);
+      return { text: '先核对基线' };
+    },
+  });
+  f.plugin.setAiContext(context);
+  const chat = await f.plugin.revealAiChat();
+  const send = text => { chat.input.value = text; chat.input.events.input(); return click(chat, '发送'); };
+  await send('逐轮追问我的假设');
+  assert.match(textOf(chat.log), /研究追问/);
+  assert.doesNotMatch(textOf(chat.log), /检索本地论文并制定计划/);
+  await send('停，给我一个最小实验，不启动调研。');
+  assert.equal(chat.session.turns.at(-1).skill.id, 'experiment');
+  assert.doesNotMatch(textOf(chat.log), /检索本地论文并制定计划/);
+  const request = '想在固定预算下提升测量精度，帮我制定实验方案';
+  await send(request);
+  assert.equal(searches, 0);
+  assert.equal(chat.session.research, undefined);
+  await click(chat, '检索本地论文并制定计划');
+  assert.ok(searches > 0);
+  assert.equal(chat.session.research.question, request);
+  assert.equal(chat.session.research.phase, 'choice');
+});
+
 test('AI history keeps multiple chats per paper and archives and restores independently', async () => {
   const f = await ready();
   await f.plugin.onload();
@@ -1624,6 +2121,7 @@ test('closing a paper card restores its parent and opening a note updates the ch
   await paper.opened;
   await click(paper, '问 AI');
   assert.equal(chat.context.path, source);
+  assert.equal(f.app.openedState.eState.subpath, '#整体综述');
   const leaf = f.app.workspace.getLeaf('tab');
   await leaf.openFile(f.app.vault.getAbstractFileByPath(target));
   f.plugin.trackAiLeaf(leaf);
@@ -1675,7 +2173,7 @@ test('comparison uses exactly the selected papers and a failed send restores its
   assert.ok(requests.every(item => typeof item[1].onTool === 'function'));
   assert.deepEqual(new Set(chat.session.turns.at(-1).sources.filter(item => item.kind === 'paper').map(item => item.path)), new Set([source, target]));
   await click(chat, '恢复自动跟随');
-  await clickMenu(chat, '连接与设置', '新建临时对话');
+  await clickMenu(chat, '更多对话操作', '新建临时对话');
   const temporary = chat.session;
   chat.input.value = '保留在临时对话中';
   chat.input.events.input();
@@ -1695,11 +2193,37 @@ test('comparison uses exactly the selected papers and a failed send restores its
   await click(reading, '发送');
   const supplemented = chat.session.turns.at(-1);
   assert.ok(supplemented.evidence.size > 0);
+  assert.deepEqual([...supplemented.evidence.keys()], [supplemented.sources.at(-1).id]);
   assert.equal(supplemented.sources.at(-1).supplemental, true);
   assert.deepEqual([...supplemented.audit[0].numbers], ['42%']);
+  const references = chat.log.querySelector('.pnx-chat-references');
+  references.open = true;
+  references.events.toggle();
   assert.match(textOf(chat.contentEl), /引用摘录中未匹配的数字/);
   chat.onClose();
   f.plugin.chatSessions.close();
+});
+
+test('Finished conversations keep only cited previews within a shared memory budget', () => {
+  const { createChatSessions } = require('../src/ai/sessions.js');
+  const store = createChatSessions({}, { previewLimit: 12 });
+  const session = store.start({ type: 'general', title: 'AI 对话' });
+  const first = { evidence: new Map([[1, { body: 'first123' }], [2, { body: 'uncited' }]]),
+    sources: [{ id: 1, section: '结果' }, { id: 2, section: '背景' }] };
+  session.turns.push(first);
+  store.retainCitationPreviews(session, first, new Set([1]));
+  assert.deepEqual([...first.evidence.keys()], [1]);
+  const other = store.start({ type: 'paper', path: source, title: '论文 A' });
+  const second = { evidence: new Map([[3, { body: 'second12' }]]) };
+  other.turns.push(second);
+  store.retainCitationPreviews(other, second, new Set([3]));
+  assert.equal(first.evidence, undefined);
+  assert.equal(first.evidenceExpired, true);
+  assert.equal(first.sources.length, 2);
+  assert.equal(second.evidence.get(3).body, 'second12');
+  store.remove(other);
+  assert.equal(second.evidence, undefined);
+  store.close();
 });
 
 test('AI chat storage survives reopening, keeps archive status and omits transient reference data', async () => {
@@ -1797,6 +2321,18 @@ test('AI retrieval finds rare public body terms in 501 papers and excludes priva
   const many = await buildChatTurn(deps, { type: 'paper', path: 'papers/test/500.md', title: '论文 500' }, '对比方法', attached);
   for (const path of ['papers/test/500.md', ...attached.map(item => item.path)])
     assert.ok(many.preview.some(item => item.path === path && item.body), path);
+});
+
+test('Short paper Q&A retains the final ablation without private notes', async () => {
+  const f = await ready();
+  const { buildChatTurn } = require('../src/ai/context-builder.js');
+  f.contents.set(source, '---\nkind: paper\ntitle: ablation\n---\n## 整体综述\n摘要\n## 论文细节\n' +
+    ['定义', '步骤', '假设', '边界', '关键对照'].map(name => '### ' + name + '\n' + name).join('\n') +
+    '\n## 阅读随记\nPRIVATE-CANARY');
+  const turn = await buildChatTurn({ service: createService(f), vault: f.app.vault, parseFrontmatter: model.parseFrontmatter },
+    { type: 'paper', path: source, title: 'ablation' }, '只看笔记，概括主要贡献');
+  assert.ok(turn.preview.some(item => item.section === '关键对照'));
+  assert.doesNotMatch(turn.prompt, /PRIVATE-CANARY/);
 });
 
 test('Pinakes gives selected papers the same evidence in both orders and limits optional supplemental reads', async () => {
@@ -1982,6 +2518,14 @@ test('citation evidence flags unsupported numbers in prose and respects tables, 
   assert.deepEqual(auditCitations('A 为 13% [1]，B 为 18% [2]。', evidence).map(item => item.ids), [[1], [2]]);
   assert.deepEqual(auditCitations('库中报道了 24% [1][2]。', evidence).map(item => item.ids), [[1, 2]]);
   assert.deepEqual(auditCitations('`24% [1]`', evidence), []);
+  const counts = new Map([[1, { id: 1, body: '候选数从200扩到800，未设时间限制。' }]]);
+  assert.deepEqual(auditCitations('共 800 个候选[1]', counts), []);
+  assert.equal(auditCitations('共 801 个候选[1]', counts).length, 1);
+  assert.equal(auditCitations('延迟 800 ms[1]', counts).length, 1);
+  const variants = new Map([[1, { id: 1, body: 'R@10 基线 1.16%，完整方案 2.30%；去掉共享模块后为 2.35%。' }]]);
+  assert.deepEqual(auditCitations('R@10 去掉共享模块后为 2.35%[1]', variants), []);
+  assert.equal(auditCitations('R@10 去掉共享模块后为 2.36%[1]', variants).length, 1);
+  assert.equal(auditCitations('NDCG@10 为 2.35%[1]', variants).length, 1);
   const table = new Map([[3, { id: 3, body: '                       Trail                  Cove\n' +
     'Variant               R@10      N@10         R@10      N@10\n' +
     'BASE                  0.2058    0.1797       0.1610    0.1331\n' +
@@ -2067,8 +2611,19 @@ test('AI attachments, previews, and historic citations show evidence in place wi
   session.turns.push({ done: true, context: chat.context, question: '消融如何设置？', reply: '见实验设置 [1](#pnx-source-1)。',
     sources: [citation], evidence: new Map([[1, citation]]) });
   chat.renderTurns();
+  const references = chat.log.querySelector('.pnx-chat-references');
+  assert.doesNotMatch(textOf(chat.log), new RegExp(quote));
+  references.open = true;
+  references.events.toggle();
   assert.match(textOf(chat.log), /\[1\] 消融设置/);
+  const excerpt = references.querySelector('.pnx-chat-evidence');
+  assert.doesNotMatch(textOf(chat.log), new RegExp(quote));
+  excerpt.open = true;
+  excerpt.events.toggle();
   assert.match(textOf(chat.log), new RegExp(quote));
+  excerpt.open = false;
+  excerpt.events.toggle();
+  assert.doesNotMatch(textOf(chat.log), new RegExp(quote));
   const { renderChatMarkdown, citationIds } = require('../src/ai/chat-markdown.js');
   const rendered = { addClass() {}, innerHTML: '' };
   const reply = '旧引用 [1](#pnx-source-1)，新引用 [2]，本地链接 [笔记](papers/a.md)，外部链接 [主页](https://example.org)。';
@@ -2162,13 +2717,59 @@ test('AI turns propose reviewed note edits and grant PDF search only for the con
   plugin.chatSessions.close();
 });
 
+test('AI chat previews removing generated evidence while preserving inline citations and other Markdown', async () => {
+  const f = await ready();
+  await f.plugin.onload();
+  const { plugin, app, contents } = f;
+  const original = [
+    '---', 'kind: paper', 'title: 测试论文', '---', '',
+    '## 整体综述', '', '保留正文 [18]。', '', '依据 [18] 旧来源', '',
+    '另一段 [19]。', '', '依据 [19] 另一个旧来源', '',
+    '## 论文细节', '', '保留实验 [27]。', '', '```text', '依据 [2] 代码示例', '```', '', '依据 [27] 实验来源', '',
+    '## 阅读随记', '', '依据 [42] 私人记录', '',
+  ].join('\r\n');
+  const expected = original.replace(/依据 \[(?:18|19|27)\] [^\r\n]+\r\n\r\n/g, '');
+  contents.set(source, original);
+  plugin.aiConnectionVersion = async () => 1;
+  plugin.createAiClient = () => ({ close() {}, listModels: async () => ({ models: [] }), ask: () => assert.fail('Local cleanup should not call the model') });
+  plugin.setAiContext({ type: 'paper', path: source, title: '测试论文' });
+  const chat = await plugin.revealAiChat();
+  chat.input.value = '帮我删除文档里的依据';
+  chat.input.events.input();
+  await click(chat, '发送');
+  assert.equal(chat.session.turns.at(-1).edit.next, expected);
+  assert.equal(contents.get(source), original);
+  await click(chat, '查看修改');
+  const { view } = app.workspace.getLeavesOfType('pinakes-ai-edit')[0];
+  await click(view, '应用修改');
+  assert.equal(contents.get(source), expected);
+  await click(view, '撤销修改');
+  assert.equal(contents.get(source), original);
+  chat.onClose();
+  plugin.chatSessions.close();
+});
+
 test('AI edit plans bound selected paragraphs, preserve personal subsections, and read the current PDF page by default', async () => {
   const { noteEditPlan, buildNoteChange, wantsNoteEdit } = require('../src/ai/note-edits.js');
   const { buildChatTurn } = require('../src/ai/context-builder.js');
   const f = await ready();
   const file = f.app.vault.getAbstractFileByPath(source);
   const context = { type: 'paper', path: source, title: '论文 A' };
+  const { wantsFullPaper } = require('../src/ai/note-edits.js');
+  assert.equal(wantsFullPaper('帮我总结一下这篇论文'), true);
+  assert.equal(wantsFullPaper('仅依据可见笔记，总结这篇论文'), false);
+  assert.equal(wantsNoteEdit(context, '把讨论整合到当前笔记的论文细节'), true);
+  assert.equal(wantsNoteEdit(context, '不要整合到当前笔记，先讨论'), false);
+  assert.equal(wantsNoteEdit(context, '解释之前整合进的笔记'), false);
+  assert.equal(wantsFullPaper('只看摘要，总结这篇论文'), false);
+  assert.equal(wantsFullPaper('总结这篇论文的第二节'), false);
+  assert.equal(wantsNoteEdit({ type: 'topic' }, '结合专题已经写到的内容，每轮只问一个关键问题'), false);
+  assert.equal(wantsNoteEdit(context, '解释一下笔记里之前补充的实验'), false);
+  assert.equal(wantsNoteEdit(context, '把刚才的解释写到论文细节'), true);
+  assert.equal(wantsNoteEdit(context, '把刚才的纠错整理进笔记'), true);
+  assert.equal(wantsNoteEdit(context, '先别写回笔记'), false);
   assert.equal(wantsNoteEdit(context, '不要修改笔记，先解释结果'), false);
+  assert.equal(wantsNoteEdit(context, '不要删除文档里的依据'), false);
   assert.equal(wantsNoteEdit({ ...context, selection: '原方法。' }, '这段写得不好，结合原文重新写一下'), true);
   const markdown = '## 整体综述\r\n简述。\r\n\r\n## 论文细节\r\n原方法。\r\n\r\n### 我的章节\r\n其他内容。\r\n\r\n### 个人理解\r\n保留私人的判断。\r\n\r\n## 路径\r\n[[方向]]\r\n';
   const evidence = new Map([[1, { title: '论文 A', body: '核对后的方法', path: source, section: '整体综述' }]]);
@@ -2179,6 +2780,12 @@ test('AI edit plans bound selected paragraphs, preserve personal subsections, an
   assert.doesNotMatch(updated, /(?<!\r)\n/);
   const whole = noteEditPlan(context, '重写论文细节', file, markdown);
   assert.ok(buildNoteChange(whole, { edits: [{ target: 1, content: '改写细节。', sources: [1] }] }, evidence).next.includes('保留私人的判断。'));
+  const cited = '## 整体综述\n现有实验 [27]。\n\n依据 [27] 旧来源\n';
+  const citedPlan = noteEditPlan(context, '删除整体综述的依据', file, cited);
+  const simplify = content => buildNoteChange(citedPlan, { edits: [{ target: 1, content, sources: [] }] }, evidence);
+  assert.equal(simplify('现有实验 [27]。').next, '## 整体综述\n\n现有实验 [27]。\n\n');
+  assert.throws(() => simplify('新增结论 [27]。'), /未登记的本轮编号 \[27\]/);
+  assert.throws(() => simplify('现有实验 [27]。另一个结论 [88]。'), /未登记的本轮编号 \[88\]/);
   assert.throws(() => noteEditPlan({ ...context, selection: '原方法。' }, '改写这段', file, markdown + '原方法。'), /唯一/);
 
   const read = [];
@@ -2188,6 +2795,52 @@ test('AI edit plans bound selected paragraphs, preserve personal subsections, an
   assert.deepEqual(read, [['current.pdf', 2]]);
   assert.ok(result.preview.some(item => item.page === 2 && item.body.includes('原始证据')));
   assert.throws(() => result.automatic.start().call('read_authorized_pdf', { page: 3 }, () => {}), /未获准/);
+});
+
+test('Repeated excerpts use only identical live passages and retain current citation IDs', async () => {
+  const { threadEvidence } = require('../src/ai/thread-evidence.js');
+  const { buildChatTurn } = require('../src/ai/context-builder.js');
+  const records = [{ path: source, content: '## 整体综述\n已确认的结论。\n## 论文细节\n详细实验条件。' }];
+  const index = { nodes: new Map([[source, { path: source, title: 'A', kind: 'paper', basename: 'A' }]]), edges: [] };
+  const service = { snapshot: async () => ({ records, index }), paperDomains: () => [], directions: () => [] };
+  const context = { type: 'paper', path: source, title: 'A' };
+  const build = overrides => buildChatTurn({ service, parseFrontmatter: () => ({}) }, { ...context, ...overrides }, '继续讨论实验');
+  const request = await build();
+  const prepare = threadEvidence(request, '技能目录正文', '可补读');
+  const first = prepare();
+  assert.equal(first.text, null);
+  assert.doesNotMatch(JSON.stringify(first.state), /详细实验条件|已确认的结论/);
+  const reverse = request.preview.slice().reverse().map((entry, i) => ({ ...entry, id: i + 1 }));
+  const next = threadEvidence({ ...request, preview: reverse }, '技能目录正文', '可补读');
+  const second = next(first.state);
+  assert.match(second.text, /"id":1,.*"priorId":2/);
+  assert.doesNotMatch(second.text, /详细实验条件|已确认的结论|技能目录正文/);
+  assert.match(next.standalone(), /详细实验条件/);
+  assert.doesNotMatch(next.standalone(), /priorId/);
+  let state = second.state;
+  for (let i = 0; i < 3; i++) state = next(state).state;
+  assert.equal(next(state).text, null);
+  assert.equal(threadEvidence(await build({ selection: '已确认的结论。' }), '', ''), undefined);
+  records[0].content += '更正之前的说法。';
+  assert.equal(threadEvidence(await build(), '', '')(first.state).text, null);
+});
+
+test('Wiki bibliography lookup uses only declared paper edges and respects filters', async () => {
+  const { buildChatTurn } = require('../src/ai/context-builder.js');
+  const nodes = new Map([source, target, 'other', 'private'].map(path => [path,
+    { path, title: path === target ? '已记录论文' : path, basename: path, kind: path === 'private' ? 'idea' : 'paper' }]));
+  const edges = [{ src: target, dst: source, type: 'uses' }, { src: source, dst: 'other', type: 'body' },
+    { src: source, dst: 'private', type: 'extends' }];
+  const records = [{ path: source, content: '## 整体综述\n来源正文。' }];
+  const service = { snapshot: async () => ({ index: { nodes, edges }, records }), paperDomains: () => [], directions: () => [] };
+  const ask = (overrides, text = 'Wiki 中有哪些复用关系？') => buildChatTurn({ service, parseFrontmatter: () => ({}) },
+    { type: 'paper', path: source, title: 'A', ...overrides }, text);
+  const result = await ask();
+  assert.equal(result.relationsOnly, true);
+  assert.match(result.prompt, /已记录论文 uses 当前论文/);
+  assert.doesNotMatch(result.prompt, /来源正文|other|private/);
+  assert.doesNotMatch((await ask({ filtered: true, paths: [source] })).prompt, /已记录论文/);
+  assert.match((await ask({}, '分析 Wiki 中哪些复用关系影响实验？')).prompt, /来源正文/);
 });
 
 test('Codex app-server streams replies, interrupts turns, and keeps a read-only session', async () => {
@@ -2239,6 +2892,12 @@ test('Codex app-server streams replies, interrupts turns, and keeps a read-only 
         const turn = { id: stop ? 'interruptible' : 'reply', status: 'inProgress' };
         write({ id, result: { turn } });
         notify('turn/started', { turn });
+        if (params.input[0].text.startsWith('meter')) {
+          const n = Number(params.input[0].text.slice(-1));
+          notify('thread/tokenUsage/updated', { turnId: turn.id, tokenUsage: { total: {
+            inputTokens: 20 * n, cachedInputTokens: 8 * n, outputTokens: 3 * n,
+          } } });
+        }
         if (params.input[0].text === 'commentary-phases') {
           const commentary = { id: 'progress', type: 'agentMessage', phase: 'commentary', text: '' };
           const answer = { id: 'answer', type: 'agentMessage', phase: 'final_answer', text: '' };
@@ -2280,6 +2939,12 @@ test('Codex app-server streams replies, interrupts turns, and keeps a read-only 
     assert.deepEqual(calls.filter(call => call.method === 'turn/start').map(call => [call.params.threadId, call.params.model, call.params.effort]),
       [['t', 'test-model', 'medium'], ['t', 'fast', 'low']]);
     assert.deepEqual(chunks, ['你', '你好']);
+    const prepareEvidence = previous => ({ text: previous ? 'meter2' : null, state: { seen: true } });
+    for (const prompt of ['meter1', 'redundant body']) {
+      const result = await chat.ask(prompt, undefined, { prepareEvidence });
+      assert.deepEqual(result.usage, { input: 20, cached: 8, output: 3 });
+    }
+    assert.equal(calls.findLast(call => call.method === 'turn/start').params.input[0].text, 'meter2');
     const streamedAnswer = [];
     assert.equal((await chat.ask('commentary-phases', text => streamedAnswer.push(text))).text, '最终回答。');
     assert.deepEqual(streamedAnswer, ['最终回答', '最终回答。']);
@@ -2305,6 +2970,17 @@ test('Codex app-server streams replies, interrupts turns, and keeps a read-only 
     assert.deepEqual(await chat.ask('hang', () => { chat.interrupt(); }), { text: '你', interrupted: true });
     assert.equal((await chat.ask('after reconnect')).text, '你好');
     assert.equal(calls.filter(call => call.method === 'thread/start').length, 2);
+    const full = createCodexChat({ model: 'test-model', directory, fullAccessCwd: directory }, (file, args, options) => {
+      assert.ok(args.includes('features.shell_tool=true'));
+      return mocked(file, args, options);
+    });
+    try {
+      assert.equal((await full.ask('full access')).text, '你好');
+      const elevated = calls.findLast(call => call.method === 'thread/start').params;
+      assert.equal(elevated.cwd, directory);
+      assert.equal(elevated.approvalPolicy, 'never');
+      assert.equal(elevated.sandbox, 'danger-full-access');
+    } finally { full.close(); }
   } finally { chat.close(); await rm(directory, { recursive: true }); }
 });
 
@@ -2450,7 +3126,7 @@ test('ZIP entry with an incorrect declared size fails before anything is written
   assert.ok(!empty.contents.has(source));
 });
 
-test('Topic and idea modes render document-first tree workspaces and support nested child pages', async () => {
+test('Topic and idea modes render card-first workspaces and support nested child pages', async () => {
   const f = fixture(true);
   await f.app.vault.create('【索引】研究总览.md', '# 研究总览\n\n## 大类别\n- [[【索引】深度调研专题总览]]\n- [[【索引】Ideas]]\n');
   await f.app.vault.create('deep-research/【索引】深度调研专题总览.md', '---\nkind: topic_library\ntitle: "【索引】深度调研专题总览"\n---\n');
@@ -2463,6 +3139,14 @@ test('Topic and idea modes render document-first tree workspaces and support nes
 
   const ideaView = await f.plugin.activateLibrary('idea');
   assert.equal(ideaView.navigation.visible, true);
+  assert.equal(ideaView.navOpen, false);
+  ideaView.researchDirectory.events.pointerenter({ pointerType: 'mouse' });
+  assert.equal(ideaView.navOpen, true);
+  assert.equal(ideaView.navigationToggle.visible, false);
+  await ideaView.researchDirectory.click();
+  assert.equal(ideaView.navPreview, false);
+  await ideaView.researchDirectory.click();
+  assert.equal(ideaView.navOpen, false);
   const treeTexts = el => el.querySelectorAll('button').map(b => b.children.map(c => c.textContent).join(' ') || b.textContent);
   const ideaTreeLabels = treeTexts(ideaView.tree);
   for (const label of ['根想法', '方案包A', '子想法1', '独立想法']) {
@@ -2474,12 +3158,36 @@ test('Topic and idea modes render document-first tree workspaces and support nes
   assert.ok(!ideaView.visibleEntries.some(e => e.path === 'ideas/pkg-a/【idea】子想法1.md'));
 
   // Clicking root idea opens its inline Document Page with child package link
-  await click({ contentEl: ideaView.list }, '根想法');
-  assert.ok(ideaView.list.querySelectorAll('button').some(b => b.textContent.includes('打开原文') || b.children.some(c => c.textContent.includes('打开原文'))));
+  await click({ contentEl: ideaView.list }, '进行中 1 项');
+  assert.equal(ideaView.list.querySelector('.pnx-rw-disclosure-advancing').open, true);
+  assert.match(textOf(ideaView.list.querySelector('.pnx-rw-active-list')), /在做.*子想法1/);
+  assert.equal(ideaView.list.querySelector('.pnx-rw-todo-form').visible, false);
+  await click({ contentEl: ideaView.list }, '＋ 待办');
+  assert.equal(ideaView.list.querySelector('.pnx-rw-todo-form').visible, true);
+  assert.match(ideaView.list.querySelector('.pnx-rw-disclosure-note').querySelector('.pnx-rw-body').rendered, /这是根想法正文/);
+  const tree = ideaView.list.querySelector('.pnx-rw-document-tree');
+  const branch = tree.querySelector('.pnx-rw-children');
+  assert.ok(treeTexts(branch).some(label => label.trim() === '子想法1'));
+  const fold = tree.querySelector('.pnx-rw-fold');
+  await fold.click();
+  assert.equal(branch.visible, false);
+  await fold.click();
+  assert.equal(branch.visible, true);
+  assert.ok(!ideaView.list.querySelectorAll('button').some(b => b.textContent === '打开原文'));
   assert.ok(ideaView.list.querySelectorAll('button').some(b => b.textContent.includes('方案包A') || b.children.some(c => c.textContent.includes('方案包A'))));
   await click({ contentEl: ideaView.list }, '方案包A');
   assert.equal(ideaView.filters.scope, 'ideas/pkg-a/【索引】方案包A.md');
   assert.ok(ideaView.list.querySelectorAll('button').some(b => b.textContent.includes('子想法1') || b.children.some(c => c.textContent.includes('子想法1'))));
+  await click({ contentEl: ideaView.list }, '返回研究想法');
+  assert.ok(!ideaView.getState().filters.researchOverview);
+  await ideaView.openResearchOverview();
+  await click({ contentEl: ideaView.tree }, '打开索引');
+  assert.equal(f.app.openedFile.path, 'ideas/【索引】Ideas.md');
+  assert.ok(!ideaView.visibleEntries.some(e => e.title === '子想法1'));
+  await click({ contentEl: ideaView.list }, '根想法');
+  await click({ contentEl: ideaView.list }, '方案包A');
+  await click({ contentEl: ideaView.list }, '子想法1');
+  assert.equal(ideaView.filters.scope, 'ideas/pkg-a/【idea】子想法1.md');
 
   const service = createService(f);
   const nestedPkg = await service.createResearchNote('idea', '二级包', { parentPath: 'ideas/pkg-a/【索引】方案包A.md', asPackage: true });
@@ -2502,6 +3210,291 @@ test('Topic and idea modes render document-first tree workspaces and support nes
   assert.ok(topicTreeLabels.some(t => t.includes('编码分组')));
   assert.ok(topicTreeLabels.some(t => t.includes('子专题')));
   assert.ok(topicView.list.querySelectorAll('button').some(b => b.textContent.includes('子专题') || b.children.some(c => c.textContent.includes('子专题'))));
+  await click({ contentEl: topicView.list }, '返回研究想法');
+  assert.equal(topicView.mode, 'idea');
+  await topicView.showMode('topic', { researchOverview: true });
+  assert.equal(topicView.scopeHeading.textContent, '全部专题');
+  assert.equal(topicView.navOpen, false);
+  assert.ok(!topicView.visibleEntries.some(e => e.path === nestedTopic));
+  await click({ contentEl: topicView.list }, '编码分组');
+  await click({ contentEl: topicView.list }, '子专题');
+  assert.equal(topicView.filters.scope, nestedTopic);
+});
+
+
+test('Research cards preserve search, scroll and legacy stages while recording new progress', async () => {
+  const f = fixture(true);
+  const project = 'ideas/【idea】记忆压缩.md';
+  const packagePath = 'ideas/retrieval/【索引】检索方案包.md';
+  const old = 'ideas/archive/【idea】压缩旧稿.md';
+  const child = 'ideas/retrieval/【idea】对照方案.md';
+  const topic = 'deep-research/【Deep Research】记忆机制.md';
+  const paper = 'papers/test/【2026】a/【2026】a.md';
+  const original = [
+    '---', 'kind: idea', 'stage: 在做', 'summary: 降低长序列开销', '---', '',
+    '背景介绍不应作为最新进展。', '', '## 下一步', '', '验证长尾效果', '',
+    '## 当前进展', '', '完成第一轮测试', '', '## 补充材料', '', '[[其他笔记]]',
+  ].join('\r\n');
+  await f.app.vault.create(project, original);
+  const pkg = await f.app.vault.create(packagePath, '---\nkind: idea_package\nstage: 方案设计\n---\n');
+  pkg.stat = { mtime: Date.UTC(2026, 4, 20), ctime: 0, size: 41 };
+  await f.app.vault.create(child, '---\nkind: idea\nparent: "[[【索引】检索方案包]]"\nstage: 方案设计\n---\n');
+  await f.app.vault.create(old, '---\nkind: idea\nstage: 在做\n---\n');
+  await f.app.vault.create(paper, '---\nkind: paper\ntitle: 示例论文\n---\n');
+  await f.app.vault.create(topic, `---\nkind: topic\n---\n\n## 核心问题\n如何建模长历史？\n\n## 主要结论\n压缩需要考虑信息损失。\n\n## 参考论文\n- [[${paper.slice(0, -3)}]]\n`);
+  await f.plugin.onload();
+  const view = await f.plugin.activateLibrary('idea');
+  assert.deepEqual(Array.from(view.research.activeRoots, item => item.path).sort(), [project, packagePath].sort());
+  assert.equal(view.visibleEntries[0].path, packagePath);
+  assert.equal(view.result.textContent, '2 个项目');
+  view.selects.status.value = '方案设计';
+  await click({ contentEl: view.controls }, '应用');
+  assert.ok(view.visibleEntries.some(entry => entry.path === child));
+  const parentLabel = view.research.byPath.get(packagePath).title;
+  assert.ok(view.list.querySelectorAll('div').some(el => el.textContent === parentLabel));
+  view.selects.status.value = '无匹配';
+  await click({ contentEl: view.controls }, '应用');
+  await click({ contentEl: view.list }, '清除筛选');
+  assert.equal(view.filters.status, '');
+  assert.equal(view.result.textContent, '2 个项目');
+  const phase = view.list.querySelectorAll('select').find(el => el.value === '在做');
+  assert.ok(phase.querySelectorAll('option').some(el => el.textContent === '实验中'));
+  assert.ok(phase.querySelectorAll('option').every(el => el.textContent !== '已成稿'));
+  phase.value = '实验中';
+  await phase.events.change();
+  assert.equal(f.contents.get(project), original.replace('stage: 在做', 'stage: 实验中'));
+  view.selects.status.value = '实验中';
+  await click({ contentEl: view.controls }, '应用');
+  assert.deepEqual(Array.from(view.visibleEntries, item => item.path), [project]);
+  view.search.value = '压缩';
+  await view.search.events.input();
+  view.list.scrollTop = 173;
+  assert.ok(view.list.querySelectorAll('span').some(el => el.textContent === '1 项待办'));
+  const card = view.list.querySelector('.pnx-rw-card');
+  await card.events.click({ target: card });
+  assert.equal(view.filters.scope, project);
+  const todo = view.list.querySelector('.pnx-rw-todo-form');
+  todo.querySelector('input').value = '补测三组随机种子';
+  await todo.events.submit({ preventDefault() {} });
+  assert.match(f.contents.get(project), /## 下一步\r\n\r\n- \[ \] 验证长尾效果\r\n- \[ \] 补测三组随机种子/);
+  const box = view.list.querySelectorAll('input').find(el => el.getAttribute('aria-label') === '验证长尾效果');
+  box.checked = true;
+  await box.events.change();
+  assert.match(f.contents.get(project), /- \[x\] 验证长尾效果/);
+  const remainingNote = () => view.list.querySelector('.pnx-rw-disclosure-note').querySelector('.pnx-rw-body').rendered;
+  assert.match(remainingNote(), /背景介绍[\s\S]*其他笔记/);
+  assert.doesNotMatch(remainingNote(), /补测三组随机种子/);
+  assert.equal(view.list.querySelectorAll('input').filter(el => el.getAttribute('aria-label') === '补测三组随机种子').length, 1);
+  assert.ok(!view.list.querySelectorAll('button').some(button => ['概览', '完整笔记'].includes(button.textContent)));
+  assert.ok(f.contents.get(project).endsWith('[[其他笔记]]'));
+  await click({ contentEl: view.list }, '今天有什么进展？');
+  const progress = view.list.querySelectorAll('textarea')[0];
+  const saveProgress = view.list.querySelectorAll('button').find(button => button.textContent === '保存进展');
+  assert.equal(saveProgress.disabled, true);
+  progress.value = '完成第二轮实验\n结果已汇总';
+  progress.events.input();
+  assert.equal(saveProgress.disabled, false);
+  await click({ contentEl: view.list }, '保存进展');
+  assert.match(f.contents.get(project), /## 进展记录\r\n\r\n### \d{4}-\d{2}-\d{2}T[^\r]+Z\r\n\r\n> 完成第二轮实验\r\n> 结果已汇总/);
+  assert.equal(view.research.byPath.get(project).progress.length, 1);
+  assert.doesNotMatch(remainingNote(), /完成第二轮实验/);
+  assert.match(view.list.querySelector('.pnx-rw-progress-entry').querySelector('.pnx-rw-body').rendered, /完成第二轮实验/);
+  await click({ contentEl: view.list }, '返回研究想法');
+  assert.equal(view.filters.status, '实验中');
+  assert.equal(view.filters.q, '压缩');
+  assert.equal(view.list.scrollTop, 173);
+  await view.showMode('idea', { q: '压缩' });
+  assert.equal(view.result.textContent, '1 条结果 · 1 条已归档');
+  assert.equal(view.list.querySelectorAll('details')[0].open, true);
+  await view.showMode('idea');
+  assert.equal(view.visibleEntries[0].path, project);
+  const packageCard = view.list.querySelectorAll('article')[1];
+  await clickMenu({ contentEl: packageCard }, '想法操作', '归档');
+  assert.deepEqual(Array.from(view.research.activeRoots, item => item.path), [project]);
+  assert.equal(view.research.byPath.get(child).isArchived, true);
+  assert.equal(view.research.directChildren(packagePath)[0].path, child);
+  assert.equal(model.parseFrontmatter(f.contents.get(child)).archived, undefined);
+  await view.showMode('idea', { status: '方案设计' });
+  assert.equal(view.visibleEntries.length, 0);
+  await view.showMode('idea', { q: '对照方案' });
+  assert.equal(view.result.textContent, '0 条结果 · 1 条已归档');
+
+  await view.showMode('topic');
+  const topicStatus = view.list.querySelectorAll('select')[0];
+  assert.equal(topicStatus.value, '');
+  assert.equal(topicStatus.querySelectorAll('option')[0].textContent, '未设置');
+  assert.ok(!view.list.querySelectorAll('button').some(button => button.textContent === '1 篇论文'));
+  await click({ contentEl: view.list }, '记忆机制');
+  const body = view.list.querySelector('.pnx-rw-body').rendered;
+  assert.match(body, /主要结论/);
+  assert.ok(body.includes(paper.slice(0, -3)));
+  assert.ok(!view.list.querySelectorAll('summary').some(summary => /关联论文|关联资料/.test(summary.textContent)));
+  assert.ok(view.state.index.edges.some(edge => edge.src === topic && edge.dst === paper));
+  assert.doesNotMatch(f.contents.get(topic), /research_status/);
+  view.backStack = [];
+  view.leaf.history = { backHistory: [], back: () => assert.fail('empty history') };
+  await view.goBack();
+  assert.equal(view.filters.scope, undefined);
+  assert.equal(view.mode, 'topic');
+});
+
+test('Queue scope survives filter removal, native history and cross-module navigation', async () => {
+  const f = await ready();
+  f.contents.set(source, f.contents.get(source).replace('未读', '已读'));
+  f.contents.set(target, f.contents.get(target).replace('未读', '在读').replace('year: 2026', 'year: 2020'));
+  for (let i = 0; i < 9; i++) {
+    await f.app.vault.create(`papers/test/【2026】sample-${i}.md`, `---\nkind: paper\ntitle: sample ${i}\nyear: 2026\ntags: [test]\n---\n`);
+  }
+  await f.plugin.onload();
+  const view = await f.plugin.activateLibrary('queue', { reading: 'active' });
+  assert.equal(view.result.textContent, '10 篇');
+  assert.equal(view.visibleEntries[0].path, target);
+  assert.equal(view.list.querySelectorAll('article').length, 7);
+  assert.equal(view.filters.reading, '');
+  assert.ok(!view.selects.reading.querySelectorAll('option').some(item => item.textContent === '已读'));
+  view.selects.reading.value = '未读';
+  view.selects.tag.value = 'test';
+  await click({ contentEl: view.controls }, '应用');
+  await click({ contentEl: view.chips }, '移除筛选 未读');
+  assert.equal(view.visibleEntries.length, 10);
+  view.selects.reading.value = '在读';
+  await click({ contentEl: view.controls }, '应用');
+  await click({ contentEl: view.chips }, '清除全部');
+  assert.equal(view.visibleEntries.length, 10);
+  const card = view.openCard(target);
+  await card.opened;
+  assert.ok(!card.context.queue.includes(source));
+  await click(card, '阅读下一篇');
+  assert.equal(card.file.path, view.visibleEntries[1].path);
+  await card.close();
+  view.search.value = 'sample';
+  await view.search.events.input();
+  view.list.scrollTop = 150;
+  const history = [];
+  const leaf = view.leaf;
+  view.titleEl = view.contentEl.createDiv();
+  leaf.getViewState = () => ({ type: view.getViewType(), state: view.getState() });
+  leaf.setViewState = async ({ state }) => {
+    const previous = view.getState();
+    const result = {};
+    await view.setState(state, result);
+    if (result.history) history.push(previous);
+  };
+  leaf.history = { back: () => view.setState(history.pop(), {}) };
+  await view.showMode('topic');
+  assert.equal(view.getDisplayText(), '专题研究');
+  assert.equal(view.titleEl.textContent, '专题研究');
+  await view.goBack();
+  assert.equal(view.titleEl.textContent, '阅读队列');
+  assert.equal(view.getDisplayText(), '阅读队列');
+  assert.equal(view.search.value, 'sample');
+  assert.equal(view.list.scrollTop, 150);
+  await view.showMode('idea');
+  const libraryTab = view.tabs.querySelectorAll('button')[0];
+  await libraryTab.events.click();
+  assert.equal(view.mode, 'queue');
+  await libraryTab.events.click();
+  assert.equal(view.search.value, 'sample');
+  assert.equal(view.list.scrollTop, 150);
+  await view.showMode('papers');
+  assert.equal(view.visibleEntries.length, 11);
+});
+
+test('Explicit idea prompts include title and goal, preserve drafts and exclude private notes', async () => {
+  const f = await ready();
+  const path = 'ideas/【idea】固定预算.md';
+  const title = '固定预算下的测量精度';
+  const context = { type: 'idea', title, path };
+  const original = `---\nkind: idea\ntitle: ${title}\n---\n## 私人随记\n内部数据\n`;
+  await f.app.vault.create(path, original);
+  await f.plugin.onload();
+  f.plugin.aiConnectionVersion = async () => 1;
+  f.plugin.createAiClient = () => ({ listModels: async () => ({ models: [] }), close() {} });
+  const chat = await f.plugin.revealAiChat(context);
+  await click(chat, '如何验证这个想法？');
+  assert.match(chat.input.value, /固定预算下的测量精度/);
+  assert.doesNotMatch(chat.input.value, /内部数据/);
+  assert.equal(chat.session.attachments.length, 0);
+  const { buildChatTurn } = require('../src/ai/context-builder.js');
+  const preview = await buildChatTurn({}, context, chat.input.value);
+  assert.equal(preview.prompt, chat.input.value);
+  assert.equal(preview.sources.length, 0);
+  assert.match(chat.scopeMeta.textContent, /仅关联会话/);
+  await chat.previewTurn();
+  assert.match(textOf(openedModals.at(-1).contentEl), /固定预算下的测量精度/);
+  openedModals.at(-1).close();
+  chat.insertDraft('编辑过的草稿');
+  await f.plugin.openResearchDraft({ ...context, kind: 'idea' }, '额外要求');
+  assert.equal(chat.input.value, '编辑过的草稿');
+  chat.setContext({ type: 'paper', path: source, title: '论文' });
+  chat.setContext(context);
+  assert.equal(chat.input.value, '编辑过的草稿');
+  chat.insertDraft('');
+  f.contents.set(path, original + '\n## 研究目标\n固定延迟比较召回率\n### 私人记录\n内部数据\n');
+  await click(chat, '如何验证这个想法？');
+  assert.match(chat.input.value, /固定延迟比较召回率/);
+  assert.doesNotMatch(chat.input.value, /内部数据/);
+  chat.onClose();
+  f.plugin.chatSessions.close();
+});
+
+test('Research drafts fall back to the topic title and require a question', async () => {
+  const f = await ready();
+  await f.plugin.onload();
+  f.plugin.aiConnectionVersion = async () => 1;
+  f.plugin.createAiClient = () => ({ listModels: async () => ({ models: [] }), close() {} });
+  const chat = await f.plugin.revealAiChat({ type: 'topic', path: 'deep-research/test.md', title: '测量精度' });
+  chat.prepareResearchSkill('research', ' ');
+  assert.equal(chat.input.value, '请深度调研：测量精度');
+  assert.equal(chat.send.disabled, false);
+  chat.insertDraft('请深度调研： ');
+  assert.equal(chat.send.disabled, true);
+  chat.insertDraft('');
+  chat.prepareResearchSkill('research', ' 如何评价覆盖率？ ');
+  assert.equal(chat.input.value, '请深度调研：如何评价覆盖率？');
+  chat.onClose();
+  f.plugin.chatSessions.close();
+});
+
+test('Idea detail renders managed rows once and retains handwritten log sections', () => {
+  const { researchSections, projectProgress, ideaNoteContent } = require('../src/research-content.js');
+  const content = ['---', 'kind: idea', '---', '## 研究目标', '## 下一步', '- [ ] 复核',
+    '## 进展记录', '备注', '### 2026-02-01', '结果二', '### 手写', '[[引用]]', '### 2026-01-01',
+    '结果一', '## 其他', '正文'].join('\r\n');
+  const render = text => {
+    const sections = researchSections(text, ['goal', 'next', 'current', 'progress']);
+    return ideaNoteContent(text, sections, projectProgress(text, sections.progress));
+  };
+  assert.equal(render(content), ['---', 'kind: idea', '---', '## 进展记录', '备注', '### 手写',
+    '[[引用]]', '## 其他', '正文'].join('\r\n'));
+  const ambiguous = '## 下一步\nA\n## 下一步\nB';
+  assert.equal(render(ambiguous), ambiguous);
+  assert.equal(render('## 当前进展\n记录\n## 下一步\n- [ ] 复核'), '');
+});
+
+test('Research summaries and next-step changes preserve the surrounding Markdown', () => {
+  const { nextStepFormat, replaceNextStep, toggleNextTask, researchSections } = require('../src/research-content.js');
+  const { extractExcerpt } = require('../src/views/research-workspace.js');
+  assert.equal(extractExcerpt('# 文档标题\n\n```text\n忽略代码\n```\n\n## 背景\n\n保留的摘要。'), '保留的摘要。');
+  const text = '---\r\nkind: idea\r\n---\r\n\r\n## 下一步\r\n\r\n- [ ] 固定负样本\r\n- [X] 复现基线\r\n\r\n## 其他\r\n\r\n原文';
+  const next = researchSections(text, ['next']).next;
+  assert.equal(nextStepFormat(next).type, 'tasks');
+  const replacement = toggleNextTask(next, 0, true);
+  assert.equal(replaceNextStep(text, next.text, replacement), text.replace('- [ ] 固定', '- [x] 固定'));
+  assert.equal(nextStepFormat({ text: '验证参数。\n\n整理实验。' }).type, 'paragraphs');
+  assert.equal(nextStepFormat({ text: '### 验证参数\n详见 [[原笔记]]' }).type, 'markdown');
+  assert.ok(replaceNextStep(text, next.text, '验证参数。\n\n整理实验。').includes('验证参数。\r\n\r\n整理实验。'));
+});
+
+test('Research progress appends notes without modifying the existing text', () => {
+  const { appendProjectProgress, projectProgress, replaceNextStep } = require('../src/research-content.js');
+  const original = '## 下一步\n\n检查对照\n\n## 其他\n\n保留正文';
+  assert.throws(() => replaceNextStep(original, '已经过期', '新计划'), /已更改/);
+  assert.ok(replaceNextStep(original, '检查对照', '新计划').endsWith('## 其他\n\n保留正文'));
+  let note = appendProjectProgress(original, '# Markdown 标题\n正文', new Date('2026-12-10T10:00:00Z'));
+  note = appendProjectProgress(note, '新结果', new Date('2026-12-11T09:00:00Z'));
+  assert.deepEqual(projectProgress(note).map(entry => entry.text), ['> 新结果', '> # Markdown 标题\n> 正文']);
+  assert.ok(note.startsWith(original));
 });
 
 (async () => {

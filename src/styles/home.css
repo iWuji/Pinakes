@@ -2,6 +2,7 @@
 
 .pnx.pnx-home {
   display: block;
+  container-type: inline-size;
   overflow-y: auto;
   background: var(--pnx-canvas);
 }
@@ -11,7 +12,7 @@
   width: 100%;
   max-width: 1120px;
   margin: 0 auto;
-  padding: 28px clamp(16px, 3vw, 36px) 44px;
+  padding: 28px clamp(16px, 3cqi, 36px) 44px;
   container: pnx-home / inline-size;
 }
 
@@ -102,7 +103,7 @@
 .pnx-home-search {
   display: flex;
   gap: 8px;
-  margin: 0 0 18px;
+  margin: 0 0 8px;
 }
 
 .pnx-home-search-field {
@@ -694,9 +695,43 @@
   margin: 0 0 8px;
 }
 
-.pnx-home-empty-copy .pnx-home-paper-actions {
-  margin-top: 12px;
+.pnx-home-empty-copy { flex: 1; min-width: 0; }
+.pnx-home-question {
+  display: flex;
+  align-items: center;
+  padding: 5px;
+  margin-top: 16px;
+  border-radius: var(--pnx-r-md);
+  border: 1px solid var(--pnx-border);
+  background: var(--background-primary);
+  transition: border-color var(--pnx-fast) ease;
 }
+.pnx-home-question:focus-within { border-color: var(--pnx-accent); }
+.pnx-home-question input[type="text"] {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 8px;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  font-size: var(--font-ui-medium);
+}
+.pnx-home-question .mod-cta { flex: none; border-radius: var(--pnx-r-sm); }
+.pnx-home-empty-copy .pnx-home-paper-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-top: 8px;
+}
+.pnx-home-empty-copy .pnx-home-paper-actions button {
+  padding: 0;
+  font-size: var(--font-ui-small);
+  background: transparent;
+  color: var(--pnx-text-muted);
+  box-shadow: none;
+}
+.pnx-home-empty-copy .pnx-home-paper-actions button:hover { color: var(--pnx-accent); }
 
 .pnx-home-featured.is-empty .pnx-home-art {
   width: min(24%, 164px);
@@ -1019,21 +1054,22 @@
 .pnx-home .pnx-home-grid {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 4px;
   padding: 0;
-  margin: 0 0 18px;
+  margin: 0 0 12px;
 }
 
 .pnx-home .pnx-home-tool {
   display: inline-flex;
-  padding: 6px 13px;
+  flex-shrink: 0;
+  padding: 6px 9px;
   min-height: 34px;
   height: auto;
-  border-radius: var(--pnx-r-pill);
-  border: 1px solid var(--pnx-border);
-  background: var(--pnx-paper);
+  border-radius: var(--pnx-r-sm);
+  border: 0;
+  background: transparent;
   color: var(--pnx-text);
-  box-shadow: var(--pnx-shadow-sm);
+  box-shadow: none;
 }
 
 .pnx-home .pnx-home-tool-head {
@@ -1057,7 +1093,7 @@
 }
 
 .pnx-home .pnx-home-tool b {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 550;
 }
 
@@ -1065,8 +1101,6 @@
   background: var(--pnx-accent-soft);
   border-color: var(--pnx-accent-ring);
   color: var(--pnx-accent);
-  transform: translateY(-1px);
-  box-shadow: var(--pnx-shadow-md);
 }
 
 .pnx-home .pnx-home-tool.is-dragging {

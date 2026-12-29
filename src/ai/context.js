@@ -19,6 +19,7 @@ function libraryContext(view) {
   const paths = view.visibleEntries?.map(entry => entry.path);
   const direction = view.catalog?.byPath.get(path);
   const filters = Object.entries(view.filters || {}).filter(([name, value]) => value && !["sort", "scope"].includes(name));
+  if (view.mode === "queue") filters.unshift(["queue", "active"]);
   const title = direction?.fullLabel || view.catalog?.byDomain.get(path)?.label || (view.mode === "queue" ? "阅读队列" : "论文库");
   return { type: direction && direction !== view.catalog.unfiled ? "direction" : "library", path, title, paths,
     directionCount: direction?.count,

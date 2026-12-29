@@ -115,6 +115,88 @@ def run(output, channel):
 
             for width in (360, 520, 1100):
                 page.set_viewport_size({"width": width, "height": 760})
+                show("research", theme)
+                directory = page.locator(".pnx-library-nav")
+                pane = page.locator(".pnx-library-pane")
+                pane_width = pane.bounding_box()["width"]
+                assert not directory.is_visible()
+                assert not page.get_by_role("button", name="全部想法", exact=True).is_visible()
+                assert page.get_by_role("button", name="研究目录").get_attribute("aria-expanded") == "false"
+                assert not page.locator(".pnx-library-nav-toggle").is_visible()
+                show("researchNav", theme)
+                assert directory.is_visible()
+                assert directory.evaluate("el => getComputedStyle(el).position") == "absolute"
+                assert pane.bounding_box()["width"] == pane_width
+                assert page.get_by_role("button", name="研究目录").get_attribute("aria-expanded") == "true"
+                assert directory.get_by_role("button", name="全部想法", exact=False).is_visible()
+                assert not page.locator(".pnx-library-nav-toggle").is_visible()
+                show("researchOverview", theme)
+                assert page.get_by_role("heading", name="全部想法", exact=True).is_visible()
+                assert not directory.is_visible()
+                grid = page.locator(".pnx-rw-grid").first
+                cards = grid.locator(".pnx-rw-card")
+                assert cards.count() >= 2
+                assert grid.evaluate("el => getComputedStyle(el).gridTemplateColumns.split(' ').length") == (2 if width == 1100 else 1)
+                assert cards.first.get_by_text("最新进展", exact=True).is_visible()
+                assert page.locator(".pnx-library-list").evaluate("el => el.scrollWidth <= el.clientWidth")
+                if width != 520:
+                    page.screenshot(path=output / f"research-overview-{theme}-{width}.png")
+
+                show("researchDetail", theme)
+                assert page.get_by_role("heading", name="长序列记忆压缩").is_visible()
+                assert page.get_by_role("heading", name="下一步", exact=True, level=3).is_visible()
+                assert page.locator(".pnx-rw-disclosure-note").evaluate("el => el.open")
+                assert not page.get_by_role("button", name="概览", exact=True).is_visible()
+                assert not page.get_by_role("button", name="完整笔记", exact=True).is_visible()
+                assert not page.get_by_role("button", name="记录想法", exact=True).is_visible()
+                assert page.get_by_role("button", name="今天有什么进展？").is_visible()
+                assert not page.locator(".pnx-rw-document-tree").is_visible()
+                page.locator(".pnx-rw-disclosure-children > summary").click()
+                tree = page.locator(".pnx-rw-document-tree")
+                assert tree.get_by_role("button", name="压缩实验", exact=False).count() >= 1
+                assert tree.locator(".pnx-rw-children").get_by_role("button", name="长序列消融").is_visible()
+                assert page.get_by_role("button", name="补充不同序列长度的计算开销对比。").is_visible()
+                if width != 520:
+                    page.screenshot(path=output / f"research-detail-{theme}-{width}.png")
+
+                show("topic", theme)
+                assert not page.get_by_role("button", name="全部专题", exact=False).is_visible()
+                assert page.get_by_text("如何在有限预算下保留长期兴趣？").is_visible()
+                assert page.get_by_text("不同方法在保留历史行为和计算开销之间有不同取舍。").is_visible()
+
+                show("topicDetail", theme)
+                body = page.locator(".pnx-rw-body")
+                assert body.get_by_role("heading", name="核心问题").is_visible()
+                assert body.get_by_role("link", name="阅读长序列推荐的示例论文").is_visible()
+                assert page.get_by_text("关联论文", exact=False).count() == 0
+                assert page.locator(".pnx-library-list").evaluate("el => el.scrollWidth <= el.clientWidth")
+                if width != 520:
+                    page.screenshot(path=output / f"topic-detail-{theme}-{width}.png")
+                page.evaluate("""fn => {
+                    const list = document.querySelector(".pnx-library-list");
+                    const body = list.querySelector(".pnx-rw-body");
+                    for (let i = 1; i <= 24; i++) {
+                        const section = document.createElement("h2");
+                        section.textContent = "章节 " + i;
+                        section.style.height = "520px";
+                        body.append(section);
+                    }
+                    const bind = eval("(" + fn + ")");
+                    bind(list, list.querySelector("article"), list.querySelector(".pnx-rw-crumbs"), { register() {} });
+                    list.scrollTop = 7200;
+                }""", views["chapterNavigation"])
+                crumbs = page.locator(".pnx-rw-crumbs")
+                assert abs(crumbs.bounding_box()["y"] - page.locator(".pnx-library-list").bounding_box()["y"]) <= 1
+                page.locator(".pnx-rw-chapters summary").click()
+                page.keyboard.press("ArrowDown")
+                assert page.locator(".pnx-rw-chapters button:focus").count() == 1
+                page.keyboard.press("Escape")
+                assert page.locator(".pnx-rw-chapters summary:focus").count() == 1
+                assert not page.locator(".pnx-rw-chapters nav").is_visible()
+                page.locator(".pnx-rw-chapters summary").click()
+                page.get_by_role("button", name="章节 20", exact=True).click()
+                assert page.locator(".pnx-rw-chapters summary").inner_text() == "章节 20"
+
                 show("graph", theme)
                 top = page.locator(".pnx-graph .pnx-top")
                 assert top.evaluate("el => el.scrollWidth <= el.clientWidth")
@@ -156,14 +238,63 @@ def run(output, channel):
 
             page.set_viewport_size({"width": 360, "height": 760})
             show("composer", theme)
+            assert page.get_by_role("button", name="开启完全访问", exact=True).get_attribute("aria-pressed") == "false"
             assert not page.locator(".pnx-chat-slash-menu > input").is_visible()
-            assert page.get_by_role("option", name=re.compile("深度精读")).count() == 1
-            assert page.get_by_role("button", name="管理技能").is_visible()
+            assert page.get_by_role("listbox", name="聊天操作").get_by_role("option").count() == 4
+            assert page.get_by_role("option", name=re.compile("新对话.*new")).is_visible()
+            assert page.get_by_role("option", name=re.compile("清空当前对话.*clear")).is_visible()
+            assert page.get_by_role("button", name="聊天技能").count() == 0
             assert page.locator(".pnx-chat-composer").evaluate("el => el.scrollWidth <= el.clientWidth")
             page.screenshot(path=output / f"chat-composer-{theme}-360.png")
+            page.evaluate("""fn => {
+                const body = document.createElement("div");
+                body.className = "pnx-chat-message-body markdown-rendered";
+                document.querySelector(".pnx-chat").prepend(body);
+                body.innerHTML = "<p>要排除哪种因素？</p><ul><li>候选数量</li><li>计算资源</li></ul>";
+                window.resetInterview = eval("(" + fn + ")")(body, answer => { window.choice = answer; });
+            }""", views["interviewChoices"])
+            choices = page.locator(".pnx-chat-interview button")
+            assert choices.count() == 2
+            choices.last.focus()
+            page.keyboard.press("Enter")
+            assert page.evaluate("window.choice") == "计算资源"
+            page.evaluate("window.resetInterview()")
+            assert choices.count() == 0
+            page.locator(".pnx-chat-message-body").first.evaluate("el => el.remove()")
+            page.set_viewport_size({"width": 1024, "height": 800})
+            page.evaluate("""fn => {
+                const root = document.querySelector(".pnx-chat");
+                root.classList.add("view-content");
+                const host = document.createElement("div");
+                host.className = "workspace-leaf-content";
+                host.dataset.type = "pinakes-ai-chat";
+                host.style.cssText = "position:fixed;right:0;bottom:0;width:360px;height:100vh";
+                root.style.height = "100%";
+                document.body.append(host);
+                host.append(root);
+                const bar = document.createElement("div");
+                bar.className = "status-bar";
+                bar.style.cssText = "position:fixed;bottom:0;right:0;width:400px;height:27px;z-index:100";
+                document.body.append(bar);
+                const chat = { contentEl: root };
+                eval("({" + fn + "})").watchStatusBar.call(chat);
+            }""", views["watchStatusBar"])
+            send = page.locator(".pnx-chat-send")
+            for height in (27, 42, 0):
+                page.locator(".status-bar").evaluate("(el, height) => el.style.height = height + 'px'", height)
+                page.wait_for_function("height => document.querySelector('.pnx-chat').style.getPropertyValue('--pnx-status-inset') === height + 'px'", arg=height)
+                assert send.evaluate("""el => {
+                    const box = el.getBoundingClientRect();
+                    return el.contains(document.elementFromPoint(box.left + box.width / 2, box.bottom - 1));
+                }""")
+            page.set_viewport_size({"width": 360, "height": 760})
+            show("clearChat", theme)
+            assert page.get_by_role("button", name="取消").is_visible()
+            assert page.get_by_role("button", name="清空对话").evaluate("el => el.classList.contains('mod-warning')")
             show("skills", theme)
             assert page.get_by_role("searchbox", name="搜索技能").is_visible()
-            assert page.get_by_role("button", name="使用 快速了解").first.is_visible()
+            assert page.get_by_text("快速了解", exact=True).is_visible()
+            assert page.locator(".pnx-skills-use").count() == 0
             assert page.locator(".pnx-skills-list").evaluate("el => el.scrollWidth <= el.clientWidth")
             page.screenshot(path=output / f"skills-{theme}-360.png")
 

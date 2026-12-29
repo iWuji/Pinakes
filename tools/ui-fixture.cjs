@@ -1,8 +1,10 @@
 const { fixture, click, openGraph, openedModals } = require('./test-host.cjs');
 
+const markdown = require('markdown-it')();
+
 const escape = value => String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 
-function html(element) {
+function html(element, { renderMarkdown = false, selected } = {}) {
   const attributes = { ...element.attributes };
   const classes = [...element.classes].filter(Boolean);
   if (classes.length) attributes.class = classes.join(' ');
@@ -13,9 +15,12 @@ function html(element) {
   if (element.disabled) attributes.disabled = '';
   if (element.checked) attributes.checked = '';
   if (element.value) attributes.value = element.value;
+  if (element.tag === 'option' && selected === attributes.value) attributes.selected = '';
   const start = '<' + element.tag + Object.entries(attributes).map(([key, value]) => ` ${key}="${escape(value)}"`).join('') + '>';
   if (['img', 'input'].includes(element.tag)) return start;
-  return start + escape(element.rendered ?? element.textContent) + element.children.map(html).join('') + '</' + element.tag + '>';
+  const text = renderMarkdown && element.rendered ? markdown.render(element.rendered) : escape(element.rendered ?? element.textContent);
+  const children = element.children.map(child => html(child, { renderMarkdown, selected: element.tag === 'select' ? element.value : undefined }));
+  return start + text + children.join('') + '</' + element.tag + '>';
 }
 
 async function render() {
@@ -73,6 +78,36 @@ async function render() {
   card.directionPicker.querySelectorAll('button').find(button => button.attributes['aria-expanded'] === 'false').events.pointerenter({ pointerType: 'mouse' });
   const cardPaletteHtml = `<div class="modal pnx-modal pnx-browse-modal"><div class="modal-content">${html(card.contentEl)}</div></div>`;
   await card.close();
+  const skip = 'ideas/【idea】skip.md';
+  contents.set(skip, '---\nkind: idea\ntitle: 动态知识蒸馏\nstage: 待探索\nsummary: 验证动态选择教师信号对小模型的影响。\n---\n');
+  const project = "ideas/【idea】长序列记忆压缩.md";
+  await app.vault.create(project, [
+    "---", "kind: idea", "stage: 实验中", "---", "", "## 研究目标", "",
+    "验证压缩历史行为能否降低长序列推荐的计算开销。", "", "## 下一步", "",
+    "补充不同序列长度的计算开销对比。", "", "## 进展记录", "",
+    "### 2026-12-10T09:00:00Z", "", "> 第二轮消融显示长序列场景的收益更明显。",
+  ].join("\n"));
+  await app.vault.create("ideas/【idea】压缩实验.md",
+    '---\nkind: idea\nparent: "[[【idea】长序列记忆压缩]]"\n---\n');
+  await app.vault.create("ideas/【idea】长序列消融.md",
+    '---\nkind: idea\nparent: "[[【idea】压缩实验]]"\n---\n');
+  await app.vault.create("ideas/多模态/【索引】多模态表示对齐.md",
+    "---\nkind: idea_package\nstage: 方案设计\nsummary: 探索文本与视觉表示的语义对齐。\n---\n");
+  const topic = "deep-research/回看/【Deep Research】长序列推荐的记忆机制.md";
+  await app.vault.create(topic,
+    "---\nkind: topic\nresearch_status: 调研中\ntags: [动态检索, 长序列]\n---\n\n## 核心问题\n如何在有限预算下保留长期兴趣？\n\n## 主要结论\n不同方法在保留历史行为和计算开销之间有不同取舍。\n\n[阅读长序列推荐的示例论文](paper.md)\n");
+  const research = await plugin.activateLibrary("idea");
+  const researchHtml = html(research.contentEl);
+  research.setNavigation(true);
+  const researchNavHtml = html(research.contentEl);
+  await research.openResearchOverview();
+  const researchOverviewHtml = html(research.contentEl);
+  await research.openResearchDocument(project);
+  const researchDetailHtml = html(research.contentEl, { renderMarkdown: true });
+  await plugin.activateLibrary("topic");
+  const topicHtml = html(research.contentEl);
+  await research.openResearchDocument(topic);
+  const topicDetailHtml = html(research.contentEl, { renderMarkdown: true });
   const graph = await openGraph(plugin);
   graph.selectNode(path);
   const graphHtml = html(graph.contentEl);
@@ -95,20 +130,31 @@ async function render() {
   const graphPaletteHtml = html(graph.contentEl);
   plugin.aiConnectionVersion = async () => 1;
   plugin.createAiClient = () => ({ listModels: async () => ({ models: [] }), close() {} });
+  app.vault.adapter.getBasePath = () => '/test/Pinakes';
   const chat = await plugin.revealAiChat();
   chat.setContext({ type: "paper", title: "Semantic Tokens", path }, true);
   chat.input.value = "/";
   chat.updateSlashMenu();
   const composerHtml = html(chat.contentEl);
+  chat.input.value = "/clear";
+  await chat.submit();
+  const clear = openedModals.at(-1);
+  const clearChatHtml = `<div class="modal pnx-modal"><h2>清空当前对话？</h2>${html(clear.contentEl)}</div>`;
+  await clear.close();
   chat.input.value = "";
-  await click(chat, "聊天技能");
+  await chat.openSkillManager();
   const picker = openedModals.at(-1);
   picker.contentEl.querySelectorAll("details")[0].open = true;
   const skillsHtml = `<div class="modal pnx-modal pnx-skills-modal"><h2>聊天技能</h2>${html(picker.contentEl)}</div>`;
   process.stdout.write(JSON.stringify({
     home: homeHtml, homePalette: homePaletteHtml, homeBranch: homeBranchHtml, search: searchHtml, management: managementHtml,
     library: libraryHtml, selection: selectionHtml, card: cardHtml, cardPalette: cardPaletteHtml,
-    graph: graphHtml, graphPalette: graphPaletteHtml, graphDirectory: graphDirectoryHtml, graphFolded: graphFoldedHtml, skills: skillsHtml, composer: composerHtml,
+    research: researchHtml, researchNav: researchNavHtml, researchOverview: researchOverviewHtml, researchDetail: researchDetailHtml, topic: topicHtml, topicDetail: topicDetailHtml,
+    graph: graphHtml, graphPalette: graphPaletteHtml, graphDirectory: graphDirectoryHtml, graphFolded: graphFoldedHtml,
+    skills: skillsHtml, composer: composerHtml, clearChat: clearChatHtml,
+    chapterNavigation: require("../src/views/research-workspace.js").bindChapterNavigation.toString(),
+    watchStatusBar: chat.watchStatusBar.toString(),
+    interviewChoices: require("../src/views/chat-reply-actions.js").bindInterviewChoices.toString(),
   }));
 }
 

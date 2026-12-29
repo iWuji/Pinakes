@@ -95,7 +95,7 @@ function parseFrontmatter(text) {
   };
   const t = grab("title");
   if (t) out.title = unquote(t);
-  const ts = grab("table_summary");
+  const ts = grab("table_summary") || grab("summary");
   if (ts) out.summary = unquote(ts);
   const rd = grab("reading");
   if (rd) out.reading = unquote(rd);
@@ -152,7 +152,10 @@ function groupFields(block) {
   const groups = [];
   for (const line of block.split("\n")) {
     const name = FIELD_RE.exec(line);
-    if (name || !groups.length) groups.push({ name: name ? name[1] : null, lines: [line] });
+    // A top-level key outside this parser's vocabulary (e.g. 中文 or a.b)
+    // never belongs to the preceding field. Preserve it and its children.
+    const boundary = /^\S/.test(line) && !/^-(?:\s|$)/.test(line);
+    if (boundary || !groups.length) groups.push({ name: name ? name[1] : null, lines: [line] });
     else groups[groups.length - 1].lines.push(line);
   }
   return groups;

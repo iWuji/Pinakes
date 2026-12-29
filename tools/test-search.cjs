@@ -5,7 +5,7 @@ const model = require('../src/main.js');
 const paperPath = name => `papers/test/【2026】${name}/【2026】${name}.md`;
 const record = (path, title, tags, summary, body) => prepareSearchEntry({ path, title, basename: path.split('/').pop().slice(0, -3), tags, summary, body });
 const records = [
-  record(paperPath('orbit'), 'ORBIT: Generative Retrieval with Semantic IDs', ['observation'], '用层次编码做文档检索', '## 整体综述\n提出 vector quantization 机制。'),
+  record(paperPath('orbit'), 'ORBIT: Generative Retrieval with Semantic IDs', ['semantic-id'], '用层次编码做文档检索', '## 整体综述\n提出 vector quantization 机制。'),
   record(paperPath('rank'), 'Ranking with Language Models', ['ranking'], '排序与召回的对照', '## 整体综述\nGenerative Retrieval is a useful comparison.'),
   record(paperPath('embedding'), 'Embedding Alignment', ['representation'], '嵌入对齐', '## 整体综述\n偏好学习和用户表征。'),
 ];

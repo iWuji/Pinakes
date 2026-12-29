@@ -1,6 +1,6 @@
 "use strict";
 
-function bindInlineInput(input, commit, cancel) {
+function bindInlineInput(input, commit, cancel, { commitOnBlur = true } = {}) {
   input.addEventListener("keydown", event => {
     if (event.isComposing || event.keyCode === 229) return;
     if (event.key === "Enter" || event.key === "Escape") {
@@ -9,7 +9,7 @@ function bindInlineInput(input, commit, cancel) {
       return event.key === "Enter" ? commit() : cancel();
     }
   });
-  input.addEventListener("blur", commit);
+  if (commitOnBlur) input.addEventListener("blur", commit);
 }
 
 function bindPdfDrop(element, accept, { onError = () => {}, enabled = () => true } = {}) {

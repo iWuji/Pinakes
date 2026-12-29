@@ -42,13 +42,21 @@ const HIER_TYPE = "hier";
 const ATTR_TYPE = "attr";
 const HIER_COLOR = "#6E7681";
 
+const DEFAULT_IDEA_STAGE = "待探索";
 const IDEA_STAGES = [
-  { key: "待做",   label: "待做",   color: "#8B949E" },
-  { key: "在做",   label: "在做",   color: "#E69F00" },
-  { key: "已成稿", label: "已成稿", color: "#56B4E9" },
-  { key: "已投稿", label: "已投稿", color: "#0072B2" },
+  { key: DEFAULT_IDEA_STAGE, label: DEFAULT_IDEA_STAGE, color: "#8B949E" },
+  { key: "调研中", label: "调研中", color: "#0072B2" },
+  { key: "方案设计", label: "方案设计", color: "#5361B9" },
+  { key: "实验中", label: "实验中", color: "#8056AE" },
+  { key: "结果分析", label: "结果分析", color: "#B57600" },
+  { key: "写作中", label: "写作中", color: "#12849A" },
+  { key: "已投稿", label: "已投稿", color: "#008080" },
   { key: "已发表", label: "已发表", color: "#009E73" },
-  { key: "废弃",   label: "废弃",   color: "#D55E00" },
+  { key: "暂停", label: "暂停", color: "#747074" },
+  { key: "废弃", label: "废弃", color: "#D55E00" },
+  { key: "待做", label: "待做", color: "#A0A8B0", legacy: true },
+  { key: "在做", label: "在做", color: "#E69F00", legacy: true },
+  { key: "已成稿", label: "已成稿", color: "#56B4E9", legacy: true },
 ];
 const STAGE_FIELD = "stage";
 const SUB_DIRS_FIELD = "sub_directions";
@@ -93,7 +101,7 @@ const DEFAULT_SCHEMA = {
     topic_package: { children_section: null, default_depth: "full", root_dir: "deep-research", member_kind: "topic" },
     topic: { default_depth: "full", leaf: true, root_dir: "deep-research" },
     idea_library: { children_section: null, default_depth: "full", root_dir: "ideas", member_kind: "idea" },
-    idea_package: { children_section: null, default_depth: "full", root_dir: "ideas", member_kind: "idea" },
+    idea_package: { children_section: null, default_depth: "full", root_dir: "ideas", member_kind: "idea", status_field: "stage" },
     idea: { default_depth: "full", leaf: true, root_dir: "ideas", status_field: "stage" },
   },
   detect: [
@@ -130,13 +138,6 @@ const FALLBACK_PALETTE = {
   "deep-research":         "#E91EB3",
 };
 
-const DOMAIN_COLORS = {
-  Earth: "#456B55",
-  Ocean: "#5265A4",
-  Biology: "#8063A1",
-  Physics: "#A65B36",
-  llm: "#387783",
-};
 const DEFAULT_DOMAIN_COLORS = ["#456B55", "#5265A4", "#8063A1", "#A65B36", "#387783", "#946385"];
 
 // 与 tools/research_wiki.py 的 GRAPH_PALETTE / COLOR_MIN_DISTANCE 保持一致。
@@ -152,13 +153,13 @@ const COLOR_MIN_DISTANCE = 80;
 module.exports = {
   REL_KEYS, REL_META, READING_DEFAULTS, READING_UNREAD, UNREAD,
   IMPORTANCE_MIN, IMPORTANCE_MAX, INDEX_COLUMNS, CHIP_PALETTE, INVERSE_LABEL,
-  HIER_TYPE, ATTR_TYPE, HIER_COLOR, IDEA_STAGES, STAGE_FIELD, SUB_DIRS_FIELD,
+  HIER_TYPE, ATTR_TYPE, HIER_COLOR, DEFAULT_IDEA_STAGE, IDEA_STAGES, STAGE_FIELD, SUB_DIRS_FIELD,
   NODE_SOFTEN, NODE_ALPHA, GHOST_SOFTEN, GHOST_ALPHA,
   EDGE_ALPHA, EDGE_WIDTH, EDGE_ALPHA_HIER, EDGE_WIDTH_HIER,
   REST_LEN, REPULSION, CENTER_PULL,
   PLAIN_TYPE, PLAIN_COLOR, INDEX_COLOR, ATTR_COLOR,
   SKIP_DIRS, SKIP_FILES, REP_RE, DEFAULT_SCHEMA,
   UNFILED_DIR, UNFILED_INDEX_BASENAME, HIERARCHY_HEADINGS,
-  FALLBACK_PALETTE, DOMAIN_COLORS, DEFAULT_DOMAIN_COLORS,
+  FALLBACK_PALETTE, DEFAULT_DOMAIN_COLORS,
   SCAFFOLD_PALETTE, COLOR_MIN_DISTANCE,
 };
