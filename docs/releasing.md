@@ -14,6 +14,8 @@
 
 ## 发布流程
 
+在 `obsidian` 分支通过检查后，从该分支的发布提交创建插件标签。发布完成后更新 `main` 分支的中英文首页和安装指南中的下载链接与校验值。
+
 1. 更新 manifest、package 版本与版本映射；兼容要求有变化时同时更新 `minAppVersion` 和 README。
 2. 执行 `npm ci`、`npm run build`、`npm run check`、`npm test`，以及 `npm run test:template` 和知识库 lint。
 3. 在 Obsidian 桌面测试库手工验证：首次启用、已有库启用、从 QuickAdd 预设新建论文笔记、导入 PDF、移动论文、编辑关系、停用与再次启用。Node 测试不能替代实际界面验证。
@@ -23,14 +25,6 @@
 工作流从仓库中的发行默认配置、静态插件文件和本次构建产物重新生成模板，再打包完整库安装器，不会向 Obsidian 社区自动提交插件，也不会自动公开发布草稿。修改插件或模板后，提交前先重建模板；手动打包使用 `python3 tools/make_installer.py`。
 
 完整库发布前需核对 [分发范围与许可材料](distribution.md)。工作流仍生成候选安装包用于检查，当前草稿仅上传三件标准插件附件。Pinakes 的 `minAppVersion` 只描述其自身兼容性。
-
-## 0.1.0 历史发布说明
-
-`0.1.0` 标签指向 `aa29532`，源码声明 `0.0.2`。[正式版附件](https://github.com/iWuji/Pinakes/releases/tag/0.1.0) 声明 `0.1.0`，最低支持 Obsidian `1.7.0`。历史标签保持不变。
-
-## 0.0.2 历史发布说明
-
-`0.0.2` 标签指向 `85691b7`，该源码的 `manifest.json` 声明 `0.0.0`。GitHub Release 上传的插件附件声明 `0.0.2`。需要安装这一历史版本时，从发布页下载三个独立附件。保留历史标签，并把这段版本说明补到 [0.0.2 Release](https://github.com/iWuji/Pinakes/releases/tag/0.0.2)。
 
 ## 社区市场状态
 

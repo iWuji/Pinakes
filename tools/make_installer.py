@@ -44,7 +44,7 @@ Dataview、Templater、QuickAdd、PDF++、Omnisearch、Front Matter Title、
 Advanced Tables、Latex Suite。
 其中看板依赖 Dataview,论文笔记模板依赖 Templater,其余按需启用。
 仅安装 Pinakes 插件本身不要求这些配套插件。
-完整清单与来源:https://github.com/iWuji/Pinakes/blob/main/docs/plugins.md
+完整清单与来源:https://github.com/iWuji/Pinakes/blob/obsidian/docs/plugins.md
 包内 THIRD-PARTY.json 记录实际分发文件的哈希、上游版本和许可来源。
 各插件的 LICENSE.txt 位于 payload/template/.obsidian/plugins 对应目录。
 

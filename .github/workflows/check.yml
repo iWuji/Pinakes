@@ -4,6 +4,7 @@ on:
     branches: ['**']
     tags-ignore: ['macos-*', 'ios-*']
   pull_request:
+    branches: [obsidian]
 permissions:
   contents: read
 jobs:
