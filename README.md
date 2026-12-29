@@ -12,7 +12,7 @@
 
 ## 开发
 
-插件源码、测试、模板和发布工作流都在 `obsidian` 分支。请基于这个分支提交插件改动。
+[主分支 `main`](https://github.com/iWuji/Pinakes/tree/main) 是 Pinakes 产品首页，提供演示、安装指南和 Desktop 扩展示例。插件源码、测试、模板和发布工作流都在 `obsidian` 分支。请基于这个分支提交插件改动。
 
 ```sh
 git clone --branch obsidian --single-branch https://github.com/iWuji/Pinakes.git
@@ -23,3 +23,7 @@ npm run check
 ```
 
 [开发指南](docs/development.md) · [项目文档](docs/README.md) · [贡献指南](CONTRIBUTING.md) · [发布规范](docs/releasing.md)
+
+---
+
+<p align="center">Pinakes——<strong>Where thoughts grow together.</strong></p>
