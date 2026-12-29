@@ -1,56 +1,17 @@
-/wiki/
-/raw/
-/log.md
-# 通用忽略
-.venv/
-__pycache__/
-*.pyc
-.DS_Store
-
-installer/template/.obsidian/workspace.json
-installer/template/.obsidian/workspace-mobile.json
-installer/template/.obsidian/plugins/*/data.json.bak
-
-# 安装包构建产物(发布到 GitHub Releases,不入库)
-dist/
-
-# Plugin build output and development dependencies
-/main.js
-/node_modules/
-/.local/
-
-# Personal research activity history never ships with the public vault template.
-installer/template/.obsidian/plugins/*/operations.json*
-installer/template/.obsidian/plugins/*/backups/
-installer/template/.obsidian/plugins/*/paper-drafts.json*
-installer/template/.obsidian/plugins/pinakes-explorer/activity.json*
-installer/template/.obsidian/plugins/pinakes-explorer/pdf-annotations.json*
-installer/template/.obsidian/plugins/pinakes-explorer/pdf-translations/
-installer/template/.obsidian/plugins/pinakes-explorer/ai-chats/
-installer/template/.obsidian/plugins/pinakes-explorer/ai-schedules-*.json*
-
-# Application packages belong in Releases or Apple distribution, never in Git.
-*.app/
-*.dmg
-*.pkg
-*.ipa
-*.xcarchive/
-*.xcresult/
-*.dSYM/
-*.dSYM.zip
-*.mobileprovision
-*.provisionprofile
-*.p12
-*.p8
-*.keychain-db
-.env
-.env.*
-!.env.example
-
-/desktop/build/
-/desktop/node_modules/
-
-# Public repository ships only the extension SDK.
-/desktop/*
+# Keep machine-local workspaces and build products out of the product branch.
+*
+!/.gitignore
+!/README.md
+!/README.en.md
+!/.github/
+!/.github/ISSUE_TEMPLATE/
+!/.github/ISSUE_TEMPLATE/*.yml
+!/docs/
+!/docs/*.md
+!/docs/showcase/
+!/docs/showcase/*
+!/desktop/
 !/desktop/extensions/
-/mobile/
+!/desktop/extensions/*
+.DS_Store
+.env*

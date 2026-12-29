@@ -25,7 +25,7 @@ Pinakes 是一款本地优先的 AI 原生桌面应用，提供**科研和工作
 
 > [Mac alpha.6](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.6) 已包含科研库、工作库、自定义应用和多轮评论修改。视频使用示例库和预设 AI 回复。移动端仍在开发。
 
-开源仓库提供 Obsidian 插件源码和 Desktop 扩展开发示例。macOS 独立应用通过 Release 分发，iOS 和 iPadOS 版正在规划中。
+[Obsidian 插件源码](https://github.com/iWuji/Pinakes/tree/obsidian) · [Desktop 扩展示例](desktop/extensions)
 
 ## Pinakes Research · 从阅读到自己的研究
 
@@ -78,7 +78,7 @@ AI 对话可以生成无代码扩展。含 JavaScript 的应用需从本地导�
 
 科研库的论文笔记、专题和想法保存在 `papers/`、`deep-research/`、`ideas/`。工作库的资料、项目和执行记录保存在 `knowledge/`、`projects/`、`practice/`。你可以用 Markdown 编辑器打开正文，也能授权本地 AI 助手直接整理这些文件。
 
-外部工具直接写入会绕过应用内审阅。修改前请保存、备份，让助手先列出差异，保留文件头部、内部链接和工作库的 `.pinakes-template.json`。修改后按 ⌘R 刷新。[知识库约定](docs/wiki-conventions.md) · [论文录入指引](docs/ingest-prompt.md)
+外部工具直接写入会绕过应用内审阅。修改前请保存、备份，让助手先列出差异，保留文件头部、内部链接和工作库的 `.pinakes-template.json`。修改后按 ⌘R 刷新。[知识库约定](https://github.com/iWuji/Pinakes/blob/obsidian/docs/wiki-conventions.md) · [论文录入指引](https://github.com/iWuji/Pinakes/blob/obsidian/docs/ingest-prompt.md)
 
 ### 哪些内容会发给 AI？
 
@@ -117,7 +117,7 @@ Mac 可通过 Git、GitHub 或共享文件夹同步。新设备先建立相同�
 
 1. 从[插件 0.1.3 发布页](https://github.com/iWuji/Pinakes/releases/tag/0.1.3)下载同一版本的 [main.js](https://github.com/iWuji/Pinakes/releases/download/0.1.3/main.js)、[manifest.json](https://github.com/iWuji/Pinakes/releases/download/0.1.3/manifest.json) 和 [styles.css](https://github.com/iWuji/Pinakes/releases/download/0.1.3/styles.css)。
 2. 将三个文件放进目标知识库的 `.obsidian/plugins/pinakes-explorer/`，重启 Obsidian，在「设置 → 第三方插件」启用 Pinakes。
-3. 点左侧 Pinakes 图标打开首页。需要迁移或分享时，可用 `.pinakes.zip` 导入、导出选定资料。[插件演示](docs/demo.md#obsidian) · [使用指南](docs/guide.md) · [隐私说明](docs/privacy.md)
+3. 点左侧 Pinakes 图标打开首页。需要迁移或分享时，可用 `.pinakes.zip` 导入、导出选定资料。[插件演示](docs/demo.md#obsidian) · [使用指南](https://github.com/iWuji/Pinakes/blob/obsidian/docs/guide.md) · [隐私说明](docs/privacy.md)
 
 ## 如何更新
 
@@ -125,7 +125,7 @@ Mac 从 alpha.3 起可在「Pinakes → 检查更新…」确认下载并重启�
 
 ## 文档与交流
 
-[文档目录](docs/README.md) · [开发指南](docs/development.md) · [贡献指南](CONTRIBUTING.md) · [反馈问题](https://github.com/iWuji/Pinakes/issues)
+[文档目录](docs/README.md) · [开发指南](https://github.com/iWuji/Pinakes/blob/obsidian/docs/development.md) · [贡献指南](https://github.com/iWuji/Pinakes/blob/obsidian/CONTRIBUTING.md) · [反馈问题](https://github.com/iWuji/Pinakes/issues)
 
 反馈时请注明客户端、版本、操作系统和复现步骤，并隐去私人笔记与密钥。
 

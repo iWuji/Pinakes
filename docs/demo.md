@@ -61,7 +61,7 @@ The film combines app screens and explanatory animation. The dialogue and experi
 
 ## Obsidian
 
-[插件使用指南](guide.md) · [English walkthrough](#english-walkthrough)
+[插件使用指南](https://github.com/iWuji/Pinakes/blob/obsidian/docs/guide.md) · [English walkthrough](#english-walkthrough)
 
 ## 演示内容
 
@@ -74,7 +74,7 @@ The film combines app screens and explanatory animation. The dialogue and experi
 
 ## English walkthrough
 
-[Obsidian guide](guide.md)
+[Obsidian guide](https://github.com/iWuji/Pinakes/blob/obsidian/docs/guide.md)
 
 1. **Home & Shuffle**: Browse by research direction and review one unread recommendation at a time without marking skipped papers as read.
 2. **Paper card**: Update reading status and importance, and write personal notes in a dedicated section synced directly to Markdown.

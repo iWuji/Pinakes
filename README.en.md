@@ -6,7 +6,7 @@
 
 **Your knowledge, experience, and intelligence.**
 
-[Install with AI](#install-with-ai) · [Download for Mac](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.6) · [Install the Obsidian plugin](#installation) · [iPhone & iPad](#continue-on-another-device) · [简体中文](README.md)
+[Install with AI](#install-with-ai) · [Download for Mac](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.6) · [Install the Obsidian plugin](#obsidian-desktop-plugin) · [iPhone & iPad](#continue-on-another-device) · [简体中文](README.md)
 
 [![Watch Pinakes in action, Research, Work and the AI sidebar](docs/showcase/desktop-preview.gif)](docs/showcase/Pinakes-Desktop.mp4?raw=true)
 
@@ -29,7 +29,7 @@ Pinakes is a local-first desktop app with **Research and Work** libraries. You a
 | **Obsidian desktop plugin** | Work in your existing vault with familiar links and editing tools | [0.1.3](https://github.com/iWuji/Pinakes/releases/tag/0.1.3) · macOS, Windows, Linux |
 | **iPhone & iPad** | Capture questions on the go and annotate papers on a tablet | In development · no public build yet |
 
-This repository contains the Obsidian plugin source and Desktop extension examples. The standalone macOS app is distributed via Releases. iOS and iPadOS support is planned.
+[Obsidian plugin source](https://github.com/iWuji/Pinakes/tree/obsidian) · [Desktop extension examples](desktop/extensions)
 
 ## Install with AI
 
@@ -104,11 +104,11 @@ Older versions need one manual update using the instructions below. Only a manua
 2. Put the three files in `.obsidian/plugins/pinakes-explorer/` inside your vault. Restart Obsidian and enable Pinakes under Settings → Community plugins.
 3. Open Pinakes from the ribbon. To update manually, disable the plugin and replace just those three files to keep your settings and conversations.
 
-The plugin uses `.pinakes.zip` for backups, migration, and selective sharing. Features vary by client. See the [36-second plugin walkthrough](docs/demo.md#english-walkthrough) and [user guide](docs/guide.md).
+The plugin uses `.pinakes.zip` for backups, migration, and selective sharing. Features vary by client. See the [36-second plugin walkthrough](docs/demo.md#english-walkthrough) and [user guide](https://github.com/iWuji/Pinakes/blob/obsidian/docs/guide.md).
 
 ## Documentation and feedback
 
-[Mac installation guide](docs/ai-install.md) · [Plugin privacy](docs/privacy.md) · [Library conventions](docs/wiki-conventions.md) · [Documentation](docs/README.md) · [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/iWuji/Pinakes/issues)
+[Mac installation guide](docs/ai-install.md) · [Plugin privacy](docs/privacy.md) · [Library conventions](https://github.com/iWuji/Pinakes/blob/obsidian/docs/wiki-conventions.md) · [Documentation](docs/README.md) · [Contributing](https://github.com/iWuji/Pinakes/blob/obsidian/CONTRIBUTING.md) · [Issues](https://github.com/iWuji/Pinakes/issues)
 
 Most guides are in Chinese. The library structure draws on Andrej Karpathy’s [LLM Wiki](docs/llm-wiki.md) ([original](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f)). When reporting a problem, include your client, version, operating system, and steps to reproduce. Remove private notes and credentials.
 
