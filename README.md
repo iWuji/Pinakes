@@ -8,7 +8,7 @@
 
 让思想在你与AI之间生长。
 
-[下载 Mac 预览版](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.7)　·　[让 AI 安装](#让-ai-安装)　·　[Obsidian 插件](#obsidian-桌面插件)　·　[移动端](#在不同设备上继续研究)　·　[English](README.en.md)
+[下载 Mac 预览版](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.8)　·　[让 AI 安装](#让-ai-安装)　·　[Obsidian 插件](#obsidian-桌面插件)　·　[移动端](#在不同设备上继续研究)　·　[English](README.en.md)
 
 [![Pinakes 桌面版演示，科研、工作与 AI 协作，点击观看完整版](docs/showcase/desktop-preview.gif)](docs/showcase/Pinakes-Desktop.mp4?raw=true)
 
@@ -23,7 +23,7 @@ Pinakes 是一款本地优先的 AI 原生桌面应用，提供**科研和工作
 - **AI 协作**　把资料拖进侧栏，或选中一段文字、一格表格直接评论。核对差异，再决定是否写回。
 - **自定义应用**　在工作库告诉 AI 需要哪些字段和视图，预览配置，确认安装后直接使用。
 
-> [Mac alpha.7](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.7) 已包含科研库、工作库、自定义应用和多轮评论修改。视频使用示例库和预设 AI 回复。移动端仍在开发。
+> [Mac alpha.8](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.8) 已包含科研库、工作库、自定义应用和多轮评论修改。视频使用示例库和预设 AI 回复。移动端仍在开发。
 
 [Obsidian 插件源码](https://github.com/iWuji/Pinakes/tree/obsidian) · [Desktop 扩展示例](desktop/extensions)
 
@@ -102,7 +102,7 @@ Mac 可通过 Git、GitHub 或共享文件夹同步。在新 Mac 的欢迎页点
 
 ### Mac 独立应用
 
-1. 使用 Apple Silicon（M 系列）Mac 和 macOS 13 或更高版本。从 [Mac 预览版发布页](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.7)下载 DMG 并核对 SHA-256。无需安装 Obsidian。
+1. 使用 Apple Silicon（M 系列）Mac 和 macOS 13 或更高版本。从 [Mac 预览版发布页](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.8)下载 DMG 并核对 SHA-256。无需安装 Obsidian。
 2. 退出旧版，打开 DMG，把 Pinakes 拖到「应用程序」。首次使用可先试读示例库。打开自己的资料前建议备份。
 3. 预览版使用临时签名，尚未通过 Apple 公证。如果系统无法验证开发者，确认来源和校验值后参考 [Apple 说明](https://support.apple.com/zh-cn/102445)。如提示文件损坏或含恶意软件，请停止安装。
 
@@ -128,7 +128,7 @@ Mac 从 alpha.3 起可在「Pinakes → 检查更新…」确认下载并重启�
 
 ## 仓库导航
 
-[`main` 分支](https://github.com/iWuji/Pinakes/tree/main) 是 Pinakes 的统一产品入口，包含产品演示、安装指南和 [Desktop 扩展开发包](desktop/extensions)。macOS 独立应用通过 [Releases](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.7) 分发，主程序源码未开源。
+[`main` 分支](https://github.com/iWuji/Pinakes/tree/main) 是 Pinakes 的统一产品入口，包含产品演示、安装指南和 [Desktop 扩展开发包](desktop/extensions)。macOS 独立应用通过 [Releases](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.8) 分发，主程序源码未开源。
 
 Obsidian 插件开源，源码、测试、空库模板和发布流程均在 [`obsidian` 分支](https://github.com/iWuji/Pinakes/tree/obsidian)。开发和提交插件改动时请选择该分支。只想使用插件，直接[下载发行文件](https://github.com/iWuji/Pinakes/releases/tag/0.1.3)即可。
 

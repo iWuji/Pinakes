@@ -6,7 +6,7 @@
 
 **Your knowledge, experience, and intelligence.**
 
-[Install with AI](#install-with-ai) · [Download for Mac](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.7) · [Install the Obsidian plugin](#obsidian-desktop-plugin) · [iPhone & iPad](#continue-on-another-device) · [简体中文](README.md)
+[Install with AI](#install-with-ai) · [Download for Mac](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.8) · [Install the Obsidian plugin](#obsidian-desktop-plugin) · [iPhone & iPad](#continue-on-another-device) · [简体中文](README.md)
 
 [![Watch Pinakes in action, Research, Work and the AI sidebar](docs/showcase/desktop-preview.gif)](docs/showcase/Pinakes-Desktop.mp4?raw=true)
 
@@ -21,11 +21,11 @@ Pinakes is a local-first desktop app with **Research and Work** libraries. You a
 - **AI collaboration** — Drag sources into the sidebar, comment on a passage or cell and review the changes before applying them.
 - **Customization** — Use [desktop extensions](docs/work-extensions.md) to build a work board or extract an outline from a research note.
 
-> Mac alpha.7 includes Research, Work, custom apps and revisions based on comments. The film uses sample libraries and scripted AI replies. The mobile apps are in development.
+> Mac alpha.8 includes Research, Work, custom apps and revisions based on comments. The film uses sample libraries and scripted AI replies. The mobile apps are in development.
 
 | Platform | What you can do | Availability |
 | --- | --- | --- |
-| **Mac app** | Read papers, build custom work apps and review AI edits | [Apple Silicon preview](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.7) · macOS 13+, ad-hoc signed, not notarized |
+| **Mac app** | Read papers, build custom work apps and review AI edits | [Apple Silicon preview](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.8) · macOS 13+, ad-hoc signed, not notarized |
 | **Obsidian desktop plugin** | Work in your existing vault with familiar links and editing tools | [0.1.3](https://github.com/iWuji/Pinakes/releases/tag/0.1.3) · macOS, Windows, Linux |
 | **iPhone & iPad** | Capture questions on the go and annotate papers on a tablet | In development · no public build yet |
 
@@ -97,9 +97,9 @@ Older versions need one manual update using the instructions below. Only a manua
 
 ### Standalone Mac app
 
-1. [Download the DMG](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.7), open it, and drag Pinakes into Applications.
+1. [Download the DMG](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.8), open it, and drag Pinakes into Applications.
 2. Launch Pinakes from Applications. Try the sample library or open your own. Back up important work before using a preview build.
-3. If macOS cannot verify the developer, check the [source and SHA-256](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.7). Only if you trust the app, choose **Open Anyway** in System Settings → Privacy & Security. [Apple’s instructions](https://support.apple.com/en-us/102445)
+3. If macOS cannot verify the developer, check the [source and SHA-256](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.8). Only if you trust the app, choose **Open Anyway** in System Settings → Privacy & Security. [Apple’s instructions](https://support.apple.com/en-us/102445)
 
 ### Obsidian desktop plugin
 
@@ -111,7 +111,7 @@ The plugin uses `.pinakes.zip` for backups, migration, and selective sharing. Fe
 
 ## Repository guide
 
-The [`main` branch](https://github.com/iWuji/Pinakes/tree/main) is the Pinakes product home, with demos, installation guides and the [Desktop extension SDK](desktop/extensions). The standalone macOS app is distributed via [Releases](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.7). Its core source is private.
+The [`main` branch](https://github.com/iWuji/Pinakes/tree/main) is the Pinakes product home, with demos, installation guides and the [Desktop extension SDK](desktop/extensions). The standalone macOS app is distributed via [Releases](https://github.com/iWuji/Pinakes/releases/tag/macos-0.1.0-alpha.8). Its core source is private.
 
 The [`obsidian` branch](https://github.com/iWuji/Pinakes/tree/obsidian) hosts the open-source plugin, tests, starter vault and release workflows. Target that branch for plugin contributions. To install the plugin, [download the release files](https://github.com/iWuji/Pinakes/releases/tag/0.1.3).
 
